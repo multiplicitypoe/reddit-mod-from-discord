@@ -32,6 +32,10 @@ from reddit_mod_from_discord.safety import sanitize_http_url
 logger = logging.getLogger("reddit_mod_from_discord")
 
 REQUEST_TIMEOUT_S = 35  # Devvit server calls are cut off at 30s.
+# About 1% of calls fail on Reddit's side with a 5xx ("app invocation failed", "token validation
+# failed"). These ops are safe to repeat, so they get one retry; replies, bans and modmail don't.
+RETRYABLE_OPS = {"whoami", "reports", "state", "commentExtras", "wiki", "rules", "modlog", "approve", "remove", "lock", "ignoreReports"}
+RETRY_DELAY_S = 1.0
 
 
 class DevvitApiError(RuntimeError):
@@ -55,6 +59,18 @@ class DevvitRedditService:
         self._removal_reasons_cache: dict[tuple[str, str], tuple[float, RemovalReasonSet]] = {}
 
     async def _call(self, op: str, **args: Any) -> dict[str, Any]:
+        try:
+            return await self._call_once(op, args)
+        except DevvitApiError as err:
+            if op not in RETRYABLE_OPS or err.status < 500:
+                raise
+        except aiohttp.ClientError:
+            if op not in RETRYABLE_OPS:
+                raise
+        await asyncio.sleep(RETRY_DELAY_S)
+        return await self._call_once(op, args)
+
+    async def _call_once(self, op: str, args: dict[str, Any]) -> dict[str, Any]:
         if self._session is None or self._session.closed:
             self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_S))
         start = time.monotonic()

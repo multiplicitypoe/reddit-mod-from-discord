@@ -31,6 +31,8 @@ def run(coro_fn, responses, settings_extra=None, fallback=None):
         body = await request.json()
         calls.append(body)
         status, payload = responses.get(body["op"], (200, {}))
+        if isinstance(status, list):  # a different answer for each try
+            status, payload = status.pop(0), payload.pop(0)
         return web.json_response(payload, status=status)
 
     async def main():
@@ -86,6 +88,15 @@ def test_a_refused_call_raises():
     with pytest.raises(DevvitApiError) as err:
         run(lambda s: s.approve_item("t3_other"), {"approve": (403, {"error": "t3_other is not in r/examplesub"})})
     assert err.value.status == 403
+
+
+def test_a_failure_on_reddits_side_is_retried_once_for_safe_ops(monkeypatch):
+    import reddit_mod_from_discord.devvit_client as mod
+    monkeypatch.setattr(mod, "RETRY_DELAY_S", 0)
+    items, calls = run(lambda s: s.fetch_reports(), {"reports": ([502, 200], [{"error": "app invocation failed"}, {"items": [POST]}])})
+    assert len(items) == 1 and len(calls) == 2
+    with pytest.raises(DevvitApiError):
+        run(lambda s: s.reply("t3_p1", "hi", sticky=False, lock=False), {"reply": (502, {"error": "app invocation failed"})})
 
 
 def test_removal_messages_use_the_data_api_while_it_is_available():
