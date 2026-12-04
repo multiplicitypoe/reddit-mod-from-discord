@@ -1,0 +1,129 @@
+import asyncio
+import os
+import sys
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from aiohttp import web
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+
+from reddit_mod_from_discord.devvit_client import DevvitApiError, DevvitRedditService  # noqa: E402
+
+POST = {
+    "name": "t3_p1", "kind": "submission", "subreddit": "examplesub", "author": "Carol_Example",
+    "permalink": "/r/examplesub/comments/p1/a/", "title": "Nobody gave   Carol a color", "body": "see title",
+    "url": "https://i.redd.it/abc.png", "thumbnail": None, "is_self": False, "num_comments": 4,
+    "num_reports": 2, "user_reports": ["Spam", "Rule 1"], "mod_reports": [["look", "somemod"]],
+    "created_utc": 2000.0, "locked": False, "ignore_reports": False, "removed": False, "approved": False,
+    "parent_id": None,
+}
+COMMENT = dict(POST, name="t1_c1", kind="comment", body="hello", url=None, num_comments=None, created_utc=1000.0)
+
+
+def run(coro_fn, responses, settings_extra=None, fallback=None):
+    """Serve the given op -> response map on localhost and run coro_fn(service)."""
+    calls = []
+
+    async def handler(request):
+        assert request.headers.get("Authorization") == "Bearer devvit_at_test"
+        body = await request.json()
+        calls.append(body)
+        status, payload = responses.get(body["op"], (200, {}))
+        return web.json_response(payload, status=status)
+
+    async def main():
+        app = web.Application()
+        app.router.add_post("/external/rpc", handler)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        values = dict(
+            devvit_external_url=f"http://127.0.0.1:{port}/external/rpc", devvit_external_token="devvit_at_test",
+            devvit_removal_messages=False, reddit_subreddit="examplesub", max_reports_per_poll=100,
+        )
+        settings = SimpleNamespace(**{**values, **(settings_extra or {})})
+        service = DevvitRedditService(settings, fallback=fallback)
+        try:
+            return await coro_fn(service)
+        finally:
+            await service.close()
+            await runner.cleanup()
+
+    return asyncio.run(main()), calls
+
+
+def test_reports_become_report_items_oldest_first():
+    items, _ = run(lambda s: s.fetch_reports(), {"reports": (200, {"items": [POST, COMMENT]})})
+    assert [i.fullname for i in items] == ["t1_c1", "t3_p1"]
+    post = items[1]
+    assert post.kind == "submission"
+    assert post.title == "Nobody gave Carol a color"
+    assert post.num_reports == 3
+    assert post.media_url == "https://i.redd.it/abc.png"
+    assert post.permalink.startswith("https://www.reddit.com/r/examplesub/")
+    assert items[0].kind == "comment"
+
+
+def test_actions_are_sent_to_the_app():
+    async def act(s):
+        await s.approve_item("t3_p1")
+        await s.remove_item("t1_c1", spam=True, mod_note=" rule 2 ")
+        await s.set_lock("t3_p1", True)
+        await s.set_ignore_reports("t3_p1", False)
+        return await s.reply("t3_p1", "Removed", sticky=True, lock=False)
+
+    link, calls = run(act, {"reply": (200, {"permalink": "/r/examplesub/comments/p1/a/r1/"})})
+    assert [c["op"] for c in calls] == ["approve", "remove", "lock", "ignoreReports", "reply"]
+    assert calls[1]["args"] == {"id": "t1_c1", "spam": True, "modNote": "rule 2"}
+    assert link == "https://www.reddit.com/r/examplesub/comments/p1/a/r1/"
+
+
+def test_a_refused_call_raises():
+    with pytest.raises(DevvitApiError) as err:
+        run(lambda s: s.approve_item("t3_other"), {"approve": (403, {"error": "t3_other is not in r/examplesub"})})
+    assert err.value.status == 403
+
+
+def test_removal_messages_use_the_data_api_while_it_is_available():
+    fallback = SimpleNamespace(send_removal_message=AsyncMock(), _resolve_bot_username=MagicMock(return_value=None))
+    _, calls = run(lambda s: s.send_removal_message("t3_p1", "Rule 1", "Removed", "", True), {}, fallback=fallback)
+    fallback.send_removal_message.assert_awaited_once()
+    assert calls == []
+
+    _, calls = run(
+        lambda s: s.send_removal_message("t3_p1", "Rule 1", "Removed", "", True),
+        {}, settings_extra={"devvit_removal_messages": True}, fallback=fallback,
+    )
+    assert [c["op"] for c in calls] == ["remove", "reply"]
+
+
+def test_modlog_skips_the_bots_own_actions():
+    entries, _ = run(
+        lambda s: s.fetch_recent_modlog_entries("examplesub", limit=10),
+        {
+            "whoami": (200, {"appUser": "example-modqueue"}),
+            "modlog": (200, {"entries": [
+                {"action": "removelink", "mod": "example-modqueue", "created_utc": 3000.0, "target_fullname": "t3_p1"},
+                {"action": "approvecomment", "mod": "some_mod_123", "created_utc": 2000.0, "target_fullname": "t1_c1"},
+                {"action": "banuser", "mod": "some_mod_123", "created_utc": 1500.0, "target_fullname": "t2_u1"},
+            ]}),
+        },
+    )
+    assert len(entries) == 1
+    assert entries[0][0] == "t1_c1"
+    assert "u/some_mod_123: approvecomment" in entries[0][2]
+
+
+def test_setups_with_a_devvit_url_use_the_app():
+    from reddit_mod_from_discord.bot import RedditModBot
+
+    settings = SimpleNamespace(
+        devvit_external_url="https://example.invalid/external/rpc", devvit_external_token="devvit_at_test",
+        reddit_client_id=None, reddit_client_secret=None, reddit_refresh_token=None,
+        reddit_username=None, reddit_password=None,
+    )
+    assert isinstance(RedditModBot._reddit_for(settings), DevvitRedditService)

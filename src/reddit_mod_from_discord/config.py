@@ -40,6 +40,13 @@ class Settings:
     # Webhooks the Devvit app posts reports through. The bot deletes their messages with the
     # webhook's own token, so it needs no Manage Messages permission.
     devvit_webhook_urls: tuple[str, ...] = ()
+    # Moderation through the Devvit app's external endpoint instead of the Data API. The token is
+    # the app's managed token; the URL is per install (subreddit), so it can also be set per setup.
+    devvit_external_token: str | None = None
+    devvit_external_url: str | None = None
+    # Removal messages: the Data API posts them as u/<sub>-ModTeam, which a Devvit app can't. While
+    # this is off and Data API credentials are set, removal messages still go through the Data API.
+    devvit_removal_messages: bool = False
 
 
 @dataclass(frozen=True)
@@ -72,6 +79,9 @@ class ResolvedSettings:
     modlog_fetch_limit: int
     modlog_max_age_days: int
     debug_logs: bool
+    devvit_external_url: str | None = None
+    devvit_external_token: str | None = None
+    devvit_removal_messages: bool = False
 
 
 UNSET = object()
@@ -96,6 +106,7 @@ MULTI_SERVER_ALLOWED_KEYS = {
     "max_item_age_hours",
     "modlog_fetch_limit",
     "modlog_max_age_days",
+    "devvit_external_url",
 }
 
 
@@ -119,6 +130,7 @@ class SettingsOverrides:
     max_item_age_hours: int | None | object = UNSET
     modlog_fetch_limit: int | None | object = UNSET
     modlog_max_age_days: int | None | object = UNSET
+    devvit_external_url: str | None | object = UNSET
 
 
 def _env_optional(name: str) -> str | None:
@@ -227,6 +239,7 @@ def _parse_multi_server_overrides(payload: dict[str, Any]) -> SettingsOverrides:
         max_item_age_hours=_as_optional_int(payload.get("max_item_age_hours", UNSET)),
         modlog_fetch_limit=_as_optional_int(payload.get("modlog_fetch_limit", UNSET)),
         modlog_max_age_days=_as_optional_int(payload.get("modlog_max_age_days", UNSET)),
+        devvit_external_url=_as_optional_str(payload.get("devvit_external_url", UNSET)),
     )
 
 
@@ -305,6 +318,9 @@ def resolve_settings(base: Settings, overrides: SettingsOverrides | None) -> Res
         modlog_fetch_limit=base.modlog_fetch_limit,
         modlog_max_age_days=base.modlog_max_age_days,
         debug_logs=base.debug_logs,
+        devvit_external_url=base.devvit_external_url,
+        devvit_external_token=base.devvit_external_token,
+        devvit_removal_messages=base.devvit_removal_messages,
     )
 
     return ResolvedSettings(
@@ -391,6 +407,9 @@ def resolve_settings(base: Settings, overrides: SettingsOverrides | None) -> Res
             base.modlog_max_age_days,
         ),
         debug_logs=base.debug_logs,
+        devvit_external_url=_resolve_value(overrides.devvit_external_url, base.devvit_external_url),
+        devvit_external_token=base.devvit_external_token,
+        devvit_removal_messages=base.devvit_removal_messages,
     )
 
 
@@ -474,4 +493,7 @@ def load_settings() -> Settings:
         devvit_webhook_urls=tuple(
             u.strip() for u in (_env_optional("DEVVIT_WEBHOOK_URLS") or "").split(",") if u.strip()
         ),
+        devvit_external_token=_env_optional("DEVVIT_EXTERNAL_TOKEN") or None,
+        devvit_external_url=_env_optional("DEVVIT_EXTERNAL_URL") or None,
+        devvit_removal_messages=_env_bool("DEVVIT_REMOVAL_MESSAGES", False),
     )

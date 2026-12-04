@@ -18,6 +18,7 @@ from reddit_mod_from_discord.discord_ui.report_view import ReportView, build_rep
 from reddit_mod_from_discord.logging_filters import install_discord_reconnect_log_compaction
 from reddit_mod_from_discord.models import ReportViewPayload, ReportedItem
 from reddit_mod_from_discord.permissions import is_allowed_moderator
+from reddit_mod_from_discord.devvit_client import DevvitRedditService
 from reddit_mod_from_discord.reddit_client import DemoRedditService, RedditService
 from reddit_mod_from_discord.safety import sanitize_http_url
 from reddit_mod_from_discord.store import BotStore, ViewRecord
@@ -1167,11 +1168,22 @@ class RedditModBot(discord.Client):
         self._settings_cache[setup_id] = resolved
         return resolved
 
+    @staticmethod
+    def _reddit_for(settings: ResolvedSettings):
+        if not settings.devvit_external_url:
+            return RedditService(settings)
+        fallback = None
+        if settings.reddit_client_id and settings.reddit_client_secret and (
+            settings.reddit_refresh_token or (settings.reddit_username and settings.reddit_password)
+        ):
+            fallback = RedditService(settings)
+        return DevvitRedditService(settings, fallback=fallback)
+
     def _build_runtime(
         self, setup_id: str, guild_id: int, overrides
     ) -> SetupRuntime:
         settings = self._get_resolved_settings(setup_id, overrides)
-        reddit = DemoRedditService() if self.settings.demo_mode else RedditService(settings)
+        reddit = DemoRedditService() if self.settings.demo_mode else self._reddit_for(settings)
         allowed_role_ids = set(settings.discord_allowed_role_ids or ())
         return SetupRuntime(
             setup_id=setup_id,

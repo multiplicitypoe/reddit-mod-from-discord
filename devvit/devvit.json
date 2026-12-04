@@ -1,7 +1,16 @@
 {
   "$schema": "https://developers.reddit.com/schema/config-file.v1.json",
   "name": "pathofexile-modqueue",
-  "server": {},
+  "server": {
+    "externalEndpoints": {
+      "rpc": {
+        "endpoint": "/external/rpc",
+        "scopes": [
+          "global"
+        ]
+      }
+    }
+  },
   "permissions": {
     "reddit": {
       "scope": "user"

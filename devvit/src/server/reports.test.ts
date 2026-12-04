@@ -12,7 +12,8 @@ function fakes(opts: {url?: string | undefined; botId?: string; responses?: Arra
   const deps: Deps = {
     redis: {
       incrBy: async (k, by) => { const v = (kv.get(k) ?? 0) + by; kv.set(k, v); return v },
-      del: async k => void kv.delete(k),
+      hIncrBy: async (k, f, by) => { const key = `${k}#${f}`; const v = (kv.get(key) ?? 0) + by; kv.set(key, v); return v },
+      del: async k => { for (const key of [...kv.keys()]) if (key === k || key.startsWith(`${k}#`)) kv.delete(key) },
       expire: async () => {},
     },
     webhookUrl: async () => ('url' in opts ? opts.url : HOOK),
@@ -61,7 +62,7 @@ test('no webhook, or one that is not Discord, sends nothing and does not use up 
   assert.equal(await onPostReport(post(), none.deps), 'no-webhook')
   const bad = fakes({url: 'https://example.com/hook'})
   assert.equal(await onPostReport(post(), bad.deps), 'no-webhook')
-  assert.equal(bad.kv.size, 0)
+  assert.equal(bad.kv.has('alerted:t3_p1'), false)
 })
 
 test('a failed send releases the item so a later report can alert again', async () => {
@@ -121,4 +122,16 @@ test("Reddit's own report count counts toward the threshold", async () => {
   c.comment.numReports = 4
   assert.equal(await onCommentReport(c, deps), 'below-threshold')
   assert.equal(sent.length, 1)
+})
+
+test('report reasons are counted per item, and a first report starts over', async () => {
+  const {deps, kv} = fakes({thresholds: {post: 9, comment: 9}})
+  const p = post()
+  await onPostReport(p, deps)
+  p.post.numReports = 2
+  await onPostReport(p, deps)
+  assert.equal(kv.get('reasons:t3_p1#Spam'), 2)
+  p.post.numReports = 1
+  await onPostReport(p, deps)
+  assert.equal(kv.get('reasons:t3_p1#Spam'), 1)
 })

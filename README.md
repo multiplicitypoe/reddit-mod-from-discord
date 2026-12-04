@@ -73,6 +73,14 @@ PYTHONPATH=src .venv/bin/python tools/obtain_refresh_token.py
 
 You can use `REDDIT_USERNAME` and `REDDIT_PASSWORD` instead, but a refresh token is better for a long-running service, and it wins if both are set.
 
+## Moderating through the Devvit app
+
+Reddit is closing its public Data API. The Devvit app in [devvit/](devvit/README.md) can take the bot's Reddit calls instead: the bot posts each call to the app's external endpoint, and the app acts as its own account in the subreddit it's installed in.
+
+- `DEVVIT_EXTERNAL_TOKEN`: a managed token for the app, made on the app's Developer Settings page. It's sent in the `Authorization` header.
+- `DEVVIT_EXTERNAL_URL`, or `devvit_external_url` per setup: `https://<app>-<subreddit id without t5_>-external.devvit.net/external/rpc`. Setting it switches that setup to the app.
+- `DEVVIT_REMOVAL_MESSAGES`: the Data API sends removal messages as u/<subreddit>-ModTeam, which an app can't. While this is off and Reddit credentials are set, removal messages still go through the Data API. When it's on, the message is a reply from the app's account, stickied on posts.
+
 ## Several subreddits or servers
 
 One bot can serve several subreddits, in one Discord server or several. Copy `multi_server_config.json.example` to `multi_server_config.json` and set `MULTI_SERVER_CONFIG_PATH=multi_server_config.json` in `.env`. `make run-docker` mounts the file automatically.

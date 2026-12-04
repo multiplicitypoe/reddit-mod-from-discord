@@ -1,0 +1,276 @@
+// Moderation calls from the Discord bot. The bot posts {op, args} to the app's external endpoint
+// with a managed token (Reddit checks the token before the request gets here), and the app acts
+// as its own account in the subreddit it's installed in. Items come back in the field names of
+// Reddit's JSON, so the bot can read them the same way it reads Data API results.
+
+export type RawItem = {
+  name: string
+  kind: 'comment' | 'submission'
+  subreddit: string
+  author: string
+  permalink: string
+  title: string
+  body: string
+  url: string | null
+  thumbnail: string | null
+  is_self: boolean | null
+  num_comments: number | null
+  num_reports: number
+  user_reports: Array<string | [string, number]>
+  mod_reports: Array<[string, string]>
+  created_utc: number
+  locked: boolean
+  ignore_reports: boolean
+  removed: boolean
+  approved: boolean
+  parent_id: string | null
+}
+
+type Report = {reason: string; author: string}
+export type PostLike = {
+  id: string; subredditName: string; authorName: string; permalink: string; title: string
+  body?: string | undefined; url: string; thumbnail?: {url: string} | undefined; createdAt: Date
+  numberOfComments: number; numberOfReports: number; userReportReasons: string[]; modReports: Report[]
+  locked: boolean; ignoringReports: boolean; removed: boolean; spam: boolean; approved: boolean
+  gallery?: Array<{url: string}>
+  approve(): Promise<void>; remove(isSpam?: boolean): Promise<void>; lock(): Promise<void>; unlock(): Promise<void>
+  ignoreReports(): Promise<void>; unignoreReports(): Promise<void>
+  addRemovalNote(o: {reasonId: string; modNote?: string}): Promise<void>
+}
+export type CommentLike = {
+  id: string; subredditName: string; authorName: string; permalink: string; body: string; createdAt: Date
+  numReports: number; userReportReasons: string[]; modReports: Report[]; parentId: string; postId: string
+  locked: boolean; ignoringReports: boolean; removed: boolean; spam: boolean; approved: boolean
+  approve(): Promise<void>; remove(isSpam?: boolean): Promise<void>; lock(): Promise<void>; unlock(): Promise<void>
+  ignoreReports(): Promise<void>; unignoreReports(): Promise<void>; distinguish(sticky?: boolean): Promise<void>
+  addRemovalNote(o: {reasonId: string; modNote?: string}): Promise<void>
+}
+type ListingLike<T> = {get(count: number): Promise<T[]>}
+export type RedditLike = {
+  getPostById(id: `t3_${string}`): Promise<PostLike>
+  getCommentById(id: `t1_${string}`): Promise<CommentLike>
+  getReports(o: {type: 'all'; subreddit: string; limit?: number}): ListingLike<PostLike | CommentLike>
+  submitComment(o: {id: `t1_${string}` | `t3_${string}`; text: string; runAs?: 'APP'}): Promise<CommentLike>
+  banUser(o: {subredditName: string; username: string; duration?: number; reason?: string; note?: string; message?: string}): Promise<void>
+  modMail: {createConversation(o: {subredditName: string; subject: string; body: string; to?: string | null; isAuthorHidden?: boolean}): Promise<{conversation: {id?: string | undefined}}>}
+  getWikiPage(subreddit: string, page: string): Promise<{content: string}>
+  getRules(subreddit: string): Promise<Array<{shortName: string; description: string}>>
+  getModerationLog(o: {subredditName: string; limit?: number; pageSize?: number}): ListingLike<{
+    type: string; moderatorName: string; createdAt: Date; details?: string | undefined; target?: {id: string} | undefined
+  }>
+  getAppUser(): Promise<{username: string} | undefined>
+}
+
+// Counts the app kept from report triggers, by reason (see reports.ts).
+export type ReasonCounts = (fullname: string) => Promise<Record<string, string>>
+
+// Reddit gives an app the reasons but not their counts. The app's own counts are used when they
+// add up to Reddit's total, which also means they are from the current round of reports.
+export function withCounts(reasons: string[], total: number, counts: Record<string, string>): Array<string | [string, number]> {
+  const nums = Object.values(counts).map(Number)
+  if (!reasons.length || nums.reduce((a, b) => a + b, 0) !== total) return reasons
+  return reasons.map(r => [r, Number(counts[r]) || 1])
+}
+
+export class RpcError extends Error {
+  readonly status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
+const isPost = (x: PostLike | CommentLike): x is PostLike => x.id.startsWith('t3_')
+const str = (v: unknown, name: string): string => {
+  if (typeof v !== 'string') throw new RpcError(400, `${name} must be a string`)
+  return v
+}
+const bool = (v: unknown, name: string): boolean => {
+  if (typeof v !== 'boolean') throw new RpcError(400, `${name} must be true or false`)
+  return v
+}
+function thingId(v: unknown): `t1_${string}` | `t3_${string}` {
+  const id = str(v, 'id')
+  if (!/^t[13]_[a-z0-9]+$/.test(id)) throw new RpcError(400, `not a post or comment id: ${id}`)
+  return id as `t1_${string}` | `t3_${string}`
+}
+const secs = (d: Date) => d.getTime() / 1000
+
+export function rawPost(p: PostLike): RawItem {
+  const isSelf = !p.url || p.url.includes(p.permalink)
+  const thumb = p.thumbnail?.url
+  return {
+    name: p.id, kind: 'submission', subreddit: p.subredditName, author: p.authorName || '[deleted]',
+    permalink: p.permalink, title: p.title, body: p.body ?? '',
+    url: isSelf ? null : p.url, thumbnail: thumb && /^https?:/.test(thumb) ? thumb : (p.gallery?.[0]?.url ?? null),
+    is_self: isSelf, num_comments: p.numberOfComments, num_reports: p.numberOfReports,
+    user_reports: p.userReportReasons, mod_reports: p.modReports.map(r => [r.reason, r.author]),
+    created_utc: secs(p.createdAt), locked: p.locked, ignore_reports: p.ignoringReports,
+    removed: p.removed || p.spam, approved: p.approved, parent_id: null,
+  }
+}
+
+export function rawComment(c: CommentLike, postTitle: string): RawItem {
+  return {
+    name: c.id, kind: 'comment', subreddit: c.subredditName, author: c.authorName || '[deleted]',
+    permalink: c.permalink, title: postTitle, body: c.body, url: null, thumbnail: null, is_self: null,
+    num_comments: null, num_reports: c.numReports, user_reports: c.userReportReasons,
+    mod_reports: c.modReports.map(r => [r.reason, r.author]), created_utc: secs(c.createdAt),
+    locked: c.locked, ignore_reports: c.ignoringReports, removed: c.removed || c.spam, approved: c.approved,
+    parent_id: c.parentId,
+  }
+}
+
+export async function handleRpc(body: unknown, reddit: RedditLike, subreddit: string, reasonCounts?: ReasonCounts): Promise<unknown> {
+  if (typeof body !== 'object' || body === null) throw new RpcError(400, 'expected a JSON object')
+  const {op, args = {}} = body as {op?: unknown; args?: Record<string, unknown>}
+  const a = args as Record<string, unknown>
+  // The install only acts in its own subreddit. Anything naming another one is a misrouted call.
+  const ownSub = (v: unknown) => {
+    if (v !== undefined && str(v, 'subreddit').toLowerCase() !== subreddit.toLowerCase())
+      throw new RpcError(403, `this install is for r/${subreddit}`)
+  }
+  const thing = async (v: unknown) => {
+    const id = thingId(v)
+    let t: PostLike | CommentLike
+    try {
+      t = id.startsWith('t3_') ? await reddit.getPostById(id as `t3_${string}`) : await reddit.getCommentById(id as `t1_${string}`)
+    } catch {
+      throw new RpcError(404, `${id} not found`)
+    }
+    if (t.subredditName.toLowerCase() !== subreddit.toLowerCase()) throw new RpcError(403, `${id} is not in r/${subreddit}`)
+    return t
+  }
+  const titles = new Map<string, string>()
+  const titleOf = async (postId: string) => {
+    if (!titles.has(postId)) titles.set(postId, (await reddit.getPostById(postId as `t3_${string}`)).title)
+    return titles.get(postId)!
+  }
+  const raw = async (t: PostLike | CommentLike) => {
+    const item = isPost(t) ? rawPost(t) : rawComment(t, await titleOf(t.postId))
+    if (reasonCounts && item.user_reports.length)
+      item.user_reports = withCounts(t.userReportReasons, item.num_reports, await reasonCounts(t.id))
+    return item
+  }
+
+  switch (op) {
+    case 'whoami':
+      return {appUser: (await reddit.getAppUser())?.username ?? null, subreddit}
+    case 'reports': {
+      const limit = Math.min(Math.max(Number(a.limit ?? 100) || 100, 1), 100)
+      const items = await reddit.getReports({type: 'all', subreddit, limit}).get(limit)
+      return {items: await Promise.all(items.map(raw))}
+    }
+    case 'state':
+      return {item: await raw(await thing(a.id))}
+    case 'commentExtras': {
+      const c = await thing(a.id)
+      if (isPost(c)) return {}
+      const out: Record<string, unknown> = {}
+      if (c.parentId.startsWith('t1_')) {
+        try {
+          const parent = await reddit.getCommentById(c.parentId as `t1_${string}`)
+          out.parent = {author: parent.authorName || '[deleted]', body: parent.body, parent_id: parent.parentId}
+        } catch {
+          // A deleted parent just means the card has no reply context.
+        }
+      }
+      out.post = rawPost(await reddit.getPostById(c.postId as `t3_${string}`))
+      return out
+    }
+    case 'approve':
+      await (await thing(a.id)).approve()
+      return {}
+    case 'remove': {
+      const t = await thing(a.id)
+      await t.remove(bool(a.spam, 'spam'))
+      const note = typeof a.modNote === 'string' ? a.modNote.trim() : ''
+      if (note) await t.addRemovalNote({reasonId: '', modNote: note.slice(0, 100)})
+      return {}
+    }
+    case 'lock': {
+      const t = await thing(a.id)
+      await (bool(a.locked, 'locked') ? t.lock() : t.unlock())
+      return {}
+    }
+    case 'ignoreReports': {
+      const t = await thing(a.id)
+      await (bool(a.ignored, 'ignored') ? t.ignoreReports() : t.unignoreReports())
+      return {}
+    }
+    case 'reply': {
+      const t = await thing(a.id)
+      const reply = await reddit.submitComment({id: t.id as `t1_${string}` | `t3_${string}`, text: str(a.body, 'body'), runAs: 'APP'})
+      // Stickying only works on a top-level comment, so a reply to a comment is just distinguished.
+      try {
+        await reply.distinguish(a.sticky === true && isPost(t))
+      } catch {
+        // The reply still stands without the badge.
+      }
+      if (a.lock === true) {
+        try {
+          const post = isPost(t) ? t : await reddit.getPostById(t.postId as `t3_${string}`)
+          await post.lock()
+        } catch {
+          // The reply is what was asked for; a failed lock shows up on the card's next refresh.
+        }
+      }
+      return {permalink: reply.permalink}
+    }
+    case 'ban': {
+      ownSub(a.subreddit)
+      const days = a.durationDays
+      await reddit.banUser({
+        subredditName: subreddit,
+        username: str(a.username, 'username'),
+        ...(typeof days === 'number' && days > 0 ? {duration: days} : {}),
+        ...(typeof a.reason === 'string' && a.reason.trim() ? {reason: a.reason.trim()} : {}),
+        ...(typeof a.note === 'string' && a.note.trim() ? {note: a.note.trim()} : {}),
+        ...(typeof a.message === 'string' && a.message.trim() ? {message: a.message.trim()} : {}),
+      })
+      return {}
+    }
+    case 'modmail': {
+      ownSub(a.subreddit)
+      const res = await reddit.modMail.createConversation({
+        subredditName: subreddit,
+        subject: str(a.subject, 'subject').trim(),
+        body: str(a.body, 'body').trim(),
+        to: str(a.recipient, 'recipient').trim(),
+        isAuthorHidden: a.authorHidden === true,
+      })
+      return {conversationId: res.conversation.id ?? null}
+    }
+    case 'wiki': {
+      ownSub(a.subreddit)
+      try {
+        return {content: (await reddit.getWikiPage(subreddit, str(a.page, 'page'))).content}
+      } catch {
+        return {content: null}
+      }
+    }
+    case 'rules': {
+      ownSub(a.subreddit)
+      try {
+        const rules = await reddit.getRules(subreddit)
+        return {rules: rules.map(r => ({short_name: r.shortName, description: r.description}))}
+      } catch {
+        // Reddit's client refuses a rule without a description; the bot then has no rule reasons.
+        return {rules: []}
+      }
+    }
+    case 'modlog': {
+      ownSub(a.subreddit)
+      const limit = Math.min(Math.max(Number(a.limit ?? 100) || 100, 1), 500)
+      const actions = await reddit.getModerationLog({subredditName: subreddit, limit, pageSize: Math.min(limit, 100)}).get(limit)
+      return {
+        entries: actions.map(x => ({
+          action: x.type, mod: x.moderatorName, created_utc: secs(x.createdAt),
+          details: x.details ?? null, target_fullname: x.target?.id ?? null,
+        })),
+      }
+    }
+    default:
+      throw new RpcError(400, `unknown op: ${String(op)}`)
+  }
+}

@@ -4,6 +4,7 @@ import {type Reported, buildAlert, isDiscordWebhook} from '../shared/alert.ts'
 export type Deps = {
   redis: {
     incrBy(key: string, value: number): Promise<number>
+    hIncrBy(key: string, field: string, value: number): Promise<number>
     del(key: string): Promise<unknown>
     expire(key: string, seconds: number): Promise<unknown>
   }
@@ -20,6 +21,7 @@ export type Deps = {
 
 const ALERT_TTL_S = 30 * 24 * 60 * 60
 const alertKey = (fullname: string) => `alerted:${fullname}`
+export const reasonsKey = (fullname: string) => `reasons:${fullname}`
 const asCount = (v: unknown, fallback: number) => {
   const n = Math.floor(Number(v))
   return Number.isFinite(n) && n >= 1 ? n : fallback
@@ -68,6 +70,13 @@ const realDeps: Deps = {
 
 // One alert per reported item. Returns what happened, for the log.
 export async function alertOnce(r: Reported, deps: Deps = realDeps): Promise<'sent' | 'duplicate' | 'no-webhook' | 'failed' | 'below-threshold'> {
+  // Reddit gives apps each report reason but not how many times it was used, so the app counts
+  // them. A first report starts a new count (approving an item clears its reports).
+  const reasons = reasonsKey(r.fullname)
+  if ((r.totalReports || 0) <= 1) await deps.redis.del(reasons)
+  if (r.reportReason) await deps.redis.hIncrBy(reasons, r.reportReason, 1)
+  await deps.redis.expire(reasons, ALERT_TTL_S)
+
   const url = await deps.webhookUrl()
   if (!url || !isDiscordWebhook(url)) return 'no-webhook'
 

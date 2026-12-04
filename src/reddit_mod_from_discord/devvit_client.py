@@ -1,0 +1,319 @@
+"""Reddit access through the Devvit app's external endpoint.
+
+The Devvit app (devvit/src/server/rpc.ts) answers {op, args} calls with items in the field names of
+Reddit's JSON, so this reads them the same way RedditService reads Data API results. Actions are
+taken by the app's account in the subreddit the app is installed in.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from datetime import datetime, timezone
+from typing import Any
+
+import aiohttp
+
+from reddit_mod_from_discord.models import ReportedItem, ThingKind
+from reddit_mod_from_discord.reddit_client import (
+    RedditService,
+    _squash_body_whitespace,
+    _squash_whitespace,
+    _truncate,
+)
+from reddit_mod_from_discord.removal_reasons import (
+    RemovalReasonSet,
+    parse_subreddit_rules,
+    parse_toolbox_wiki_payload,
+)
+from reddit_mod_from_discord.safety import sanitize_http_url
+
+logger = logging.getLogger("reddit_mod_from_discord")
+
+REQUEST_TIMEOUT_S = 35  # Devvit server calls are cut off at 30s.
+
+
+class DevvitApiError(RuntimeError):
+    def __init__(self, op: str, status: int, message: str) -> None:
+        super().__init__(f"Devvit {op} failed ({status}): {message}")
+        self.op = op
+        self.status = status
+
+
+class DevvitRedditService:
+    def __init__(self, settings: Any, *, fallback: RedditService | None = None) -> None:
+        if not settings.devvit_external_url or not settings.devvit_external_token:
+            raise ValueError("Devvit mode needs DEVVIT_EXTERNAL_TOKEN and devvit_external_url")
+        self.settings = settings
+        self._url = settings.devvit_external_url
+        self._token = settings.devvit_external_token
+        # Removal messages go through the Data API while it lasts (see config.devvit_removal_messages).
+        self._fallback = fallback
+        self._session: aiohttp.ClientSession | None = None
+        self._app_username: str | None = None
+        self._removal_reasons_cache: dict[tuple[str, str], tuple[float, RemovalReasonSet]] = {}
+
+    async def _call(self, op: str, **args: Any) -> dict[str, Any]:
+        if self._session is None or self._session.closed:
+            self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_S))
+        start = time.monotonic()
+        async with self._session.post(
+            self._url,
+            json={"op": op, "args": args},
+            headers={"Accept": "application/json", "Authorization": f"Bearer {self._token}"},
+        ) as resp:
+            text = await resp.text()
+            elapsed = time.monotonic() - start
+            if elapsed >= 5:
+                logger.info("Devvit slow call %s %.2fs subreddit=r/%s", op, elapsed, self.settings.reddit_subreddit)
+            if resp.status != 200:
+                try:
+                    message = str((await resp.json(content_type=None)).get("error") or text)
+                except Exception:
+                    message = text[:200]
+                raise DevvitApiError(op, resp.status, message)
+            data = await resp.json(content_type=None)
+            return data if isinstance(data, dict) else {}
+
+    async def close(self) -> None:
+        if self._session is not None:
+            await self._session.close()
+
+    # --- reading -------------------------------------------------------------------------------
+
+    def _media(self, raw: dict[str, Any]) -> tuple[str | None, str | None, str | None]:
+        link_url = sanitize_http_url(str(raw.get("url") or "")) if raw.get("url") else None
+        thumbnail_url = sanitize_http_url(str(raw["thumbnail"])) if isinstance(raw.get("thumbnail"), str) else None
+        media_url = link_url if link_url and RedditService._looks_like_image_url(link_url) else None
+        return link_url, media_url, thumbnail_url
+
+    def _item(self, raw: dict[str, Any]) -> ReportedItem:
+        kind: ThingKind = "comment" if raw.get("kind") == "comment" else "submission"
+        link_url = media_url = thumbnail_url = None
+        num_comments: int | None = None
+        if kind == "submission":
+            link_url, media_url, thumbnail_url = self._media(raw)
+            num_comments = int(raw.get("num_comments") or 0)
+        subreddit = str(raw.get("subreddit") or self.settings.reddit_subreddit)
+        permalink = sanitize_http_url(f"https://www.reddit.com{raw.get('permalink', '')}") or f"https://www.reddit.com/r/{subreddit}/"
+        num_reports = int(raw.get("num_reports") or 0)
+        user_reports, user_total = RedditService._parse_reports(raw.get("user_reports", []))
+        mod_reports, mod_total = RedditService._parse_reports(raw.get("mod_reports", []))
+        computed_total = user_total + mod_total
+        if (num_reports <= 0 or num_reports < computed_total) and computed_total > 0:
+            num_reports = computed_total
+        return ReportedItem(
+            fullname=str(raw.get("name")),
+            kind=kind,
+            subreddit=subreddit,
+            author=str(raw.get("author") or "[deleted]"),
+            permalink=permalink,
+            link_url=link_url,
+            media_url=media_url,
+            thumbnail_url=thumbnail_url,
+            title=_truncate(_squash_whitespace(str(raw.get("title") or ("Comment" if kind == "comment" else "Submission"))), 300),
+            snippet=_truncate(_squash_body_whitespace(str(raw.get("body") or "")), 800),
+            num_reports=num_reports,
+            created_utc=float(raw.get("created_utc") or time.time()),
+            num_comments=num_comments,
+            locked=bool(raw.get("locked")),
+            reports_ignored=bool(raw.get("ignore_reports")),
+            removed=bool(raw.get("removed")),
+            approved=bool(raw.get("approved")),
+            user_reports=user_reports,
+            mod_reports=mod_reports,
+        )
+
+    async def fetch_reports(self) -> list[ReportedItem]:
+        data = await self._call("reports", limit=min(self.settings.max_reports_per_poll, 100))
+        items = [self._item(raw) for raw in data.get("items", []) if isinstance(raw, dict) and raw.get("name")]
+        items.sort(key=lambda item: item.created_utc)
+        return items
+
+    async def refresh_state(self, fullname: str) -> dict[str, object]:
+        raw = (await self._call("state", id=fullname)).get("item") or {}
+        state: dict[str, object] = {
+            "locked": bool(raw.get("locked")),
+            "reports_ignored": bool(raw.get("ignore_reports")),
+            "removed": bool(raw.get("removed")),
+            "approved": bool(raw.get("approved")),
+            "num_reports": max(0, int(raw.get("num_reports") or 0)),
+        }
+        if isinstance(raw.get("num_comments"), (int, float)):
+            state["num_comments"] = max(0, int(raw["num_comments"]))
+        return state
+
+    async def fetch_comment_extras(self, fullname: str) -> dict[str, object]:
+        if not fullname.startswith("t1_"):
+            return {}
+        try:
+            data = await self._call("commentExtras", id=fullname)
+        except Exception:
+            logger.exception("Failed to fetch comment context for %s", fullname)
+            return {}
+        extras: dict[str, object] = {"parent_author": None, "parent_body": None, "parent_is_nested": False}
+        parent = data.get("parent")
+        if isinstance(parent, dict):
+            extras["parent_author"] = str(parent.get("author") or "[deleted]")
+            extras["parent_body"] = _truncate(_squash_body_whitespace(str(parent.get("body") or "")), 300)
+            extras["parent_is_nested"] = str(parent.get("parent_id") or "").startswith("t1_")
+        post = data.get("post")
+        if isinstance(post, dict):
+            is_self = bool(post.get("is_self"))
+            extras["post_is_self"] = is_self
+            if is_self:
+                extras["post_selftext"] = _truncate(_squash_body_whitespace(str(post.get("body") or "")), 300)
+            else:
+                extras["link_url"], extras["media_url"], extras["thumbnail_url"] = self._media(post)
+        return extras
+
+    # --- acting --------------------------------------------------------------------------------
+
+    async def approve_item(self, fullname: str) -> None:
+        await self._call("approve", id=fullname)
+
+    async def remove_item(self, fullname: str, spam: bool, mod_note: str = "") -> None:
+        await self._call("remove", id=fullname, spam=spam, modNote=mod_note.strip())
+
+    async def set_lock(self, fullname: str, locked: bool) -> None:
+        await self._call("lock", id=fullname, locked=locked)
+
+    async def set_ignore_reports(self, fullname: str, ignored: bool) -> None:
+        await self._call("ignoreReports", id=fullname, ignored=ignored)
+
+    async def reply(self, fullname: str, body: str, sticky: bool, lock: bool) -> str | None:
+        data = await self._call("reply", id=fullname, body=body, sticky=sticky, lock=lock)
+        permalink = data.get("permalink")
+        return sanitize_http_url(f"https://www.reddit.com{permalink}") if isinstance(permalink, str) and permalink else None
+
+    async def ban_user(
+        self,
+        subreddit_name: str,
+        username: str,
+        duration_days: int | None,
+        ban_reason: str,
+        mod_note: str,
+        ban_message: str,
+    ) -> str | None:
+        await self._call(
+            "ban",
+            subreddit=subreddit_name,
+            username=username,
+            durationDays=duration_days,
+            reason=ban_reason,
+            note=mod_note,
+            message=ban_message,
+        )
+        return f"https://www.reddit.com/r/{subreddit_name}/about/log/?type=banuser"
+
+    async def send_modmail(
+        self,
+        subreddit_name: str,
+        recipient: str,
+        subject: str,
+        body: str,
+        author_hidden: bool,
+    ) -> str | None:
+        data = await self._call(
+            "modmail", subreddit=subreddit_name, recipient=recipient, subject=subject, body=body, authorHidden=author_hidden
+        )
+        conv_id = data.get("conversationId")
+        return f"https://mod.reddit.com/mail/perma/{conv_id}" if isinstance(conv_id, str) and conv_id else None
+
+    async def send_removal_message(
+        self,
+        fullname: str,
+        message_body: str,
+        message_title: str,
+        mod_note: str,
+        public_as_subreddit: bool,
+    ) -> None:
+        if self._fallback is not None and not self.settings.devvit_removal_messages:
+            await self._fallback.send_removal_message(fullname, message_body, message_title, mod_note, public_as_subreddit)
+            return
+        # Without the Data API the message is a distinguished reply from the app's account,
+        # stickied on posts.
+        await self.remove_item(fullname, spam=False, mod_note=mod_note)
+        await self.reply(fullname, message_body.strip(), sticky=True, lock=False)
+
+    async def fetch_removal_reasons(self, subreddit_name: str, *, kind: ThingKind) -> RemovalReasonSet:
+        normalized = ((subreddit_name or "").strip() or (self.settings.reddit_subreddit or "")).strip()
+        cache_key = (normalized.lower(), kind)
+        now = time.time()
+        cached = self._removal_reasons_cache.get(cache_key)
+        if cached is not None and cached[0] > now:
+            return cached[1]
+        ttl_ok_s, ttl_fail_s = 7 * 24 * 3600, 10 * 60
+
+        try:
+            toolbox_raw = (await self._call("wiki", subreddit=normalized, page="toolbox")).get("content")
+        except Exception:
+            toolbox_raw = None
+        if isinstance(toolbox_raw, str) and toolbox_raw.strip():
+            parsed = parse_toolbox_wiki_payload(toolbox_raw, kind=kind)
+            if parsed is not None:
+                self._removal_reasons_cache[cache_key] = (now + ttl_ok_s, parsed)
+                return parsed
+
+        try:
+            rules_raw = (await self._call("rules", subreddit=normalized)).get("rules") or []
+        except Exception:
+            rules_raw = []
+        parsed_rules = parse_subreddit_rules(rules_raw, kind=kind)
+        if parsed_rules is not None:
+            self._removal_reasons_cache[cache_key] = (now + ttl_ok_s, parsed_rules)
+            return parsed_rules
+
+        empty = RemovalReasonSet(source="none", header="", footer="", reasons=[])
+        self._removal_reasons_cache[cache_key] = (now + ttl_fail_s, empty)
+        return empty
+
+    async def _own_usernames(self) -> set[str]:
+        if self._app_username is None:
+            try:
+                self._app_username = str((await self._call("whoami")).get("appUser") or "")
+            except Exception:
+                return set()
+        names = {self._app_username.lower()} if self._app_username else set()
+        if self._fallback is not None:
+            fallback_name = await asyncio.to_thread(self._fallback._resolve_bot_username)
+            if fallback_name:
+                names.add(fallback_name.lower())
+        return names
+
+    async def fetch_recent_modlog_entries(
+        self,
+        subreddit_name: str,
+        *,
+        limit: int,
+        min_created_utc: float | None = None,
+    ) -> list[tuple[str, float, str]]:
+        own = await self._own_usernames()
+        data = await self._call("modlog", subreddit=subreddit_name, limit=limit)
+        entries: list[tuple[str, float, str]] = []
+        for raw in data.get("entries", []):
+            if not isinstance(raw, dict):
+                continue
+            created_utc = float(raw.get("created_utc") or 0.0)
+            if min_created_utc is not None and created_utc and created_utc < min_created_utc:
+                break
+            mod_name = str(raw.get("mod") or "unknown")
+            if mod_name.lower() in own:
+                continue
+            target = raw.get("target_fullname")
+            if not isinstance(target, str) or not target.startswith(("t1_", "t3_")):
+                continue
+            stamp = (
+                datetime.fromtimestamp(created_utc, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+                if created_utc
+                else "unknown time"
+            )
+            details = raw.get("details")
+            extra = f" ({details})" if details else ""
+            entries.append((target, created_utc, f"{stamp} - u/{mod_name}: {raw.get('action') or 'unknown'} [modlog]{extra}"))
+        return entries
+
+    async def test_auth(self) -> str:
+        data = await self._call("whoami")
+        return f"Devvit app u/{data.get('appUser')} reachable in r/{data.get('subreddit')}"
