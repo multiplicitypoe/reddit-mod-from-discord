@@ -107,6 +107,7 @@ MULTI_SERVER_ALLOWED_KEYS = {
     "modlog_fetch_limit",
     "modlog_max_age_days",
     "devvit_external_url",
+    "devvit_external_token",
 }
 
 
@@ -131,6 +132,7 @@ class SettingsOverrides:
     modlog_fetch_limit: int | None | object = UNSET
     modlog_max_age_days: int | None | object = UNSET
     devvit_external_url: str | None | object = UNSET
+    devvit_external_token: str | None | object = UNSET
 
 
 def _env_optional(name: str) -> str | None:
@@ -240,6 +242,7 @@ def _parse_multi_server_overrides(payload: dict[str, Any]) -> SettingsOverrides:
         modlog_fetch_limit=_as_optional_int(payload.get("modlog_fetch_limit", UNSET)),
         modlog_max_age_days=_as_optional_int(payload.get("modlog_max_age_days", UNSET)),
         devvit_external_url=_as_optional_str(payload.get("devvit_external_url", UNSET)),
+        devvit_external_token=_as_optional_str(payload.get("devvit_external_token", UNSET)),
     )
 
 
@@ -408,7 +411,7 @@ def resolve_settings(base: Settings, overrides: SettingsOverrides | None) -> Res
         ),
         debug_logs=base.debug_logs,
         devvit_external_url=_resolve_value(overrides.devvit_external_url, base.devvit_external_url),
-        devvit_external_token=base.devvit_external_token,
+        devvit_external_token=_resolve_value(overrides.devvit_external_token, base.devvit_external_token),
         devvit_removal_messages=base.devvit_removal_messages,
     )
 

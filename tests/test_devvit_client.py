@@ -138,3 +138,24 @@ def test_setups_with_a_devvit_url_use_the_app():
         reddit_username=None, reddit_password=None,
     )
     assert isinstance(RedditModBot._reddit_for(settings), DevvitRedditService)
+
+
+def test_a_setup_can_bring_its_own_devvit_token(tmp_path, monkeypatch):
+    import json
+
+    from reddit_mod_from_discord.config import load_settings, resolve_settings
+
+    config = tmp_path / "multi.json"
+    config.write_text(json.dumps({
+        "main": {"discord_guild_id": 1, "reddit_subreddit": "examplesub",
+                 "devvit_external_url": "https://a.invalid/external/rpc"},
+        "other": {"discord_guild_id": 2, "reddit_subreddit": "lyokofans",
+                  "devvit_external_url": "https://b.invalid/external/rpc", "devvit_external_token": "devvit_at_other"},
+    }))
+    monkeypatch.setenv("DISCORD_TOKEN", "x")
+    monkeypatch.setenv("DEVVIT_EXTERNAL_TOKEN", "devvit_at_main")
+    monkeypatch.setenv("MULTI_SERVER_CONFIG_PATH", str(config))
+    base = load_settings()
+    tokens = {setup_id: resolve_settings(base, setup.overrides).devvit_external_token
+              for setup_id, setup in base.multi_server_config.items()}
+    assert tokens == {"main": "devvit_at_main", "other": "devvit_at_other"}
