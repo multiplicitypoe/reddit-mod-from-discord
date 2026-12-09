@@ -31,8 +31,8 @@
     "global": {
       "discordWebhook": {
         "type": "string",
-        "label": "Discord webhook URL of the mod channel",
-        "helpText": "Each reported post or comment is posted here once, for the Reddit Mod from Discord bot to pick up.",
+        "label": "Discord webhook URL",
+        "helpText": "Each reported post or comment is posted here once, for the Reddit Mod from Discord bot to pick up. Use a channel only the bot can see.",
         "isSecret": true
       },
       "discordBotUserId": {

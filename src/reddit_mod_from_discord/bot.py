@@ -99,6 +99,7 @@ class SetupRuntime:
 
 
 DEVVIT_RELAY_RETRY_DELAYS_S = (0, 15, 30, 60)
+_WEBHOOK_ID = re.compile(r"/webhooks/(\d+)/")
 
 
 class RedditModBot(discord.Client):
@@ -152,9 +153,13 @@ class RedditModBot(discord.Client):
         alert = parse_alert(embed.footer.text for embed in message.embeds)
         if alert is None:
             return
-        # Several subreddits can share one mod channel, so the footer's subreddit picks the setup.
+        # A webhook the bot was given can post from any channel, so the Devvit app can post to a
+        # channel mods can't see and only the card shows up in the mod channel. Any other webhook
+        # only counts in a mod channel. The footer's subreddit picks the setup, since several
+        # subreddits can share one mod channel.
+        own_webhook = message.webhook_id in self._devvit_webhook_ids()
         for runtime in self._get_runtimes_for_guild(message.guild.id):
-            if runtime.settings.discord_mod_channel_id != message.channel.id:
+            if not own_webhook and runtime.settings.discord_mod_channel_id != message.channel.id:
                 continue
             configured = (runtime.settings.reddit_subreddit or "").casefold()
             if configured and configured != alert.subreddit.casefold():
@@ -167,8 +172,8 @@ class RedditModBot(discord.Client):
     ) -> None:
         # The webhook message only starts a poll: the poll posts the item's card with buttons.
         # Reddit's report listing can lag the report, so the poll is retried a few times. The
-        # webhook message is removed either way, so mods only ever see cards. If no card was made
-        # in time, the regular poll still makes one once the item meets the report threshold.
+        # webhook message is removed either way. If no card was made in time, the regular poll
+        # still makes one once the item meets the report threshold.
         guild = message.guild
         if guild is None:
             return
@@ -189,6 +194,15 @@ class RedditModBot(discord.Client):
             await self._delete_webhook_message(message)
         except (discord.Forbidden, discord.NotFound, discord.HTTPException):
             logger.warning("Could not delete the Devvit alert for %s", fullname)
+
+    def _devvit_webhook_ids(self) -> set[int]:
+        settings = getattr(self, "settings", None)
+        ids = set()
+        for url in getattr(settings, "devvit_webhook_urls", ()):
+            match = _WEBHOOK_ID.search(url)
+            if match:
+                ids.add(int(match.group(1)))
+        return ids
 
     async def _delete_webhook_message(self, message: discord.Message) -> None:
         # A webhook can delete its own messages with its token, so the bot only needs

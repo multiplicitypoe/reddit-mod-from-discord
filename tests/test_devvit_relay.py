@@ -106,3 +106,17 @@ def test_a_known_webhook_deletes_its_own_message(monkeypatch):
     _relay(bot, message)
     fake.delete_message.assert_awaited_once_with(500)
     message.delete.assert_not_awaited()
+
+
+def test_a_known_webhook_is_relayed_from_a_channel_mods_cannot_see():
+    bot = _router([_runtime("a", "examplesub", channel_id=1)])
+    bot.settings = SimpleNamespace(devvit_webhook_urls=("https://discord.com/api/webhooks/9/tok",))
+    asyncio.run(bot.on_message(_incoming("examplesub", channel_id=2)))
+    bot._relay_devvit_alert.assert_awaited_once()
+
+
+def test_a_known_webhook_still_needs_its_subreddit_set_up():
+    bot = _router([_runtime("a", "examplesub", channel_id=1)])
+    bot.settings = SimpleNamespace(devvit_webhook_urls=("https://discord.com/api/webhooks/9/tok",))
+    asyncio.run(bot.on_message(_incoming("elsewhere", channel_id=2)))
+    bot._relay_devvit_alert.assert_not_awaited()
