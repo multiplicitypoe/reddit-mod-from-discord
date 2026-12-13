@@ -41,6 +41,8 @@ export function parseFooter(footer: string): {fullname: string; subreddit: strin
 
 // A bot without the Message Content intent sees a webhook message's embed only if the message
 // mentions the bot, so the alert mentions it when the bot's user id is configured.
+// The bot deletes the alert as soon as it reads it, so the alert is sent without a notification.
+const SUPPRESS_NOTIFICATIONS = 1 << 12
 export const isUserId = (id: string) => /^\d{15,25}$/.test(id)
 
 export function buildAlert(r: Reported, botUserId?: string) {
@@ -49,6 +51,7 @@ export function buildAlert(r: Reported, botUserId?: string) {
   const mention = botUserId && isUserId(botUserId) ? botUserId : null
   return {
     username: 'Reddit reports',
+    flags: SUPPRESS_NOTIFICATIONS,
     ...(mention ? {content: `<@${mention}>`} : {}),
     allowed_mentions: mention ? {users: [mention]} : {parse: [] as string[]},
     embeds: [

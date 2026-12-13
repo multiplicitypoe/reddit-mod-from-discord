@@ -32,6 +32,15 @@ def test_the_webhook_message_is_deleted_once_the_card_exists():
     message.delete.assert_awaited_once()
 
 
+def test_the_webhook_message_is_gone_before_the_first_poll():
+    bot, message = _bot(card_message_id=900), _message()
+    calls = []
+    message.delete = AsyncMock(side_effect=lambda: calls.append("delete"))
+    bot._poll_once = AsyncMock(side_effect=lambda *a: calls.append("poll"))
+    _relay(bot, message)
+    assert calls == ["delete", "poll"]
+
+
 def _no_wait(monkeypatch):
     import reddit_mod_from_discord.bot as botmod
     monkeypatch.setattr(botmod.asyncio, "sleep", AsyncMock())

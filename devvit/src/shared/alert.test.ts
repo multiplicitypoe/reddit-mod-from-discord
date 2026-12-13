@@ -16,6 +16,7 @@ test('a post alert has the title, author, count, reason and a footer the bot can
   assert.deepEqual(e.fields.map(f => f.value), ['u/Carol_Example', '2', 'Rule 3'])
   assert.deepEqual(parseFooter(e.footer.text), {fullname: 't3_abc123', subreddit: 'examplesub'})
   assert.deepEqual(a.allowed_mentions, {parse: []})
+  assert.equal(a.flags, 4096)
 })
 
 test('a comment alert is labelled as a comment, and unknown authors and empty bodies are handled', () => {

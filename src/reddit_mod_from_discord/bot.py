@@ -171,13 +171,16 @@ class RedditModBot(discord.Client):
         self, message: discord.Message, runtime: SetupRuntime, fullname: str
     ) -> None:
         # The webhook message only starts a poll: the poll posts the item's card with buttons.
-        # Reddit's report listing can lag the report, so the poll is retried a few times. The
-        # webhook message is removed either way. If no card was made in time, the regular poll
-        # still makes one once the item meets the report threshold.
+        # The webhook message is deleted first, so mods only ever see the card. Reddit's report
+        # listing can lag the report, so the poll is retried a few times. If no card was made in
+        # time, the regular poll still makes one once the item meets the report threshold.
         guild = message.guild
         if guild is None:
             return
-        card_message_id = None
+        try:
+            await self._delete_webhook_message(message)
+        except (discord.Forbidden, discord.NotFound, discord.HTTPException):
+            logger.warning("Could not delete the Devvit alert for %s", fullname)
         for delay in DEVVIT_RELAY_RETRY_DELAYS_S:
             if delay:
                 await asyncio.sleep(delay)
@@ -186,14 +189,10 @@ class RedditModBot(discord.Client):
                 _, card_message_id, _ = await self.store.get_alert_message(fullname, runtime.setup_id)
             except Exception:
                 logger.exception("Could not relay the Devvit alert for %s", fullname)
+                continue
             if card_message_id is not None and card_message_id != message.id:
-                break
-        else:
-            logger.warning("No card yet for the Devvit alert on %s; removing it, the regular poll will pick it up", fullname)
-        try:
-            await self._delete_webhook_message(message)
-        except (discord.Forbidden, discord.NotFound, discord.HTTPException):
-            logger.warning("Could not delete the Devvit alert for %s", fullname)
+                return
+        logger.warning("No card yet for the Devvit alert on %s; the regular poll will pick it up", fullname)
 
     def _devvit_webhook_ids(self) -> set[int]:
         settings = getattr(self, "settings", None)
