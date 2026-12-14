@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +47,9 @@ class Settings:
     # Removal messages: the Data API posts them as u/<sub>-ModTeam, which a Devvit app can't. While
     # this is off and Data API credentials are set, removal messages still go through the Data API.
     devvit_removal_messages: bool = False
+    # Discord user ID to the Reddit account of the same mod. The Devvit app acts only for a Reddit
+    # mod of the subreddit, so every action carries the name of the mod who pressed the button.
+    reddit_mod_accounts: dict[int, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -82,6 +85,7 @@ class ResolvedSettings:
     devvit_external_url: str | None = None
     devvit_external_token: str | None = None
     devvit_removal_messages: bool = False
+    reddit_mod_accounts: dict[int, str] = field(default_factory=dict)
 
 
 UNSET = object()
@@ -108,6 +112,7 @@ MULTI_SERVER_ALLOWED_KEYS = {
     "modlog_max_age_days",
     "devvit_external_url",
     "devvit_external_token",
+    "reddit_mod_accounts",
 }
 
 
@@ -133,6 +138,7 @@ class SettingsOverrides:
     modlog_max_age_days: int | None | object = UNSET
     devvit_external_url: str | None | object = UNSET
     devvit_external_token: str | None | object = UNSET
+    reddit_mod_accounts: dict[int, str] | object = UNSET
 
 
 def _env_optional(name: str) -> str | None:
@@ -165,6 +171,30 @@ def _required(name: str) -> str:
     if not value:
         raise ValueError(f"{name} is required")
     return value
+
+
+def _parse_mod_accounts(raw: str) -> dict[int, str]:
+    accounts: dict[int, str] = {}
+    for part in raw.split(","):
+        if not part.strip():
+            continue
+        discord_id, _, reddit_name = part.partition(":")
+        accounts.update(_as_mod_accounts({discord_id.strip(): reddit_name.strip()}))
+    return accounts
+
+
+def _as_mod_accounts(value: Any) -> dict[int, str] | object:
+    if value is UNSET:
+        return UNSET
+    if not isinstance(value, dict):
+        raise ValueError("reddit_mod_accounts must map Discord user IDs to Reddit usernames")
+    accounts: dict[int, str] = {}
+    for discord_id, reddit_name in value.items():
+        name = str(reddit_name or "").strip().removeprefix("/").removeprefix("u/")
+        if not str(discord_id).strip().isdigit() or not name:
+            raise ValueError(f"reddit_mod_accounts has a bad entry: {discord_id!r}: {reddit_name!r}")
+        accounts[int(discord_id)] = name
+    return accounts
 
 
 def _parse_role_ids(raw: str) -> tuple[int, ...]:
@@ -243,6 +273,7 @@ def _parse_multi_server_overrides(payload: dict[str, Any]) -> SettingsOverrides:
         modlog_max_age_days=_as_optional_int(payload.get("modlog_max_age_days", UNSET)),
         devvit_external_url=_as_optional_str(payload.get("devvit_external_url", UNSET)),
         devvit_external_token=_as_optional_str(payload.get("devvit_external_token", UNSET)),
+        reddit_mod_accounts=_as_mod_accounts(payload.get("reddit_mod_accounts", UNSET)),
     )
 
 
@@ -324,6 +355,7 @@ def resolve_settings(base: Settings, overrides: SettingsOverrides | None) -> Res
         devvit_external_url=base.devvit_external_url,
         devvit_external_token=base.devvit_external_token,
         devvit_removal_messages=base.devvit_removal_messages,
+        reddit_mod_accounts=base.reddit_mod_accounts,
     )
 
     return ResolvedSettings(
@@ -413,6 +445,7 @@ def resolve_settings(base: Settings, overrides: SettingsOverrides | None) -> Res
         devvit_external_url=_resolve_value(overrides.devvit_external_url, base.devvit_external_url),
         devvit_external_token=_resolve_value(overrides.devvit_external_token, base.devvit_external_token),
         devvit_removal_messages=base.devvit_removal_messages,
+        reddit_mod_accounts=_resolve_value(overrides.reddit_mod_accounts, base.reddit_mod_accounts),
     )
 
 
@@ -499,4 +532,5 @@ def load_settings() -> Settings:
         devvit_external_token=_env_optional("DEVVIT_EXTERNAL_TOKEN") or None,
         devvit_external_url=_env_optional("DEVVIT_EXTERNAL_URL") or None,
         devvit_removal_messages=_env_bool("DEVVIT_REMOVAL_MESSAGES", False),
+        reddit_mod_accounts=_parse_mod_accounts(_env_optional("REDDIT_MOD_ACCOUNTS") or ""),
     )

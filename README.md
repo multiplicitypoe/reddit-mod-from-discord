@@ -79,6 +79,7 @@ Reddit is closing its public Data API. The Devvit app in [devvit/](devvit/README
 
 - `DEVVIT_EXTERNAL_TOKEN`, or `devvit_external_token` per setup: a managed token for the app, made on the app's Developer Settings page. It's sent in the `Authorization` header. A setup that talks to a different app needs that app's token.
 - `DEVVIT_EXTERNAL_URL`, or `devvit_external_url` per setup: `https://<app>-<subreddit id without t5_>-external.devvit.net/external/rpc`. Setting it switches that setup to the app.
+- `reddit_mod_accounts` per setup, or `REDDIT_MOD_ACCOUNTS` as `discord_id:reddit_name,...`: the Reddit account of each Discord mod, as `{"<discord user id>": "<reddit username>"}`. Every action names the mod who pressed the button, and the app only acts for a moderator of the subreddit with the permission the action needs. A mod with no entry here can't act through the app.
 - `DEVVIT_REMOVAL_MESSAGES`: the Data API sends removal messages as u/<subreddit>-ModTeam, which an app can't. While this is off and Reddit credentials are set, removal messages still go through the Data API. When it's on, the message is a reply from the app's account, stickied on posts.
 
 ## Several subreddits or servers

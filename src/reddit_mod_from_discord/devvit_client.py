@@ -2,7 +2,8 @@
 
 The Devvit app (devvit/src/server/rpc.ts) answers {op, args} calls with items in the field names of
 Reddit's JSON, so this reads them the same way RedditService reads Data API results. Actions are
-taken by the app's account in the subreddit the app is installed in.
+taken by the app's account in the subreddit the app is installed in, and each one names the Reddit
+account of the mod who asked for it, which the app checks against the subreddit's mod list.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from typing import Any
 
 import aiohttp
 
+from reddit_mod_from_discord.acting import acting_discord_user
 from reddit_mod_from_discord.models import ReportedItem, ThingKind
 from reddit_mod_from_discord.reddit_client import (
     RedditService,
@@ -36,6 +38,12 @@ REQUEST_TIMEOUT_S = 35  # Devvit server calls are cut off at 30s.
 # failed"). These ops are safe to repeat, so they get one retry; replies, bans and modmail don't.
 RETRYABLE_OPS = {"whoami", "reports", "state", "commentExtras", "wiki", "rules", "modlog", "approve", "remove", "lock", "ignoreReports"}
 RETRY_DELAY_S = 1.0
+# Calls that act on Reddit. The app runs them only for a Reddit mod with the right permission.
+ACTING_OPS = {"approve", "remove", "lock", "ignoreReports", "reply", "ban", "modmail"}
+
+
+class NoLinkedRedditMod(RuntimeError):
+    pass
 
 
 class DevvitApiError(RuntimeError):
@@ -58,7 +66,19 @@ class DevvitRedditService:
         self._app_username: str | None = None
         self._removal_reasons_cache: dict[tuple[str, str], tuple[float, RemovalReasonSet]] = {}
 
+    def _acting_mod(self) -> str:
+        discord_id = acting_discord_user.get()
+        name = self.settings.reddit_mod_accounts.get(discord_id) if discord_id is not None else None
+        if not name:
+            raise NoLinkedRedditMod(
+                f"your Discord account isn't linked to a Reddit mod account for r/{self.settings.reddit_subreddit}. "
+                "Ask an admin to add it to the bot's reddit_mod_accounts."
+            )
+        return name
+
     async def _call(self, op: str, **args: Any) -> dict[str, Any]:
+        if op in ACTING_OPS:
+            args["actingMod"] = self._acting_mod()
         try:
             return await self._call_once(op, args)
         except DevvitApiError as err:

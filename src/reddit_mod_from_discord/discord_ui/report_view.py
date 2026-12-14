@@ -15,6 +15,7 @@ import discord
 
 from reddit_mod_from_discord.discord_ui.reddit_card import render_reddit_card
 from reddit_mod_from_discord.models import ReportViewPayload
+from reddit_mod_from_discord.acting import acting_discord_user
 from reddit_mod_from_discord.permissions import is_allowed_moderator
 from reddit_mod_from_discord.reddit_client import RedditApi
 from reddit_mod_from_discord.removal_reasons import RemovalReason, RemovalReasonSet, render_removal_message
@@ -1359,6 +1360,7 @@ class ReportView(discord.ui.View):
     async def _ensure_mod(self, interaction: discord.Interaction) -> bool:
         member = interaction.user if isinstance(interaction.user, discord.Member) else None
         if is_allowed_moderator(member, self.allowed_role_ids):
+            acting_discord_user.set(interaction.user.id)
             return True
         await interaction.response.send_message("Allowed mod role required.", ephemeral=True)
         return False
@@ -1366,6 +1368,7 @@ class ReportView(discord.ui.View):
     async def ensure_mod_from_modal(self, interaction: discord.Interaction) -> bool:
         member = interaction.user if isinstance(interaction.user, discord.Member) else None
         if is_allowed_moderator(member, self.allowed_role_ids):
+            acting_discord_user.set(interaction.user.id)
             return True
         await interaction.response.send_message("Allowed mod role required.", ephemeral=True)
         return False

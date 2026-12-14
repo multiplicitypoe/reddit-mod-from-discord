@@ -9,7 +9,8 @@ from aiohttp import web
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from reddit_mod_from_discord.devvit_client import DevvitApiError, DevvitRedditService  # noqa: E402
+from reddit_mod_from_discord.acting import acting_discord_user  # noqa: E402
+from reddit_mod_from_discord.devvit_client import DevvitApiError, DevvitRedditService, NoLinkedRedditMod  # noqa: E402
 
 POST = {
     "name": "t3_p1", "kind": "submission", "subreddit": "examplesub", "author": "Carol_Example",
@@ -22,7 +23,7 @@ POST = {
 COMMENT = dict(POST, name="t1_c1", kind="comment", body="hello", url=None, num_comments=None, created_utc=1000.0)
 
 
-def run(coro_fn, responses, settings_extra=None, fallback=None):
+def run(coro_fn, responses, settings_extra=None, fallback=None, acting=42):
     """Serve the given op -> response map on localhost and run coro_fn(service)."""
     calls = []
 
@@ -46,7 +47,9 @@ def run(coro_fn, responses, settings_extra=None, fallback=None):
         values = dict(
             devvit_external_url=f"http://127.0.0.1:{port}/external/rpc", devvit_external_token="devvit_at_test",
             devvit_removal_messages=False, reddit_subreddit="examplesub", max_reports_per_poll=100,
+            reddit_mod_accounts={42: "Erin_Example"},
         )
+        acting_discord_user.set(acting)
         settings = SimpleNamespace(**{**values, **(settings_extra or {})})
         service = DevvitRedditService(settings, fallback=fallback)
         try:
@@ -80,8 +83,17 @@ def test_actions_are_sent_to_the_app():
 
     link, calls = run(act, {"reply": (200, {"permalink": "/r/examplesub/comments/p1/a/r1/"})})
     assert [c["op"] for c in calls] == ["approve", "remove", "lock", "ignoreReports", "reply"]
-    assert calls[1]["args"] == {"id": "t1_c1", "spam": True, "modNote": "rule 2"}
+    assert calls[1]["args"] == {"id": "t1_c1", "spam": True, "modNote": "rule 2", "actingMod": "Erin_Example"}
+    assert all(c["args"]["actingMod"] == "Erin_Example" for c in calls)
     assert link == "https://www.reddit.com/r/examplesub/comments/p1/a/r1/"
+
+
+def test_a_mod_without_a_linked_reddit_account_cant_act():
+    for acting in (None, 7):
+        with pytest.raises(NoLinkedRedditMod):
+            _, calls = run(lambda s: s.approve_item("t3_p1"), {}, acting=acting)
+    items, calls = run(lambda s: s.fetch_reports(), {"reports": (200, {"items": [POST]})}, acting=None)
+    assert len(items) == 1 and "actingMod" not in calls[0]["args"]
 
 
 def test_a_refused_call_raises():
@@ -150,7 +162,8 @@ def test_a_setup_can_bring_its_own_devvit_token(tmp_path, monkeypatch):
         "main": {"discord_guild_id": 1, "reddit_subreddit": "examplesub",
                  "devvit_external_url": "https://a.invalid/external/rpc"},
         "other": {"discord_guild_id": 2, "reddit_subreddit": "lyokofans",
-                  "devvit_external_url": "https://b.invalid/external/rpc", "devvit_external_token": "devvit_at_other"},
+                  "devvit_external_url": "https://b.invalid/external/rpc", "devvit_external_token": "devvit_at_other",
+                  "reddit_mod_accounts": {"42": "u/Erin_Example"}},
     }))
     monkeypatch.setenv("DISCORD_TOKEN", "x")
     monkeypatch.setenv("DEVVIT_EXTERNAL_TOKEN", "devvit_at_main")
@@ -159,3 +172,6 @@ def test_a_setup_can_bring_its_own_devvit_token(tmp_path, monkeypatch):
     tokens = {setup_id: resolve_settings(base, setup.overrides).devvit_external_token
               for setup_id, setup in base.multi_server_config.items()}
     assert tokens == {"main": "devvit_at_main", "other": "devvit_at_other"}
+    accounts = {setup_id: resolve_settings(base, setup.overrides).reddit_mod_accounts
+                for setup_id, setup in base.multi_server_config.items()}
+    assert accounts == {"main": {}, "other": {42: "Erin_Example"}}
