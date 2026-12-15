@@ -1,7 +1,6 @@
 // Moderation calls from the Discord bot. The bot posts {op, args} to the app's external endpoint
 // with a managed token (Reddit checks the token before the request gets here), and the app acts
-// as its own account in the subreddit it's installed in. Every action names the Reddit mod who
-// asked for it, and runs only if that account moderates the subreddit with the needed permission. Items come back in the field names of
+// as its own account in the subreddit it's installed in. Items come back in the field names of
 // Reddit's JSON, so the bot can read them the same way it reads Data API results.
 
 export type RawItem = {
@@ -60,7 +59,6 @@ export type RedditLike = {
     type: string; moderatorName: string; createdAt: Date; details?: string | undefined; target?: {id: string} | undefined
   }>
   getAppUser(): Promise<{username: string} | undefined>
-  getModerators(o: {subredditName: string; username?: string}): ListingLike<{username: string; moderatorInfo?: {modPermissions: string[]}}>
 }
 
 // Counts the app kept from report triggers, by reason (see reports.ts).
@@ -97,29 +95,6 @@ function thingId(v: unknown): `t1_${string}` | `t3_${string}` {
   return id as `t1_${string}` | `t3_${string}`
 }
 const secs = (d: Date) => d.getTime() / 1000
-
-// The Reddit mod permission each action needs.
-const NEEDS: Record<string, string> = {
-  approve: 'posts', remove: 'posts', lock: 'posts', ignoreReports: 'posts', reply: 'posts', ban: 'access', modmail: 'mail',
-}
-
-async function actingMod(reddit: RedditLike, subreddit: string, op: string, v: unknown): Promise<string> {
-  const need = NEEDS[op]!
-  const name = (typeof v === 'string' ? v : '').trim().replace(/^\/?u\//i, '')
-  if (!/^[A-Za-z0-9_-]{3,20}$/.test(name)) throw new RpcError(403, 'actions need the Reddit mod who asked for them')
-  let mods: Array<{username: string; moderatorInfo?: {modPermissions: string[]}}>
-  try {
-    mods = await reddit.getModerators({subredditName: subreddit, username: name}).get(5)
-  } catch {
-    throw new RpcError(503, `couldn't check the mod list of r/${subreddit}`)
-  }
-  const mod = mods.find(m => m.username.toLowerCase() === name.toLowerCase())
-  if (!mod) throw new RpcError(403, `u/${name} isn't a moderator of r/${subreddit}`)
-  const perms = mod.moderatorInfo?.modPermissions ?? []
-  if (!perms.includes('all') && !perms.includes(need))
-    throw new RpcError(403, `u/${name} doesn't have the ${need} permission in r/${subreddit}`)
-  return mod.username
-}
 
 export function rawPost(p: PostLike): RawItem {
   const isSelf = !p.url || p.url.includes(p.permalink)
@@ -178,8 +153,6 @@ export async function handleRpc(body: unknown, reddit: RedditLike, subreddit: st
     return item
   }
 
-  const by = typeof op === 'string' && op in NEEDS ? await actingMod(reddit, subreddit, op, a.actingMod) : ''
-
   switch (op) {
     case 'whoami':
       return {appUser: (await reddit.getAppUser())?.username ?? null, subreddit}
@@ -212,13 +185,7 @@ export async function handleRpc(body: unknown, reddit: RedditLike, subreddit: st
       const t = await thing(a.id)
       await t.remove(bool(a.spam, 'spam'))
       const note = typeof a.modNote === 'string' ? a.modNote.trim() : ''
-      const tag = ` (u/${by})`
-      try {
-        await t.addRemovalNote({reasonId: '', modNote: note ? note.slice(0, 100 - tag.length) + tag : `u/${by}`})
-      } catch (err) {
-        // A note the mod wrote should not vanish quietly; the name alone is not worth failing over.
-        if (note) throw err
-      }
+      if (note) await t.addRemovalNote({reasonId: '', modNote: note.slice(0, 100)})
       return {}
     }
     case 'lock': {
@@ -258,7 +225,7 @@ export async function handleRpc(body: unknown, reddit: RedditLike, subreddit: st
         username: str(a.username, 'username'),
         ...(typeof days === 'number' && days > 0 ? {duration: days} : {}),
         ...(typeof a.reason === 'string' && a.reason.trim() ? {reason: a.reason.trim()} : {}),
-        note: [typeof a.note === 'string' ? a.note.trim() : '', `u/${by}`].filter(Boolean).join(' '),
+        ...(typeof a.note === 'string' && a.note.trim() ? {note: a.note.trim()} : {}),
         ...(typeof a.message === 'string' && a.message.trim() ? {message: a.message.trim()} : {}),
       })
       return {}

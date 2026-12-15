@@ -47,8 +47,8 @@ class Settings:
     # Removal messages: the Data API posts them as u/<sub>-ModTeam, which a Devvit app can't. While
     # this is off and Data API credentials are set, removal messages still go through the Data API.
     devvit_removal_messages: bool = False
-    # Discord user ID to the Reddit account of the same mod. The Devvit app acts only for a Reddit
-    # mod of the subreddit, so every action carries the name of the mod who pressed the button.
+    # Discord user ID to the Reddit account of the same mod. When set, every action through the
+    # Devvit app carries the name of the mod who pressed the button, for an app that checks it.
     reddit_mod_accounts: dict[int, str] = field(default_factory=dict)
 
 

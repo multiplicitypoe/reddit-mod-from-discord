@@ -96,6 +96,11 @@ def test_a_mod_without_a_linked_reddit_account_cant_act():
     assert len(items) == 1 and "actingMod" not in calls[0]["args"]
 
 
+def test_a_setup_without_mod_accounts_acts_as_before():
+    _, calls = run(lambda s: s.approve_item("t3_p1"), {}, settings_extra={"reddit_mod_accounts": {}}, acting=None)
+    assert calls[0]["args"] == {"id": "t3_p1"}
+
+
 def test_a_refused_call_raises():
     with pytest.raises(DevvitApiError) as err:
         run(lambda s: s.approve_item("t3_other"), {"approve": (403, {"error": "t3_other is not in r/examplesub"})})
