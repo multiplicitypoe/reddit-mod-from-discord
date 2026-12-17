@@ -2,6 +2,11 @@ import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {type CommentLike, handleRpc, type PostLike, type RedditLike, RpcError} from './rpc.ts'
 
+const mods = [
+  {username: 'Erin_Example', moderatorInfo: {modPermissions: ['all']}},
+  {username: 'Frank_Example', moderatorInfo: {modPermissions: ['wiki']}},
+]
+
 function fakes() {
   const calls: string[] = []
   const rec = (name: string) => async (...args: unknown[]) => void calls.push(`${name}${args.length ? ' ' + JSON.stringify(args) : ''}`)
@@ -35,9 +40,11 @@ function fakes() {
     getRules: async () => [{shortName: 'Be nice', description: 'Please'}],
     getModerationLog: () => ({get: async () => [{type: 'removelink', moderatorName: 'somemod', createdAt: new Date(3_000_000), details: 'remove', target: {id: 't3_p1'}}]}),
     getAppUser: async () => ({username: 'example-modqueue'}),
+    getModerators: o => ({get: async () => mods.filter(m => !o.username || m.username.toLowerCase() === o.username.toLowerCase())}),
   }
-  const rpc = (op: string, args: Record<string, unknown> = {}) => handleRpc({op, args}, reddit, 'examplesub')
-  return {rpc, calls}
+  const raw = (op: string, args: Record<string, unknown> = {}) => handleRpc({op, args}, reddit, 'examplesub')
+  const rpc = (op: string, args: Record<string, unknown> = {}) => raw(op, {actingMod: 'Erin_Example', ...args})
+  return {rpc, raw, calls}
 }
 
 test('reports come back in Reddit JSON field names, with the post title on comments', async () => {
@@ -61,7 +68,7 @@ test('moderation actions reach the item', async () => {
   await rpc('ignoreReports', {id: 't3_p1', ignored: false})
   assert.ok(calls.includes('approve t3_p1'))
   assert.ok(calls.some(c => c.startsWith('remove t1_c1')))
-  assert.ok(calls.some(c => c.startsWith('note t1_c1') && c.includes('rule 2')))
+  assert.ok(calls.some(c => c.startsWith('note t1_c1') && c.includes('rule 2 (u/Erin_Example)')))
   assert.ok(calls.includes('lock t3_p1'))
   assert.ok(calls.includes('unignore t3_p1'))
 })
@@ -71,6 +78,17 @@ test('nothing outside the install subreddit can be touched', async () => {
   await assert.rejects(rpc('approve', {id: 't3_other'}), (e: RpcError) => e.status === 403)
   await assert.rejects(rpc('ban', {subreddit: 'othersub', username: 'x'}), (e: RpcError) => e.status === 403)
   assert.equal(calls.length, 0)
+})
+
+test('an action runs only for a mod of the subreddit with the right permission', async () => {
+  const {raw, calls} = fakes()
+  await assert.rejects(raw('approve', {id: 't3_p1'}), (e: RpcError) => e.status === 403)
+  await assert.rejects(raw('approve', {id: 't3_p1', actingMod: 'Dave_Example'}), (e: RpcError) => e.status === 403 && /isn't a moderator/.test(e.message))
+  await assert.rejects(raw('remove', {id: 't3_p1', spam: false, actingMod: 'Frank_Example'}), (e: RpcError) => e.status === 403 && /posts permission/.test(e.message))
+  assert.equal(calls.length, 0)
+  await raw('approve', {id: 't3_p1', actingMod: 'u/erin_example'})
+  assert.deepEqual(await raw('state', {id: 't3_p1'}).then(() => 'read ok'), 'read ok')
+  assert.deepEqual(calls, ['approve t3_p1'])
 })
 
 test('a missing item is a 404', async () => {
@@ -98,7 +116,7 @@ test('a reply is posted and distinguished, and can lock the post', async () => {
 test('ban, modmail, wiki, rules and modlog work in the own subreddit', async () => {
   const {rpc, calls} = fakes()
   await rpc('ban', {subreddit: 'ExampleSub', username: 'Dave_Example', durationDays: 3, reason: 'Rule 1', note: '', message: 'bye'})
-  assert.ok(calls.some(c => c.startsWith('ban') && c.includes('"duration":3') && !c.includes('"note"')))
+  assert.ok(calls.some(c => c.startsWith('ban') && c.includes('"duration":3') && c.includes('"note":"u/Erin_Example"')))
   assert.deepEqual(await rpc('modmail', {subreddit: 'examplesub', recipient: 'Dave_Example', subject: 's', body: 'b', authorHidden: true}), {conversationId: 'abc12'})
   assert.deepEqual(await rpc('wiki', {subreddit: 'examplesub', page: 'missing'}), {content: null})
   assert.deepEqual(await rpc('rules', {subreddit: 'examplesub'}), {rules: [{short_name: 'Be nice', description: 'Please'}]})

@@ -4,6 +4,10 @@ This is the Reddit side of [Reddit Mod from Discord](../README.md), running on R
 
 The Discord bot in this repository picks the message up by its footer, `rmfd:v1 <fullname> r/<subreddit>`, posts its own message for the item with the moderation buttons in the mod channel, and deletes the original. Put the webhook in a channel only the bot can see and list it in the bot's `DEVVIT_WEBHOOK_URLS`, and mods only ever see the finished card.
 
+## Who can act
+
+Every action from the bot names the Reddit account of the mod who pressed the button. The app looks that account up in the subreddit's mod list and runs the action only if it has the permission the action needs: posts for approving, removing, locking, ignoring reports and replying, access for bans and mail for modmail. Removal notes and ban notes end with that mod's name, since the mod log shows the app's account.
+
 ## Settings
 
 - `discordWebhook` (secret): the URL of a webhook in a channel the bot can read. A channel hidden from mods keeps the app's messages out of sight.
