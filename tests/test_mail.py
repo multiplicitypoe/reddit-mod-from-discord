@@ -109,3 +109,38 @@ def test_mod_log_context_excludes_private_reasons_and_names():
     text = render("examplesub", thread)
     assert "AutoModerator removed → approved" in text
     assert "private" not in text and "ExampleMod" not in text
+
+
+def test_possible_post_shortcut_and_optional_draft_are_private_and_separate():
+    async def check():
+        bot, i, r = fixture()
+        thread = r.reddit.open_mail.return_value
+        bot.store = SimpleNamespace(list_modlog_entries=AsyncMock(return_value=[]))
+        r.setup_id = "example"
+        thread["context"] = [dict(id="t3_abc", linked=False, label="Example", status="removed")]
+        await dispatch(bot, i, "examplesub", 42, conversation="a1")
+        kwargs = i.followup.send.await_args.kwargs
+        assert kwargs["ephemeral"]
+        buttons = {x.label:x for x in kwargs["view"].children}
+        assert buttons["Possible post 1"].url == "https://www.reddit.com/comments/abc/"
+        await buttons["Write reply"].callback(i)
+        assert not i.response.send_modal.await_args.args[0].body.default
+        await buttons["Ask for link"].callback(i)
+        body = i.response.send_modal.await_args.args[0].body.default
+        assert "link" in body and "abc" not in body and "Example" not in body
+        r.reddit.reply_to_mail.assert_not_awaited()
+        i.user.roles = []
+        i.response.send_modal.reset_mock()
+        await buttons["Ask for link"].callback(i)
+        i.response.send_modal.assert_not_awaited()
+    asyncio.run(check())
+
+
+def test_ask_for_link_only_on_first_missing_item_with_no_link():
+    from reddit_mod_from_discord.discord_ui.mail import offer_link_request
+    t = dict(single=True, canReply=True, subject="Missing post", messages=[{"text":"Hi, my post got filtered earlier."}])
+    assert offer_link_request(t)
+    for change in (dict(single=False), dict(canReply=False), dict(context=[{"linked":True}]),
+                   dict(subject="Ban appeal"),dict(subject="https://example.org"), dict(subject="Harassment"),
+                   dict(subject="/r/examplesub/comments/a"), dict(subject="removed post redd.it/a")):
+        assert not offer_link_request(dict(t, **change))
