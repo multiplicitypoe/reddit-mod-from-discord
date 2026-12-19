@@ -32,6 +32,8 @@ The message text is the bot's own output from a sample Toolbox config. The Disco
 
 Type `/condense` to see what today's posts would add to the subreddit's feedback megathread. That's a dry run on a page that only mods can see, and nothing can be published from it. Pick `for-real: True` to get a draft with a button that publishes it and removes the duplicate posts marked in it. Set `FEEDBACK_REQUESTS=true`, or `feedback_requests` per setup. Mods need the wiki permission.
 
+With feedback requests enabled on a Devvit setup, the bot also looks for a new suggestion on the moderation app's private `feedback_topics` page every six hours. If at least three different authors raised the same issue, it links three examples in the mod channel and suggests a preview. There's no ping and at most one suggestion per setup per day. It never starts the preview for you.
+
 The drafting is done by another app in the subreddit. This bot's [Devvit app](#moderating-through-the-devvit-app) writes each request to the mod-only wiki page `feedback_request` as `{"id", "action": "preview", "draft" or "publish", "draftedAt"}`, and the other app answers on `feedback_request_status` with `{"id", "isDone", "message", "draftedAt"}`. `draftedAt` says which draft to publish, so a button never publishes a newer one that nobody read.
 
 ## Setup
