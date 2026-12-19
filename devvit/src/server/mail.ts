@@ -8,7 +8,7 @@ type Thread = ConversationData & {owner?: {displayName?: string}; isRepliable?: 
 
 function allowed(t: Thread, sub: string) {
   const owners = [t.subreddit?.displayName, t.owner?.displayName].filter(Boolean)
-  return owners.length && owners.every(o => o!.toLowerCase() === sub.toLowerCase()) &&
+  return t.conversationType === 'sr_user' && owners.length && owners.every(o => o!.toLowerCase() === sub.toLowerCase()) &&
     t.id && /^[a-z0-9]+$/i.test(t.id) && !t.isInternal && !t.isAuto &&
     t.participant?.name && !t.participant.isDeleted && t.lastUserUpdate &&
     ['New','InProgress','Appeals'].includes(t.state ?? '')
@@ -30,7 +30,10 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
   if (typeof id !== 'string' || !/^[a-z0-9]{1,32}$/i.test(id)) throw new MailError()
   const result = await api.getConversation({conversationId:id, markRead:false})
   const t: Thread | undefined = result.conversation
-  if (!t || t.id !== id || result.participantSubreddit || !allowed(t, sub)) throw new MailError()
+  if (!t || t.id !== id) throw new MailError('thread not found')
+  // participantSubreddit can be an empty protobuf wrapper on member threads.
+  // Check the conversation type and the owning subreddit on the thread itself.
+  if (!allowed(t, sub)) throw new MailError('unavailable thread')
   const all = Object.values(t.messages).sort((a,b) => (a.date ?? '').localeCompare(b.date ?? ''))
   const latest = all.at(-1)
   const revision = [t.lastUpdated, t.numMessages, latest?.id].join('/')
