@@ -1,3 +1,4 @@
+import {mailContext, type Lookup} from './mailContext.ts'
 import type {ConversationData, RedditClient} from '@devvit/reddit'
 
 type Mail = Pick<RedditClient['modMail'], 'getConversations' | 'getConversation' | 'reply'>
@@ -17,7 +18,7 @@ function allowed(t: Thread, sub: string) {
 export class MailError extends Error {}
 
 // Return only the fields the caller needs. Never log a subject, body or raw API error.
-export async function mailAction(api: Mail, op: string, a: Record<string, unknown>, sub: string, claim?: Claim) {
+export async function mailAction(api: Mail, op: string, a: Record<string, unknown>, sub: string, lookup: Lookup, claim?: Claim) {
   if (op === 'mailList') {
     const state = a.appeals === true ? 'appeals' : 'all'
     const {conversations} = await api.getConversations({subreddits: [sub], state, sort: 'user', limit: 50})
@@ -40,14 +41,22 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
   const canReply = !result.user?.muteStatus?.isMuted && t.isRepliable === true && !!t.lastUpdated && !!latest?.id &&
     !!t.numMessages && all.length === t.numMessages && !latest.isInternal &&
     !latest.author?.isMod && latest.author?.name?.toLowerCase() === t.participant?.name?.toLowerCase()
+  const sender = t.participant!.name!
+  const last = all.findLast(m => !m.isInternal && !m.author?.isMod &&
+      m.author?.name?.toLowerCase() === sender.toLowerCase())
+  const context = last && t.state !== 'Appeals'
+      ? await mailContext(lookup, sub, sender, t.subject ?? '', last.bodyMarkdown || last.body || '', result.user)
+      : []
+  const checked = context.filter(item => item.linked).map(item => item.id + ':' + item.status)
+  const current = checked.length ? revision + '/' + checked.join(',') : revision
   if (op === 'mailOpen') {
     const messages = all.filter(m => !m.isInternal).slice(-6).map(m => ({
       mod: !!m.author?.isMod, date:m.date, text:(m.bodyMarkdown || m.body || '').slice(0, 4000)
     }))
-    return {id,subject:t.subject,member:t.participant?.name,revision,canReply,messages,
+    return {id,subject:t.subject,member:sender,revision:current,canReply,messages,context,
       single:all.length === 1 && t.state !== 'Appeals'}
   }
-  if (op !== 'mailReply' || !canReply || !claim || revision !== a.revision ||
+  if (op !== 'mailReply' || !canReply || !claim || current !== a.revision ||
       typeof a.body !== 'string' || !a.body.trim() || a.body.length > 1800) throw new MailError()
   // Two moderators may submit against the same last message. Keep the claim on timeout.
   if (!await claim('mail-reply:' + id + ':' + latest.id)) throw new MailError()
