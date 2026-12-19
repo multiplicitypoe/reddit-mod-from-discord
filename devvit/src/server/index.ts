@@ -35,7 +35,8 @@ const server = createServer(async (req, res) => {
         const body = await readJson(req)
         const op = (body as {op?: unknown})?.op
         try {
-          const result = await handleRpc(body, reddit as unknown as RedditLike, context.subredditName!, id => redis.hGetAll(reasonsKey(id)))
+          const result = await handleRpc(body, reddit as unknown as RedditLike, context.subredditName!, id => redis.hGetAll(reasonsKey(id)),
+            async key => Boolean(await redis.set(key, '1', {nx:true, expiration:new Date(Date.now() + 86400000)})))
           console.log(`rpc; op=${String(op)} ok`)
           return send(res, 200, result)
         } catch (err) {

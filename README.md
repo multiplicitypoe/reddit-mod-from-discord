@@ -121,3 +121,11 @@ If you delete Discord messages while testing and want the bot to treat those ite
 ### Checking recent holds
 
 Use `/held` in the configured mod channel with a configured moderator role. Only you see the reply. It checks up to 24 recent post holds in the local moderation log against current Reddit state and links up to 12 that still look filtered. It skips the first 15 minutes to give the normal checks time to run. This is a shortcut to the past day of holds. The full queue on Reddit also includes older posts, other kinds of filters and anything the local log missed.
+
+## Modmail
+
+In the configured mod channel, run `/modmail subreddit:examplesub`. Set `appeals` to true to check appeals. Only you see the list and messages. Pick a conversation to read recent messages without marking it read. Use the Reddit link for full context and internal notes.
+
+When the member wrote last, **Write reply** opens a form. Submitting it sends a reply to that member as the mod team and leaves the conversation open. The form can suggest asking for a link on a simple missing post question. Nothing sends on its own.
+
+This requires the Devvit connection, an explicit moderator role and a Discord ID in `reddit_mod_accounts`. The linked account needs mail or full permissions on the selected community. The app checks again before sending. If the conversation changed or a send is unconfirmed, open it in Reddit before trying again.
