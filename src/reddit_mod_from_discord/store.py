@@ -42,6 +42,19 @@ class BotStore:
             raise RuntimeError("BotStore is not connected")
         return self._conn
 
+    async def claim_topic_suggestion(self, setup_id: str, now: int) -> bool:
+        """One suggestion per setup per day, including across restarts."""
+        conn = self._require_conn()
+        async with conn.execute(
+            """INSERT INTO feedback_suggestions VALUES (?, ?)
+               ON CONFLICT(setup_id) DO UPDATE SET sent_at = excluded.sent_at
+               WHERE feedback_suggestions.sent_at <= excluded.sent_at - 86400""",
+            (setup_id, now),
+        ) as cursor:
+            claimed = cursor.rowcount == 1
+        await conn.commit()
+        return claimed
+
     async def _ensure_schema(self) -> None:
         conn = self._require_conn()
         await conn.executescript(
@@ -79,6 +92,11 @@ class BotStore:
 
             CREATE INDEX IF NOT EXISTS modlog_entries_lookup
             ON modlog_entries (setup_id, fullname, created_utc);
+
+            CREATE TABLE IF NOT EXISTS feedback_suggestions (
+                setup_id TEXT PRIMARY KEY,
+                sent_at INTEGER NOT NULL
+            );
 
             CREATE TABLE IF NOT EXISTS modlog_state (
                 setup_id TEXT PRIMARY KEY,

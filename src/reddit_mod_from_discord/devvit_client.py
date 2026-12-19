@@ -178,7 +178,14 @@ class DevvitRedditService:
         return request_id
 
     async def feedback_answer(self, request_id: str) -> dict[str, Any] | None:
-        content = (await self._call("wiki", page="feedback_request_status")).get("content")
+        answer = await self._feedback_page("feedback_request_status")
+        return answer if answer and answer.get("id") == request_id else None
+
+    async def feedback_topics(self) -> dict[str, Any] | None:
+        return await self._feedback_page("feedback_topics")
+
+    async def _feedback_page(self, page: str) -> dict[str, Any] | None:
+        content = (await self._call("wiki", page=page)).get("content")
         if not isinstance(content, str):
             return None
         try:
@@ -186,7 +193,7 @@ class DevvitRedditService:
             answer = json.loads(html.unescape(content))
         except ValueError:
             return None
-        return answer if isinstance(answer, dict) and answer.get("id") == request_id else None
+        return answer if isinstance(answer, dict) else None
 
     async def fetch_reports(self) -> list[ReportedItem]:
         data = await self._call("reports", limit=min(self.settings.max_reports_per_poll, 100))

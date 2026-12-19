@@ -14,6 +14,7 @@ from dotenv import load_dotenv
 
 from reddit_mod_from_discord.config import ResolvedSettings, Settings, load_settings, resolve_settings
 from reddit_mod_from_discord.devvit_alerts import parse_alert
+from reddit_mod_from_discord.discord_ui.topics import check_topics
 from reddit_mod_from_discord.discord_ui.condense import PublishDraftButton, condense_command
 from reddit_mod_from_discord.discord_ui.report_view import ReportView, build_report_message
 from reddit_mod_from_discord.logging_filters import install_discord_reconnect_log_compaction
@@ -104,6 +105,7 @@ class SetupRuntime:
     poll_lock: asyncio.Lock
     modlog_disabled: bool = False
     refresh_cursor: int = 0
+    topic_window: int = -1
 
 
 def refresh_batch(
@@ -681,9 +683,19 @@ class RedditModBot(discord.Client):
                         posted,
                         guild.id,
                     )
+                if runtime.settings.feedback_requests and isinstance(runtime.reddit, DevvitRedditService):
+                    await self._check_topics(guild, runtime)
             except Exception:
                 logger.exception("Poll cycle failed for guild %s", guild.id)
             await asyncio.sleep(runtime.settings.poll_interval_minutes * 60)
+
+    async def _check_topics(self, guild: discord.Guild, runtime: SetupRuntime) -> None:
+        try:
+            channel = await self._resolve_mod_channel(guild, runtime.settings)
+            if channel is not None:
+                await check_topics(runtime, channel, self.store, int(time.time()))
+        except Exception:
+            logger.exception("Could not check feedback suggestions for %s", runtime.setup_id)
 
     async def _poll_once(self, guild: discord.Guild, runtime: SetupRuntime) -> int:
         async with runtime.poll_lock:
