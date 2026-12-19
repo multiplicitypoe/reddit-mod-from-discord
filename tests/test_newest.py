@@ -36,3 +36,42 @@ class TheNewestActionWins(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_a_hold_blocks_older_decisions_but_a_new_decision_wins():
+    hold = "2026-08-20 13:30 UTC - u/AutoModerator: removelink [modlog] (threshold)"
+    assert newest_resolving_action([APPROVED, hold, REASON]) is None
+    assert newest_resolving_action([hold, APPROVED]) == "approvelink"
+    assert newest_resolving_action([hold, REMOVED]) == "removelink"
+
+
+def test_reopening_ignores_prior_decisions_but_keeps_the_audit_log(tmp_path):
+    import asyncio
+    from reddit_mod_from_discord.store import BotStore
+
+    async def run():
+        store = BotStore(str(tmp_path / "test.db"))
+        await store.connect()
+        try:
+            await store.save_modlog_entries("test", [("t3_a", 10, APPROVED), ("t3_a", 15, REMOVED)])
+            assert await store.list_modlog_entries("test", "t3_a", after=10) == [REMOVED]
+            assert await store.list_modlog_entries("test", "t3_a") == [APPROVED, REMOVED]
+        finally:
+            await store.close()
+
+    asyncio.run(run())
+
+
+def test_polls_reach_old_cards_even_when_the_first_page_never_changes():
+    from reddit_mod_from_discord.bot import refresh_batch
+    refs = [(f"t3_{i}", 1, i) for i in range(200, 0, -1)]
+    skip = {ref[0] for ref in refs[:50]}
+    seen = set()
+    cursor = 0
+    for _ in range(5):
+        batch, cursor = refresh_batch(refs, skip, cursor)
+        assert len(set(batch)) == len(batch) == 50
+        assert batch[:25] == refs[50:75]
+        seen.update(batch)
+    assert seen == set(refs[50:])
+    assert refresh_batch(refs[:37], skip, cursor) == ([], 0)

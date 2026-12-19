@@ -354,6 +354,8 @@ def build_report_embed(payload: ReportViewPayload, *, has_card: bool = False) ->
     thing_label = "Post" if payload.kind == "submission" else "Comment"
     if payload.handled:
         color = discord.Color.green()
+    elif payload.removed_by_category == "automod_filtered":
+        color = discord.Color.orange()
     elif payload.removed:
         color = discord.Color.red()
     else:
@@ -372,7 +374,9 @@ def build_report_embed(payload: ReportViewPayload, *, has_card: bool = False) ->
     status: list[str] = []
     if payload.approved:
         status.append("approved")
-    if payload.removed:
+    if payload.removed_by_category == "automod_filtered":
+        status.append("filtered by AutoModerator, needs review")
+    elif payload.removed:
         status.append("removed")
     if payload.locked:
         status.append("locked")
@@ -1460,12 +1464,15 @@ class ReportView(discord.ui.View):
             self.payload.fullname,
         )
 
-    async def _refresh_state(self) -> None:
+    async def _refresh_state(self) -> dict[str, object]:
         state = await self.reddit.refresh_state(self.payload.fullname)
         self.payload.locked = bool(state.get("locked", self.payload.locked))
         self.payload.reports_ignored = bool(
             state.get("reports_ignored", self.payload.reports_ignored)
         )
+        if "removed_by_category" in state:
+            category = state["removed_by_category"]
+            self.payload.removed_by_category = category if isinstance(category, str) else None
         self.payload.removed = bool(state.get("removed", self.payload.removed))
         self.payload.approved = bool(state.get("approved", self.payload.approved))
         raw_num_reports = state.get("num_reports", self.payload.num_reports)
@@ -1481,6 +1488,7 @@ class ReportView(discord.ui.View):
             except ValueError:
                 pass
         self._update_toggle_labels()
+        return state
 
     async def _pull_reddit_side_actions(
         self, interaction: discord.Interaction, ref: MessageRef
@@ -1526,19 +1534,22 @@ class ReportView(discord.ui.View):
 
     async def _apply_message_update(self, interaction: discord.Interaction, ref: MessageRef) -> None:
         msg = await self._fetch_message_for_ref(interaction, ref)
-        if msg is not None:
-            embeds, attachment = build_report_message(self.payload)
-            edit_kwargs: dict[str, object] = {"embeds": embeds, "view": self}
-            if attachment is not None:
-                edit_kwargs["attachments"] = [attachment]
-            try:
-                await msg.edit(**edit_kwargs)
-            except (discord.Forbidden, discord.NotFound, discord.HTTPException):
-                logger.exception("Failed to edit alert message %s", ref.message_id)
+        if msg is None:
+            return
+        embeds, attachment = build_report_message(self.payload)
+        edit_kwargs: dict[str, object] = {"embeds": embeds, "view": self}
+        if attachment is not None:
+            edit_kwargs["attachments"] = [attachment]
+        try:
+            await msg.edit(**edit_kwargs)
+        except (discord.Forbidden, discord.NotFound, discord.HTTPException):
+            logger.exception("Failed to edit alert message %s", ref.message_id)
+            return
         try:
             await self._persist(ref)
         except Exception:
             logger.exception("Failed to persist alert payload for message %s", ref.message_id)
+            return
         if self.payload.handled:
             setup_id = self.payload.setup_id or str(ref.guild_id)
             try:
@@ -1610,14 +1621,14 @@ class ReportView(discord.ui.View):
         action_text: str,
         action_coro,
         *,
-        mark_reviewed: bool,
+        decision: str | None,
         total_start: float,
     ) -> None:
         """Do the slow Reddit half after the moderator has already been answered."""
         action_start = time.monotonic()
         try:
             await action_coro()
-            if mark_reviewed:
+            if decision:
                 await self.reddit.set_ignore_reports(self.payload.fullname, True)
         except Exception as exc:
             logger.exception("Action failed: %s", action_text)
@@ -1633,7 +1644,16 @@ class ReportView(discord.ui.View):
         refresh_start = time.monotonic()
         refresh_failed = False
         try:
-            await self._refresh_state()
+            state = await self._refresh_state()
+            if (
+                decision in ("approve", "remove")
+                and state.get("reports_ignored") is True
+                and self.payload.removed_by_category != "automod_filtered"
+                and state.get("approved") is (decision == "approve")
+                and state.get("removed") is (decision == "remove")
+            ):
+                self.payload.handled = True
+                self._collapse_to_handled()
         except Exception:
             refresh_failed = True
             logger.exception("Failed to refresh Reddit state after action")
@@ -1662,7 +1682,7 @@ class ReportView(discord.ui.View):
         action_text: str,
         action_coro,
         *,
-        mark_reviewed: bool = False,
+        decision: str | None = None,
     ) -> None:
         if self.payload.handled:
             await interaction.response.send_message("Already marked handled.", ephemeral=True)
@@ -1699,7 +1719,7 @@ class ReportView(discord.ui.View):
                 ref,
                 action_text,
                 action_coro,
-                mark_reviewed=mark_reviewed,
+                decision=decision,
                 total_start=total_start,
             ),
             "button action %r on %s" % (action_text, self.payload.fullname),
@@ -1712,11 +1732,10 @@ class ReportView(discord.ui.View):
         row=0,
     )
     async def approve_button(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
-        async def approve_and_ignore() -> None:
-            await self.reddit.approve_item(self.payload.fullname)
-            await self.reddit.set_ignore_reports(self.payload.fullname, True)
-
-        await self._run_button_action(interaction, "approved + ignored reports", approve_and_ignore)
+        await self._run_button_action(
+            interaction, "approved + ignored reports",
+            lambda: self.reddit.approve_item(self.payload.fullname), decision="approve",
+        )
 
     @discord.ui.button(
         label="Remove",
@@ -1729,7 +1748,7 @@ class ReportView(discord.ui.View):
             interaction,
             "removed item",
             lambda: self.reddit.remove_item(self.payload.fullname, spam=False),
-            mark_reviewed=True,
+            decision="remove",
         )
 
     @discord.ui.button(
@@ -1743,7 +1762,7 @@ class ReportView(discord.ui.View):
             interaction,
             "removed as spam",
             lambda: self.reddit.remove_item(self.payload.fullname, spam=True),
-            mark_reviewed=True,
+            decision="remove",
         )
 
     @discord.ui.button(
@@ -1790,6 +1809,7 @@ class ReportView(discord.ui.View):
             return
 
         self.payload.handled = False
+        self.payload.reopened_at = time.time()
         self._append_action(interaction, "marked unhandled")
         self._restore_actions()
         start = time.monotonic()

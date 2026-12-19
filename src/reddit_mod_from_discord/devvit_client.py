@@ -157,6 +157,7 @@ class DevvitRedditService:
             locked=bool(raw.get("locked")),
             reports_ignored=bool(raw.get("ignore_reports")),
             removed=bool(raw.get("removed")),
+            removed_by_category=raw.get("removed_by_category"),
             approved=bool(raw.get("approved")),
             user_reports=user_reports,
             mod_reports=mod_reports,
@@ -174,6 +175,7 @@ class DevvitRedditService:
             "locked": bool(raw.get("locked")),
             "reports_ignored": bool(raw.get("ignore_reports")),
             "removed": bool(raw.get("removed")),
+            "removed_by_category": raw.get("removed_by_category"),
             "approved": bool(raw.get("approved")),
             "num_reports": max(0, int(raw.get("num_reports") or 0)),
         }

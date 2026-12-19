@@ -180,3 +180,15 @@ def test_a_setup_can_bring_its_own_devvit_token(tmp_path, monkeypatch):
     accounts = {setup_id: resolve_settings(base, setup.overrides).reddit_mod_accounts
                 for setup_id, setup in base.multi_server_config.items()}
     assert accounts == {"main": {}, "other": {42: "Erin_Example"}}
+
+
+def test_hold_survives_both_read_paths_and_card_restore():
+    from reddit_mod_from_discord.models import ReportViewPayload
+    post = dict(POST, removed=True, removed_by_category="automod_filtered")
+    items, _ = run(lambda s: s.fetch_reports(), {"reports": (200, {"items": [post]})})
+    data = ReportViewPayload.from_reported_item(items[0]).to_dict()
+    assert ReportViewPayload.from_dict(data).removed_by_category == "automod_filtered"
+    data.pop("removed_by_category")
+    assert ReportViewPayload.from_dict(data).removed_by_category is None
+    state, _ = run(lambda s: s.refresh_state(post["name"]), {"state": (200, {"item": post})})
+    assert state["removed_by_category"] == "automod_filtered"

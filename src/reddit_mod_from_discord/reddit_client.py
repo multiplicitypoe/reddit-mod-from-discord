@@ -405,6 +405,7 @@ class RedditService:
                     num_comments=num_comments,
                     locked=bool(getattr(thing, "locked", False)),
                     reports_ignored=bool(getattr(thing, "ignore_reports", False)),
+                    removed_by_category=getattr(thing, "removed_by_category", None),
                     removed=bool(
                         getattr(thing, "removed_by_category", None)
                         or getattr(thing, "banned_by", None)
@@ -638,6 +639,7 @@ class RedditService:
         state = {
             "locked": bool(getattr(thing, "locked", False)),
             "reports_ignored": bool(getattr(thing, "ignore_reports", False)),
+            "removed_by_category": getattr(thing, "removed_by_category", None),
             "removed": bool(
                 getattr(thing, "removed_by_category", None)
                 or getattr(thing, "banned_by", None)

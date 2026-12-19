@@ -68,6 +68,11 @@ def newest_resolving_action(lines) -> str | None:
     for line in reversed(list(lines)):
         match = _MODLOG_ACTION_RE.search(str(line))
         if match and match.group(1) in _RESOLVING_MODLOG_ACTIONS:
+            # A filter appears as a removal in the log. Never fall through
+            # to an older decision. Check current state on the next refresh.
+            if (match.group(1) == "removelink"
+                    and str(line)[:match.start()].casefold().endswith(" - u/automoderator")):
+                return None
             return match.group(1)
     return None
 
@@ -96,6 +101,18 @@ class SetupRuntime:
     warm_task: asyncio.Task[None] | None
     poll_lock: asyncio.Lock
     modlog_disabled: bool = False
+    refresh_cursor: int = 0
+
+
+def refresh_batch(
+    refs: list[tuple[str, int, int]], skip: set[str], cursor: int,
+) -> tuple[list[tuple[str, int, int]], int]:
+    """Keep half the poll for recent reports and rotate the rest by stable message ID."""
+    pending = [ref for ref in refs if ref[0] not in skip]
+    if len(pending) <= 50:
+        return pending, 0
+    older = sorted(pending[25:], key=lambda ref: (ref[2] <= cursor, ref[2]))[:25]
+    return pending[:25] + older, older[-1][2]
 
 
 DEVVIT_RELAY_RETRY_DELAYS_S = (0, 15, 30, 60)
@@ -797,8 +814,8 @@ class RedditModBot(discord.Client):
             new_report=report,
         )
 
-    async def _resolved_on_reddit(self, runtime: SetupRuntime, fullname: str) -> str | None:
-        """True if the local modlog copy already shows this item was resolved.
+    async def _resolved_on_reddit(self, runtime: SetupRuntime, fullname: str, message_id: int) -> str | None:
+        """Check if the local modlog copy already shows this item was resolved.
 
         Reads the modlog table only, no Reddit call. Items dealt with in
         Reddit's own queue used to stay in the unhandled set and get re-queried
@@ -806,11 +823,16 @@ class RedditModBot(discord.Client):
         API time went.
         """
         try:
+            record = await self.store.get_view(message_id)
+            if not record:
+                return None
             lines = await self.store.list_modlog_entries(
-                runtime.setup_id, fullname, limit=50
+                runtime.setup_id, fullname, limit=50,
+                after=record.payload.get("reopened_at"), since_report=True,
             )
         except Exception:
-            return False
+            logger.exception("Failed to read resolution history for %s", fullname)
+            return None
         return newest_resolving_action(lines)
 
     async def _recheck_recently_handled(
@@ -834,7 +856,7 @@ class RedditModBot(discord.Client):
             logger.exception("Failed to list recently handled alerts")
             return
         for fullname, channel_id, message_id in refs:
-            resolved_action = await self._resolved_on_reddit(runtime, fullname)
+            resolved_action = await self._resolved_on_reddit(runtime, fullname, message_id)
             if not resolved_action:
                 continue
             try:
@@ -857,64 +879,44 @@ class RedditModBot(discord.Client):
         skip_fullnames: set[str],
     ) -> None:
         try:
-            refs = await self.store.list_unhandled_alerts(runtime.setup_id, limit=50)
+            open_refs = await self.store.list_unhandled_alerts(runtime.setup_id)
+            refs, runtime.refresh_cursor = refresh_batch(
+                open_refs, skip_fullnames, runtime.refresh_cursor
+            )
         except Exception:
             logger.exception("Failed to list unhandled alerts")
             return
 
         for fullname, channel_id, message_id in refs:
-            if fullname in skip_fullnames:
-                continue
-            resolved_action = await self._resolved_on_reddit(runtime, fullname)
-            if resolved_action:
-                # The alert already merges modlog lines into its action log, so
-                # the moderator can see what happened. Update it once from
-                # cached data, then stop polling it. Buttons keep working.
-                try:
-                    await self._edit_alert_message(
-                        guild,
-                        runtime,
-                        fullname=fullname,
-                        channel_id=channel_id,
-                        message_id=message_id,
-                        resolved_action=resolved_action,
-                    )
-                except Exception:
-                    logger.exception("Failed to update resolved alert %s", fullname)
-                try:
-                    await self.store.mark_handled(fullname, runtime.setup_id)
-                except Exception:
-                    logger.exception("Failed to mark %s handled", fullname)
-                else:
-                    logger.info(
-                        "Auto-closed %s: Reddit modlog already shows it resolved",
-                        fullname,
-                    )
-                continue
+            resolved_action = await self._resolved_on_reddit(runtime, fullname, message_id)
             try:
-                state = await runtime.reddit.refresh_state(fullname)
-            except ValueError:
-                # Most commonly: stale demo/test rows in the DB (e.g. t3_demo_...) or corrupted entries.
-                # Mark handled to avoid repeatedly re-processing an invalid identifier.
-                logger.warning("Invalid Reddit fullname in DB; marking handled: %s", fullname)
-                try:
-                    await self.store.mark_handled(fullname, runtime.setup_id)
-                except Exception:
-                    pass
-                continue
-            except Exception:
-                continue
-            try:
-                await self._edit_alert_message(
-                    guild,
-                    runtime,
-                    fullname=fullname,
-                    channel_id=channel_id,
-                    message_id=message_id,
-                    refreshed_state=state,
+                state = None
+                if not resolved_action:
+                    try:
+                        state = await runtime.reddit.refresh_state(fullname)
+                    except ValueError:
+                        # Don't keep polling invalid demo IDs. A failed parse of
+                        # the response for a valid item must stay retryable.
+                        if re.fullmatch(r"t[13]_[a-zA-Z0-9]+", fullname):
+                            raise
+                        await self.store.mark_handled(fullname, runtime.setup_id)
+                        continue
+                    # A confirmed final removal is different from a hold.
+                    # Older bridges send only a boolean. Leave those open.
+                    if (fullname.startswith("t3_") and state.get("removed")
+                            and not state.get("approved") and state.get("num_reports") == 0
+                            and state.get("removed_by_category") == "moderator"):
+                        record = await self.store.get_view(message_id)
+                        if record and not record.payload.get("reopened_at"):
+                            resolved_action = "removelink"
+                saved = await self._edit_alert_message(
+                    guild, runtime, fullname=fullname, channel_id=channel_id,
+                    message_id=message_id, refreshed_state=state, resolved_action=resolved_action,
                 )
+                if saved and resolved_action:
+                    await self.store.mark_handled(fullname, runtime.setup_id)
             except Exception:
-                continue
+                logger.exception("Failed to refresh alert %s", fullname)
 
     async def _edit_alert_message(
         self,
@@ -927,7 +929,7 @@ class RedditModBot(discord.Client):
         new_report: ReportedItem | None = None,
         refreshed_state: dict[str, object] | None = None,
         resolved_action: str | None = None,
-    ) -> None:
+    ) -> bool:
         view_record = await self.store.get_view(message_id)
         if view_record is None:
             payload = (
@@ -936,7 +938,7 @@ class RedditModBot(discord.Client):
                 else None
             )
             if payload is None:
-                return
+                return False
         else:
             payload = ReportViewPayload.from_dict(view_record.payload)
         if not payload.setup_id:
@@ -944,6 +946,9 @@ class RedditModBot(discord.Client):
 
         changed = False
         if new_report is not None:
+            if payload.removed_by_category != new_report.removed_by_category:
+                payload.removed_by_category = new_report.removed_by_category
+                changed = True
             if payload.title != new_report.title:
                 payload.title = new_report.title
                 changed = True
@@ -994,6 +999,10 @@ class RedditModBot(discord.Client):
                 changed = True
 
         if refreshed_state is not None:
+            category = refreshed_state.get("removed_by_category")
+            if "removed_by_category" in refreshed_state and category != payload.removed_by_category:
+                payload.removed_by_category = category if isinstance(category, str) else None
+                changed = True
             raw = refreshed_state.get("locked")
             if isinstance(raw, bool) and payload.locked != raw:
                 payload.locked = raw
@@ -1048,6 +1057,9 @@ class RedditModBot(discord.Client):
         # keep saying removed for good, because closing the card stopped
         # anything from looking again.
         status = status_after(resolved_action) if resolved_action else None
+        if status is not None and payload.removed_by_category == "automod_filtered":
+            payload.removed_by_category = None
+            changed = True
         if status is not None and (payload.removed, payload.approved) != status:
             payload.removed, payload.approved = status
             changed = True
@@ -1065,14 +1077,18 @@ class RedditModBot(discord.Client):
             changed = True
 
         if not changed:
-            return
+            return True
 
         channel = guild.get_channel(channel_id)
         if not isinstance(channel, (discord.TextChannel, discord.Thread)):
             try:
                 fetched = await guild.fetch_channel(channel_id)
-            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+            except discord.NotFound:
                 fetched = None
+            except discord.HTTPException:
+                # Permissions and temporary failures can recover. Retain the
+                # original message reference for the next refresh.
+                return False
             channel = fetched if isinstance(fetched, (discord.TextChannel, discord.Thread)) else None
         if not isinstance(channel, (discord.TextChannel, discord.Thread)):
             try:
@@ -1080,7 +1096,7 @@ class RedditModBot(discord.Client):
                 await self.store.delete_view(message_id)
             except Exception:
                 pass
-            return
+            return False
         try:
             message = await channel.fetch_message(message_id)
         except discord.NotFound:
@@ -1089,9 +1105,9 @@ class RedditModBot(discord.Client):
                 await self.store.delete_view(message_id)
             except Exception:
                 pass
-            return
+            return False
         except (discord.Forbidden, discord.HTTPException):
-            return
+            return False
 
         view = ReportView(
             payload=payload,
@@ -1112,10 +1128,10 @@ class RedditModBot(discord.Client):
                 await self.store.delete_view(message_id)
             except Exception:
                 pass
-            return
+            return False
         except (discord.Forbidden, discord.HTTPException):
             logger.exception("Failed to edit alert message %s", message_id)
-            return
+            return False
         await self.store.save_view(
             ViewRecord(
                 message_id=message_id,
@@ -1125,6 +1141,7 @@ class RedditModBot(discord.Client):
                 created_at=time.time(),
             )
         )
+        return True
 
     async def _restore_views(self) -> None:
         await self.store.prune_views(ttl_s=self.settings.view_store_ttl_hours * 3600)

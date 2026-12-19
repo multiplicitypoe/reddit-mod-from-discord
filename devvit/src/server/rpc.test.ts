@@ -44,7 +44,7 @@ function fakes() {
   }
   const raw = (op: string, args: Record<string, unknown> = {}) => handleRpc({op, args}, reddit, 'examplesub')
   const rpc = (op: string, args: Record<string, unknown> = {}) => raw(op, {actingMod: 'Erin_Example', ...args})
-  return {rpc, raw, calls}
+  return {rpc, raw, calls, posts}
 }
 
 test('reports come back in Reddit JSON field names, with the post title on comments', async () => {
@@ -136,4 +136,13 @@ test('report reason counts are used only when they match the total', async () =>
   const {withCounts} = await import('./rpc.ts')
   assert.deepEqual(withCounts(['Spam', 'Rule 1'], 3, {Spam: '2', 'Rule 1': '1'}), [['Spam', 2], ['Rule 1', 1]])
   assert.deepEqual(withCounts(['Spam'], 1, {Spam: '4'}), ['Spam'])
+})
+
+test('post filters retain their category in reports and state', async () => {
+  const {rpc, posts} = fakes()
+  posts.t3_p1!.removedByCategory = 'automod_filtered'
+  const {items} = await rpc('reports') as {items: Array<Record<string, unknown>>}
+  const {item} = await rpc('state', {id: 't3_p1'}) as {item: Record<string, unknown>}
+  assert.equal(items[0]!.removed_by_category, 'automod_filtered')
+  assert.equal(item.removed_by_category, 'automod_filtered')
 })

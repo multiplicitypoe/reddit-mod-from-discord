@@ -24,6 +24,7 @@ export type RawItem = {
   ignore_reports: boolean
   removed: boolean
   approved: boolean
+  removed_by_category?: string
   parent_id: string | null
 }
 
@@ -34,6 +35,7 @@ export type PostLike = {
   numberOfComments: number; numberOfReports: number; userReportReasons: string[]; modReports: Report[]
   locked: boolean; ignoringReports: boolean; removed: boolean; spam: boolean; approved: boolean
   gallery?: Array<{url: string}>
+  removedByCategory?: string | undefined
   approve(): Promise<void>; remove(isSpam?: boolean): Promise<void>; lock(): Promise<void>; unlock(): Promise<void>
   ignoreReports(): Promise<void>; unignoreReports(): Promise<void>
   addRemovalNote(o: {reasonId: string; modNote?: string}): Promise<void>
@@ -132,6 +134,7 @@ export function rawPost(p: PostLike): RawItem {
     user_reports: p.userReportReasons, mod_reports: p.modReports.map(r => [r.reason, r.author]),
     created_utc: secs(p.createdAt), locked: p.locked, ignore_reports: p.ignoringReports,
     removed: p.removed || p.spam, approved: p.approved, parent_id: null,
+    ...(p.removedByCategory ? {removed_by_category: p.removedByCategory} : {}),
   }
 }
 

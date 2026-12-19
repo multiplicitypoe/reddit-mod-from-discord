@@ -27,6 +27,7 @@ class ReportedItem:
     approved: bool
     user_reports: list[str] = field(default_factory=list)
     mod_reports: list[str] = field(default_factory=list)
+    removed_by_category: str | None = None
 
 
 @dataclass
@@ -68,6 +69,9 @@ class ReportViewPayload:
     view_version: int = 1
     setup_id: str | None = None
 
+    removed_by_category: str | None = None
+    reopened_at: float | None = None
+
     @classmethod
     def from_reported_item(
         cls, item: ReportedItem, *, setup_id: str | None = None
@@ -89,6 +93,7 @@ class ReportViewPayload:
             locked=item.locked,
             reports_ignored=item.reports_ignored,
             removed=item.removed,
+            removed_by_category=item.removed_by_category,
             approved=item.approved,
             user_reports=list(item.user_reports),
             mod_reports=list(item.mod_reports),
@@ -114,6 +119,8 @@ class ReportViewPayload:
             "locked": self.locked,
             "reports_ignored": self.reports_ignored,
             "removed": self.removed,
+            "removed_by_category": self.removed_by_category,
+            "reopened_at": self.reopened_at,
             "approved": self.approved,
             "user_reports": self.user_reports,
             "mod_reports": self.mod_reports,
@@ -185,6 +192,8 @@ class ReportViewPayload:
             locked=bool(payload.get("locked", False)),
             reports_ignored=bool(payload.get("reports_ignored", False)),
             removed=bool(payload.get("removed", False)),
+            removed_by_category=payload.get("removed_by_category"),
+            reopened_at=payload.get("reopened_at"),
             approved=bool(payload.get("approved", False)),
             user_reports=[str(value) for value in user_reports],
             mod_reports=[str(value) for value in mod_reports],

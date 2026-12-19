@@ -315,7 +315,7 @@ class BotStore:
         )
 
     async def list_unhandled_alerts(
-        self, setup_id: str, limit: int = 50
+        self, setup_id: str
     ) -> list[tuple[str, int, int]]:
         conn = self._require_conn()
         cursor = await conn.execute(
@@ -329,10 +329,9 @@ class BotStore:
                 AND ri.handled = 0
                 AND ri.discord_message_id IS NOT NULL
                 AND ri.discord_channel_id IS NOT NULL
-            ORDER BY ri.last_seen_at DESC
-            LIMIT ?
+            ORDER BY ri.last_seen_at DESC, ri.discord_message_id DESC
             """,
-            (setup_id, limit),
+            (setup_id,),
         )
         rows = await cursor.fetchall()
         await cursor.close()
@@ -510,6 +509,8 @@ class BotStore:
         *,
         max_age_s: float | None = None,
         limit: int = 50,
+        after: float | None = None,
+        since_report: bool = False,
     ) -> list[str]:
         conn = self._require_conn()
         params: list[object] = [setup_id, fullname]
@@ -518,6 +519,17 @@ class BotStore:
             cutoff = time.time() - max_age_s
             where += " AND created_utc >= ?"
             params.append(cutoff)
+        if since_report:
+            # Keep earlier decisions in the audit trail, but never let one
+            # close a new report. A missing report is also inconclusive.
+            where += (
+                " AND created_utc > (SELECT first_reported_at FROM reported_items"
+                " WHERE setup_id = ? AND fullname = ?)"
+            )
+            params.extend([setup_id, fullname])
+        if after is not None:
+            where += " AND created_utc > ?"
+            params.append(after)
         params.append(limit)
         cursor = await conn.execute(
             f"""
