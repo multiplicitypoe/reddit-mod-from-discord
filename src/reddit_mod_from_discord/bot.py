@@ -17,6 +17,7 @@ from reddit_mod_from_discord.devvit_alerts import parse_alert
 from reddit_mod_from_discord.discord_ui.topics import check_topics
 from reddit_mod_from_discord.discord_ui.held import held_command
 from reddit_mod_from_discord.discord_ui.mail import mail_command
+from reddit_mod_from_discord.discord_ui.mail_cards import MailCards, MARKER as MAIL_MARKER
 from reddit_mod_from_discord.discord_ui.condense import PublishDraftButton, condense_command
 from reddit_mod_from_discord.discord_ui.report_view import ReportView, build_report_message
 from reddit_mod_from_discord.logging_filters import install_discord_reconnect_log_compaction
@@ -136,6 +137,7 @@ class RedditModBot(discord.Client):
         self._settings_cache: dict[str, ResolvedSettings] = {}
         self._runtimes: dict[str, SetupRuntime] = {}
         self._runtimes_by_guild: dict[int, list[str]] = {}
+        self.mail_cards = MailCards(self)
         self._startup_done = False
         self._last_view_prune = 0.0
 
@@ -151,6 +153,7 @@ class RedditModBot(discord.Client):
         await self._register_commands()
         self._ensure_runtimes()
         await self._validate_guild_settings()
+        self.add_view(self.mail_cards.view())
         await self._restore_views()
 
         if self.settings.demo_mode:
@@ -173,6 +176,12 @@ class RedditModBot(discord.Client):
         """Turn an alert posted by the Devvit app into this bot's own card."""
         if message.webhook_id is None or message.guild is None or not message.embeds:
             return
+        if message.webhook_id in self._devvit_webhook_ids():
+            for embed in message.embeds:
+                marker = MAIL_MARKER.fullmatch(embed.footer.text or "")
+                if marker:
+                    await self.mail_cards.relay(message, marker)
+                    return
         alert = parse_alert(embed.footer.text for embed in message.embeds)
         if alert is None:
             return

@@ -1,6 +1,6 @@
 import type {IncomingMessage, ServerResponse} from 'node:http'
 import {context, createServer, getServerPort, reddit, redis} from '@devvit/web/server'
-import {onCommentReport, onPostReport, reasonsKey} from './reports.ts'
+import {onCommentReport, onPostReport, onIncomingMail, reasonsKey} from './reports.ts'
 import {handleRpc, type RedditLike, RpcError} from './rpc.ts'
 
 async function readJson(req: IncomingMessage): Promise<unknown> {
@@ -21,6 +21,12 @@ const server = createServer(async (req, res) => {
   try {
     if (req.method !== 'POST') return send(res, 404, {error: 'not found'})
     switch (req.url) {
+      case '/internal/triggers/on-mod-mail': {
+        const event = (await readJson(req)) as Parameters<typeof onIncomingMail>[0]
+        const result = await onIncomingMail(event, context.subredditName!)
+        console.log('mail event ' + result)
+        return send(res, 200, {status:result})
+      }
       case '/internal/triggers/on-post-report': {
         const result = await onPostReport((await readJson(req)) as Parameters<typeof onPostReport>[0])
         console.log(`post-report; result=${result}`)
