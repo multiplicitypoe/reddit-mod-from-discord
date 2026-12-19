@@ -302,38 +302,18 @@ def _format_audit_log_line(text: str) -> str:
     return "".join(parts)
 
 
-def _sum_report_counts(lines: list[str]) -> int:
-    total = 0
-    for line in lines:
-        m = _REPORT_COUNT_RE.match(line.strip())
-        if not m:
-            continue
-        try:
-            total += int(m.group("count"))
-        except Exception:
-            continue
-    return total
-
-
 def _aggregate_reports(lines: list[str]) -> list[str]:
-    counts: dict[str, int] = {}
+    """One line per reason. Reddit doesn't always say how many people used one, so the count can be missing."""
+    counts: dict[str, int | None] = {}
     for line in _normalize_report_lines(lines):
-        m = _REPORT_COUNT_RE.match(line.strip())
-        if m:
+        if m := _REPORT_COUNT_RE.match(line):
             reason = m.group("reason").strip() or "Unknown reason"
-            try:
-                count = int(m.group("count"))
-            except Exception:
-                count = 1
+            counts[reason] = (counts.get(reason) or 0) + int(m.group("count"))
         else:
-            reason = line.strip()
-            count = 1
-        if count < 0:
-            count = 0
-        counts[reason] = counts.get(reason, 0) + count
+            counts.setdefault(line, None)
 
-    items = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0].lower()))
-    return [f"{_escape_discord_text(reason)} x{count}" for reason, count in items if reason]
+    items = sorted(counts.items(), key=lambda kv: (-(kv[1] or 0), kv[0].lower()))
+    return [_escape_discord_text(reason) + (f" x{count}" if count is not None else "") for reason, count in items]
 
 
 def _format_duration(seconds: float) -> str:
@@ -474,8 +454,9 @@ def build_report_embed(payload: ReportViewPayload, *, has_card: bool = False) ->
         report_lines.extend([f"- {line}" for line in all_reports[:10]])
     if not report_lines:
         report_lines = ["No report reason text returned by Reddit."]
+    total = payload.num_reports
     embed.add_field(
-        name="Report reasons",
+        name="Report reasons" + (f" ({total} report{'s' if total > 1 else ''})" if total > 0 else ""),
         value=_truncate("\n".join(report_lines), 1024),
         inline=False,
     )

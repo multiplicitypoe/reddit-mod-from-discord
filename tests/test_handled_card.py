@@ -114,17 +114,17 @@ def test_held_post_still_has_actions_and_says_why():
         assert "Approve" in labels(view)
 
 
-def test_one_request_for_a_person_makes_a_card():
-    from types import SimpleNamespace
-    from reddit_mod_from_discord.bot import RedditModBot
+def test_a_card_never_guesses_how_often_a_reason_was_used():
+    from reddit_mod_from_discord.discord_ui.report_view import build_report_embed
 
-    bot = object.__new__(RedditModBot)
-    settings = SimpleNamespace(post_report_threshold=3, comment_report_threshold=5)
-    asked = ["Needs a person: personal attack. Calls another player names. x1"]
-    for kind in ("submission", "comment"):
-        assert bot._passes_threshold(payload(kind=kind, num_reports=1, mod_reports=asked), settings)
-        assert not bot._passes_threshold(payload(kind=kind, num_reports=1, mod_reports=["Spam x1"]), settings)
-        assert not bot._passes_threshold(payload(kind=kind, num_reports=1, user_reports=asked), settings)
+    def reasons(**kw):
+        fields = build_report_embed(payload(**kw)).to_dict()["fields"]
+        return next(f["name"] + f["value"] for f in fields if f["name"].startswith("Report reasons"))
+
+    known = reasons(num_reports=4, user_reports=["Spam x3", "Rude x1"])
+    assert "4" in known and "Spam x3" in known and "Rude x1" in known
+    unknown = reasons(num_reports=4, user_reports=["Spam", "Rude"])
+    assert "4" in unknown and "Spam" in unknown and "x1" not in unknown
 
 
 def test_buttons_close_only_after_matching_decision_and_refresh():

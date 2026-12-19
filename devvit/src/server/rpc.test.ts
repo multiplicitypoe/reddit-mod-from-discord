@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {type CommentLike, handleRpc, type PostLike, type RawItem, type RedditLike, RpcError} from './rpc.ts'
+import {type CommentLike, handleRpc, type PostLike, type RedditLike, RpcError} from './rpc.ts'
 
 const mods = [
   {username: 'Erin_Example', moderatorInfo: {modPermissions: ['all']}},
@@ -153,29 +153,12 @@ test('post filters retain their category in reports and state', async () => {
 
 test('a feedback request goes on a mod-only page, for mods who can edit the wiki', async () => {
   const {rpc, raw, calls} = fakes()
-  await rpc('feedbackRequest', {id: 'r1', action: 'draft', actingMod: 'Frank_Example'})
+  await rpc('feedbackRequest', {id: 'r1', action: 'preview', actingMod: 'Frank_Example'})
   await rpc('feedbackRequest', {id: 'r2', action: 'publish', draftedAt: '2026-01-01T00:00:00.000Z'})
   assert.deepEqual(calls, [
-    'create feedback_request {"id":"r1","action":"draft"}', 'settings feedback_request false 2',
+    'create feedback_request {"id":"r1","action":"preview"}', 'settings feedback_request false 2',
     'edit feedback_request {"id":"r2","action":"publish","draftedAt":"2026-01-01T00:00:00.000Z"}', 'settings feedback_request false 2',
   ])
   await assert.rejects(rpc('feedbackRequest', {id: 'r3', action: 'delete'}), (e: RpcError) => e.status === 400)
   await assert.rejects(raw('feedbackRequest', {id: 'r4', action: 'draft', actingMod: 'Carol_Example'}), (e: RpcError) => e.status === 403)
-})
-
-test('a held post that asked for a person is listed with its reason until someone decides', async () => {
-  const {posts} = fakes()
-  const held = {...posts.t3_p1!, id: 't3_held', removed: true, removedByCategory: 'reddit', numberOfReports: -1, userReportReasons: [], modReports: []}
-  const reddit = {
-    getReports: () => ({get: async () => []}),
-    getPostById: async () => held,
-  } as unknown as RedditLike
-  const list = async () =>
-    ((await handleRpc({op: 'reports'}, reddit, 'examplesub', async () => ({'Needs a person: unsure': '1'}), async () => ['t3_held'])) as {items: RawItem[]}).items
-  const [item] = await list()
-  assert.equal(item!.name, 't3_held')
-  assert.equal(item!.num_reports, 1)
-  assert.deepEqual(item!.mod_reports, [['Needs a person: unsure', '']])
-  held.removedByCategory = 'moderator'
-  assert.deepEqual(await list(), [])
 })

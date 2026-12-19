@@ -1,4 +1,4 @@
-"""/condense asks for a draft, and its button publishes that draft and no other."""
+"""/condense is a dry run unless asked for real, and its button publishes that draft and no other."""
 import asyncio
 import os
 import sys
@@ -60,10 +60,22 @@ def run(monkeypatch, body):
     asyncio.run(body())
 
 
+def test_it_is_a_dry_run_without_a_button_by_default(monkeypatch):
+    async def body():
+        runtime, message, interaction = setup({"isDone": True, "message": "3 topics"})
+        await condense.condense_command(interaction.client).callback(interaction, "ExampleSub")
+        await finish()
+        runtime.reddit.request_feedback.assert_awaited_once_with("preview", None)
+        message.reply.assert_awaited_once()
+        assert button_of(message) is None
+
+    run(monkeypatch, body)
+
+
 def test_a_draft_gets_a_button_that_publishes_it(monkeypatch):
     async def body():
         runtime, message, interaction = setup({"isDone": True, "message": "3 topics", "draftedAt": DRAFTED_AT})
-        await condense.condense_command(interaction.client).callback(interaction, "r/examplesub")
+        await condense.condense_command(interaction.client).callback(interaction, "r/examplesub", for_real=True)
         await finish()
         runtime.reddit.request_feedback.assert_awaited_once_with("draft", None)
         assert runtime.asked_by == [42]

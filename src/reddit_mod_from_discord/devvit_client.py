@@ -168,7 +168,7 @@ class DevvitRedditService:
         )
 
     async def request_feedback(self, action: str, drafted_at: str | None = None) -> str:
-        """Ask the app that keeps the feedback megathread for a draft, or to publish one.
+        """Ask the app that keeps the feedback megathread for a dry run or a draft, or to publish a draft.
 
         Returns an ID for `feedback_answer`.
         """
@@ -333,18 +333,14 @@ class DevvitRedditService:
         self._removal_reasons_cache[cache_key] = (now + ttl_fail_s, empty)
         return empty
 
-    async def _own_usernames(self) -> set[str]:
+    async def _own_username(self) -> str:
+        """The app's account. Its actions are already on the cards that asked for them."""
         if self._app_username is None:
             try:
-                self._app_username = str((await self._call("whoami")).get("appUser") or "")
+                self._app_username = str((await self._call("whoami")).get("appUser") or "").lower()
             except Exception:
-                return set()
-        names = {self._app_username.lower()} if self._app_username else set()
-        if self._fallback is not None:
-            fallback_name = await asyncio.to_thread(self._fallback._resolve_bot_username)
-            if fallback_name:
-                names.add(fallback_name.lower())
-        return names
+                return ""
+        return self._app_username
 
     async def fetch_recent_modlog_entries(
         self,
@@ -353,7 +349,7 @@ class DevvitRedditService:
         limit: int,
         min_created_utc: float | None = None,
     ) -> list[tuple[str, float, str]]:
-        own = await self._own_usernames()
+        own = await self._own_username()
         data = await self._call("modlog", subreddit=subreddit_name, limit=limit)
         entries: list[tuple[str, float, str]] = []
         for raw in data.get("entries", []):
@@ -363,7 +359,7 @@ class DevvitRedditService:
             if min_created_utc is not None and created_utc and created_utc < min_created_utc:
                 break
             mod_name = str(raw.get("mod") or "unknown")
-            if mod_name.lower() in own:
+            if mod_name.lower() == own:
                 continue
             target = raw.get("target_fullname")
             if not isinstance(target, str) or not target.startswith(("t1_", "t3_")):

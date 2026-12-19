@@ -609,8 +609,6 @@ class RedditModBot(discord.Client):
         return fetched if isinstance(fetched, discord.TextChannel) else None
 
     def _passes_threshold(self, payload: ReportViewPayload, settings: ResolvedSettings) -> bool:
-        if payload.needs_person:
-            return True
         if payload.kind == "comment":
             return payload.num_reports >= settings.comment_report_threshold
         return payload.num_reports >= settings.post_report_threshold

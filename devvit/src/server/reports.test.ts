@@ -4,7 +4,7 @@ import {type Deps, onCommentReport, onPostReport} from './reports.ts'
 
 const HOOK = 'https://discord.com/api/webhooks/123456/token'
 
-function fakes(opts: {url?: string | undefined; botId?: string; responses?: Array<{status: number; retryAfterS?: number} | Error>; thresholds?: {post: number; comment: number}; current?: Map<string, number>; asksForPerson?: boolean} = {}) {
+function fakes(opts: {url?: string | undefined; botId?: string; responses?: Array<{status: number; retryAfterS?: number} | Error>; thresholds?: {post: number; comment: number}; current?: Map<string, number>} = {}) {
   const kv = new Map<string, number>()
   const sent: unknown[] = []
   const responses = [...(opts.responses ?? [])]
@@ -15,12 +15,10 @@ function fakes(opts: {url?: string | undefined; botId?: string; responses?: Arra
       hIncrBy: async (k, f, by) => { const key = `${k}#${f}`; const v = (kv.get(key) ?? 0) + by; kv.set(key, v); return v },
       del: async k => { for (const key of [...kv.keys()]) if (key === k || key.startsWith(`${k}#`)) kv.delete(key) },
       expire: async () => {},
-      zAdd: async (k, {member}) => void kv.set(`${k}#${member}`, 1),
     },
     webhookUrl: async () => ('url' in opts ? opts.url : HOOK),
     thresholds: async () => opts.thresholds ?? {post: 1, comment: 1},
     currentReports: async fullname => opts.current?.get(fullname) ?? null,
-    asksForPerson: async () => opts.asksForPerson ?? false,
     botUserId: async () => opts.botId,
     userName: async id => (id === 't2_u1' ? 'Carol_Example' : null),
     send: async (_url, body) => {
@@ -136,16 +134,4 @@ test('report reasons are counted per item, and a first report starts over', asyn
   p.post.numReports = 1
   await onPostReport(p, deps)
   assert.equal(kv.get('reasons:t3_p1#Spam'), 1)
-})
-
-test('one report that asks for a person sends an alert, unless nobody stands behind it', async () => {
-  const thresholds = {post: 3, comment: 5}
-  const ask = {...post(), reason: 'Needs a person: may attack someone'}
-  const f = fakes({thresholds, asksForPerson: true})
-  assert.equal(await onPostReport(ask, f.deps), 'sent')
-  assert.equal(f.kv.has('needs-person#t3_p1'), true)
-  assert.equal(await onPostReport({...post('t3_p2')}, f.deps), 'below-threshold')
-  const g = fakes({thresholds, asksForPerson: false})
-  assert.equal(await onPostReport(ask, g.deps), 'below-threshold')
-  assert.equal(g.kv.has('needs-person#t3_p1'), false)
 })

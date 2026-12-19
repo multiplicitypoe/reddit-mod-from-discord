@@ -2,7 +2,7 @@ import asyncio
 import os
 import sys
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 from aiohttp import web
@@ -117,7 +117,7 @@ def test_a_failure_on_reddits_side_is_retried_once_for_safe_ops(monkeypatch):
 
 
 def test_removal_messages_use_the_data_api_while_it_is_available():
-    fallback = SimpleNamespace(send_removal_message=AsyncMock(), _resolve_bot_username=MagicMock(return_value=None))
+    fallback = SimpleNamespace(send_removal_message=AsyncMock())
     _, calls = run(lambda s: s.send_removal_message("t3_p1", "Rule 1", "Removed", "", True), {}, fallback=fallback)
     fallback.send_removal_message.assert_awaited_once()
     assert calls == []
@@ -129,11 +129,11 @@ def test_removal_messages_use_the_data_api_while_it_is_available():
     assert [c["op"] for c in calls] == ["remove", "reply"]
 
 
-def test_modlog_skips_the_bots_own_actions():
+def test_modlog_skips_only_what_the_app_itself_did():
     entries, _ = run(
         lambda s: s.fetch_recent_modlog_entries("examplesub", limit=10),
         {
-            "whoami": (200, {"appUser": "example-modqueue"}),
+            "whoami": (200, {"appUser": "Example-Modqueue"}),
             "modlog": (200, {"entries": [
                 {"action": "removelink", "mod": "example-modqueue", "created_utc": 3000.0, "target_fullname": "t3_p1"},
                 {"action": "approvecomment", "mod": "some_mod_123", "created_utc": 2000.0, "target_fullname": "t1_c1"},

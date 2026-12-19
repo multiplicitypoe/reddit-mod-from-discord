@@ -4,8 +4,6 @@
 // asked for it, and runs only if that account moderates the subreddit with the needed permission. Items come back in the field names of
 // Reddit's JSON, so the bot can read them the same way it reads Data API results.
 
-import {HELD, NEEDS_PERSON_PREFIX} from './reports.ts'
-
 export type RawItem = {
   name: string
   kind: 'comment' | 'submission'
@@ -90,7 +88,6 @@ export class RpcError extends Error {
 }
 
 const isPost = (x: PostLike | CommentLike): x is PostLike => x.id.startsWith('t3_')
-const isHeldPost = (x: PostLike | CommentLike) => isPost(x) && HELD.has(x.removedByCategory ?? '')
 const str = (v: unknown, name: string): string => {
   if (typeof v !== 'string') throw new RpcError(400, `${name} must be a string`)
   return v
@@ -161,7 +158,7 @@ export function rawComment(c: CommentLike, postTitle: string): RawItem {
   }
 }
 
-export async function handleRpc(body: unknown, reddit: RedditLike, subreddit: string, reasonCounts?: ReasonCounts, needsPerson?: () => Promise<string[]>): Promise<unknown> {
+export async function handleRpc(body: unknown, reddit: RedditLike, subreddit: string, reasonCounts?: ReasonCounts): Promise<unknown> {
   if (typeof body !== 'object' || body === null) throw new RpcError(400, 'expected a JSON object')
   const {op, args = {}} = body as {op?: unknown; args?: Record<string, unknown>}
   const a = args as Record<string, unknown>
@@ -190,11 +187,6 @@ export async function handleRpc(body: unknown, reddit: RedditLike, subreddit: st
     const item = isPost(t) ? rawPost(t) : rawComment(t, await titleOf(t.postId))
     if (reasonCounts && item.user_reports.length)
       item.user_reports = withCounts(t.userReportReasons, item.num_reports, await reasonCounts(t.id))
-    if (reasonCounts && isHeldPost(t) && !item.mod_reports.length) {
-      const asks = Object.keys(await reasonCounts(t.id)).filter(reason => reason.startsWith(NEEDS_PERSON_PREFIX))
-      item.mod_reports = asks.map(reason => [reason, ''])
-      item.num_reports = Math.max(item.num_reports, asks.length)
-    }
     return item
   }
 
@@ -205,11 +197,8 @@ export async function handleRpc(body: unknown, reddit: RedditLike, subreddit: st
       return {appUser: (await reddit.getAppUser())?.username ?? null, subreddit}
     case 'reports': {
       const limit = Math.min(Math.max(Number(a.limit ?? 100) || 100, 1), 100)
-      const listed = await reddit.getReports({type: 'all', subreddit, limit}).get(limit)
-      const ids = ((await needsPerson?.()) ?? []).filter(id => !listed.some(t => t.id === id))
-      const found = await Promise.all(ids.map(id => thing(id).catch(() => null)))
-      const held = found.filter(t => t !== null).filter(isHeldPost)
-      return {items: await Promise.all([...listed, ...held].map(raw))}
+      const items = await reddit.getReports({type: 'all', subreddit, limit}).get(limit)
+      return {items: await Promise.all(items.map(raw))}
     }
     case 'state':
       return {item: await raw(await thing(a.id))}
@@ -307,7 +296,7 @@ export async function handleRpc(body: unknown, reddit: RedditLike, subreddit: st
     }
     case 'feedbackRequest': {
       const action = str(a.action, 'action')
-      if (action !== 'draft' && action !== 'publish') throw new RpcError(400, `unknown feedback action: ${action}`)
+      if (!['preview', 'draft', 'publish'].includes(action)) throw new RpcError(400, `unknown feedback action: ${action}`)
       const request = {id: str(a.id, 'id'), action, ...(a.draftedAt === undefined ? {} : {draftedAt: str(a.draftedAt, 'draftedAt')})}
       const page = {
         subredditName: subreddit, page: FEEDBACK_REQUEST_PAGE,

@@ -1,8 +1,9 @@
-"""/condense: ask for a new draft of the feedback megathread, then publish it with a button.
+"""/condense: see what today's posts would add to the feedback megathread, then publish that with a button.
 
 Another app in the subreddit keeps the megathread. It reads today's posts, groups them by topic and
-writes a draft that only mods can see. This asks it for one and says when it's ready. Nothing
-changes in public until a mod presses the button.
+writes a draft that only mods can see. This asks it for one and says when it's ready. It's a dry run
+that can't be published unless the mod picks for-real, and then nothing changes in public until
+someone presses the button.
 """
 
 from __future__ import annotations
@@ -40,8 +41,12 @@ def _runtimes(bot: RedditModBot, interaction: discord.Interaction) -> list[Setup
 
 
 def condense_command(bot: RedditModBot) -> app_commands.Command:
-    @app_commands.describe(subreddit="Whose megathread to update")
-    async def callback(interaction: discord.Interaction, subreddit: str) -> None:
+    @app_commands.rename(for_real="for-real")
+    @app_commands.describe(
+        subreddit="Whose megathread to update",
+        for_real="True drafts an update you can publish. Without it, this is a dry run that changes nothing.",
+    )
+    async def callback(interaction: discord.Interaction, subreddit: str, for_real: bool = False) -> None:
         name = subreddit.strip().removeprefix("/").removeprefix("r/").lower()
         runtime = next((r for r in _runtimes(bot, interaction) if r.settings.reddit_subreddit.lower() == name), None)
         if runtime is None:
@@ -53,12 +58,12 @@ def condense_command(bot: RedditModBot) -> app_commands.Command:
             return
         acting_discord_user.set(interaction.user.id)
         await interaction.response.send_message(
-            f"Drafting the r/{runtime.settings.reddit_subreddit} feedback megathread from today's posts. "
-            "I'll reply here when it's ready to read."
+            f"{'Drafting' if for_real else 'Dry run: drafting'} the r/{runtime.settings.reddit_subreddit} "
+            "feedback megathread from today's posts. I'll reply here when it's ready to read."
         )
         # Interaction messages can only be edited for 15 minutes, and replied to like any other.
         message = await (await interaction.original_response()).fetch()
-        _spawn(_run(runtime, message, interaction.user, "draft"), "feedback draft")
+        _spawn(_run(runtime, message, interaction.user, "draft" if for_real else "preview"), "feedback draft")
 
     async def autocomplete(interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
         names = [runtime.settings.reddit_subreddit for runtime in _runtimes(bot, interaction)]
@@ -66,7 +71,7 @@ def condense_command(bot: RedditModBot) -> app_commands.Command:
 
     command = app_commands.Command(
         name="condense",
-        description="Draft an update to the feedback megathread from today's posts.",
+        description="See what today's posts would add to the feedback megathread. A dry run unless you pick for-real.",
         callback=callback,
     )
     command.autocomplete("subreddit")(autocomplete)
@@ -125,6 +130,8 @@ async def _run(
     text = f"{user.mention} r/{runtime.settings.reddit_subreddit}: {answer.get('message')}"
     if drafted_at:
         text += "\nRead it first, and change anything you like in it. Publishing updates the megathread and removes the posts marked [x]."
+    elif action == "preview" and answer.get("isDone"):
+        text += "\nTo get a draft you can publish, pick `for-real: True`."
     await message.reply(
         text[:2000], suppress_embeds=True, **({"view": _publish_view(runtime.setup_id, str(drafted_at))} if drafted_at else {}),
         allowed_mentions=discord.AllowedMentions(users=[user], replied_user=False),

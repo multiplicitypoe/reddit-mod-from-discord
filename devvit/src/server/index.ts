@@ -1,6 +1,6 @@
 import type {IncomingMessage, ServerResponse} from 'node:http'
 import {context, createServer, getServerPort, reddit, redis} from '@devvit/web/server'
-import {onCommentReport, onPostReport, reasonsKey, recentNeedsPerson} from './reports.ts'
+import {onCommentReport, onPostReport, reasonsKey} from './reports.ts'
 import {handleRpc, type RedditLike, RpcError} from './rpc.ts'
 
 async function readJson(req: IncomingMessage): Promise<unknown> {
@@ -35,7 +35,7 @@ const server = createServer(async (req, res) => {
         const body = await readJson(req)
         const op = (body as {op?: unknown})?.op
         try {
-          const result = await handleRpc(body, reddit as unknown as RedditLike, context.subredditName!, id => redis.hGetAll(reasonsKey(id)), () => recentNeedsPerson(redis))
+          const result = await handleRpc(body, reddit as unknown as RedditLike, context.subredditName!, id => redis.hGetAll(reasonsKey(id)))
           console.log(`rpc; op=${String(op)} ok`)
           return send(res, 200, result)
         } catch (err) {
