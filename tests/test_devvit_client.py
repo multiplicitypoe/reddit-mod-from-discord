@@ -199,3 +199,18 @@ def test_a_rate_limited_call_is_repeated_even_for_an_action_that_is_not_safe_to_
     responses = {"ban": ([429, 200], [{"error": "rate limit exceeded"}, {}])}
     _, calls = run(lambda s: s._call("ban", username="someone"), responses)
     assert [c["op"] for c in calls] == ["ban", "ban"]
+
+
+def test_feedback_answers_only_match_their_own_request():
+    async def ask(service):
+        request_id = await service.request_feedback("publish", "2026-01-01")
+        return request_id, await service.feedback_answer(request_id), await service.feedback_answer("r1")
+
+    page = {"content": '{"id": "r1", "isDone": true, "message": "Trade &amp; crafting"}'}
+    (request_id, others_answer, answer), calls = run(ask, {"wiki": (200, page)})
+    assert others_answer is None
+    assert answer["message"] == "Trade & crafting"
+    sent = {"id": request_id, "action": "publish", "draftedAt": "2026-01-01", "actingMod": "Erin_Example"}
+    assert calls[0] == {"op": "feedbackRequest", "args": sent}
+    # Nothing useful on the page yet
+    assert run(lambda s: s.feedback_answer("r1"), {"wiki": (200, {"content": None})})[0] is None

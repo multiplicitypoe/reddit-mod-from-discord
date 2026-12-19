@@ -14,6 +14,7 @@ from dotenv import load_dotenv
 
 from reddit_mod_from_discord.config import ResolvedSettings, Settings, load_settings, resolve_settings
 from reddit_mod_from_discord.devvit_alerts import parse_alert
+from reddit_mod_from_discord.discord_ui.condense import PublishDraftButton, condense_command
 from reddit_mod_from_discord.discord_ui.report_view import ReportView, build_report_message
 from reddit_mod_from_discord.logging_filters import install_discord_reconnect_log_compaction
 from reddit_mod_from_discord.models import ReportViewPayload, ReportedItem
@@ -514,6 +515,8 @@ class RedditModBot(discord.Client):
                 callback=self._modhealth_command,
             )
         )
+        self.tree.add_command(condense_command(self))
+        self.add_dynamic_items(PublishDraftButton)
         synced = await self.tree.sync()
         logger.info("Synced %s command(s)", len(synced))
 

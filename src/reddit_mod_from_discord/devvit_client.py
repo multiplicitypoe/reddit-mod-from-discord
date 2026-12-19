@@ -10,8 +10,11 @@ that checks it against the subreddit's mod list.
 from __future__ import annotations
 
 import asyncio
+import html
+import json
 import logging
 import time
+import uuid
 from datetime import datetime, timezone
 from typing import Any
 
@@ -40,7 +43,7 @@ REQUEST_TIMEOUT_S = 35  # Devvit server calls are cut off at 30s.
 RETRYABLE_OPS = {"whoami", "reports", "state", "commentExtras", "wiki", "rules", "modlog", "approve", "remove", "lock", "ignoreReports"}
 RETRY_DELAY_S = 1.0
 # Calls that act on Reddit. Setups with reddit_mod_accounts send the acting mod with these.
-ACTING_OPS = {"approve", "remove", "lock", "ignoreReports", "reply", "ban", "modmail"}
+ACTING_OPS = {"approve", "remove", "lock", "ignoreReports", "reply", "ban", "modmail", "feedbackRequest"}
 
 
 class NoLinkedRedditMod(RuntimeError):
@@ -163,6 +166,27 @@ class DevvitRedditService:
             user_reports=user_reports,
             mod_reports=mod_reports,
         )
+
+    async def request_feedback(self, action: str, drafted_at: str | None = None) -> str:
+        """Ask the app that keeps the feedback megathread for a draft, or to publish one.
+
+        Returns an ID for `feedback_answer`.
+        """
+        request_id = uuid.uuid4().hex
+        args = {"draftedAt": drafted_at} if drafted_at else {}
+        await self._call("feedbackRequest", id=request_id, action=action, **args)
+        return request_id
+
+    async def feedback_answer(self, request_id: str) -> dict[str, Any] | None:
+        content = (await self._call("wiki", page="feedback_request_status")).get("content")
+        if not isinstance(content, str):
+            return None
+        try:
+            # Reddit escapes &, < and > in wiki pages.
+            answer = json.loads(html.unescape(content))
+        except ValueError:
+            return None
+        return answer if isinstance(answer, dict) and answer.get("id") == request_id else None
 
     async def fetch_reports(self) -> list[ReportedItem]:
         data = await self._call("reports", limit=min(self.settings.max_reports_per_poll, 100))

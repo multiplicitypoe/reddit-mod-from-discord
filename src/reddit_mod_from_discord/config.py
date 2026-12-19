@@ -50,6 +50,8 @@ class Settings:
     # Discord user ID to the Reddit account of the same mod. When set, every action through the
     # Devvit app carries the name of the mod who pressed the button, for an app that checks it.
     reddit_mod_accounts: dict[int, str] = field(default_factory=dict)
+    # Another app in the subreddit keeps a feedback megathread and takes requests from /condense.
+    feedback_requests: bool = False
 
 
 @dataclass(frozen=True)
@@ -86,6 +88,7 @@ class ResolvedSettings:
     devvit_external_token: str | None = None
     devvit_removal_messages: bool = False
     reddit_mod_accounts: dict[int, str] = field(default_factory=dict)
+    feedback_requests: bool = False
 
 
 UNSET = object()
@@ -113,6 +116,7 @@ MULTI_SERVER_ALLOWED_KEYS = {
     "devvit_external_url",
     "devvit_external_token",
     "reddit_mod_accounts",
+    "feedback_requests",
 }
 
 
@@ -139,6 +143,7 @@ class SettingsOverrides:
     devvit_external_url: str | None | object = UNSET
     devvit_external_token: str | None | object = UNSET
     reddit_mod_accounts: dict[int, str] | object = UNSET
+    feedback_requests: bool | None | object = UNSET
 
 
 def _env_optional(name: str) -> str | None:
@@ -274,6 +279,7 @@ def _parse_multi_server_overrides(payload: dict[str, Any]) -> SettingsOverrides:
         devvit_external_url=_as_optional_str(payload.get("devvit_external_url", UNSET)),
         devvit_external_token=_as_optional_str(payload.get("devvit_external_token", UNSET)),
         reddit_mod_accounts=_as_mod_accounts(payload.get("reddit_mod_accounts", UNSET)),
+        feedback_requests=_as_optional_bool(payload.get("feedback_requests", UNSET)),
     )
 
 
@@ -356,6 +362,7 @@ def resolve_settings(base: Settings, overrides: SettingsOverrides | None) -> Res
         devvit_external_token=base.devvit_external_token,
         devvit_removal_messages=base.devvit_removal_messages,
         reddit_mod_accounts=base.reddit_mod_accounts,
+        feedback_requests=base.feedback_requests,
     )
 
     return ResolvedSettings(
@@ -446,6 +453,7 @@ def resolve_settings(base: Settings, overrides: SettingsOverrides | None) -> Res
         devvit_external_token=_resolve_value(overrides.devvit_external_token, base.devvit_external_token),
         devvit_removal_messages=base.devvit_removal_messages,
         reddit_mod_accounts=_resolve_value(overrides.reddit_mod_accounts, base.reddit_mod_accounts),
+        feedback_requests=bool(_resolve_value(overrides.feedback_requests, base.feedback_requests)),
     )
 
 
@@ -533,4 +541,5 @@ def load_settings() -> Settings:
         devvit_external_url=_env_optional("DEVVIT_EXTERNAL_URL") or None,
         devvit_removal_messages=_env_bool("DEVVIT_REMOVAL_MESSAGES", False),
         reddit_mod_accounts=_parse_mod_accounts(_env_optional("REDDIT_MOD_ACCOUNTS") or ""),
+        feedback_requests=_env_bool("FEEDBACK_REQUESTS", False),
     )

@@ -28,6 +28,16 @@ Pressing Send on a post opens a form with the reason already written out, using 
 
 The message text is the bot's own output from a sample Toolbox config. The Discord layout around it is redrawn.
 
+## Reports that need a person
+
+A post or comment gets a message once it has `POST_REPORT_THRESHOLD` or `COMMENT_REPORT_THRESHOLD` reports. A moderator or another app can skip the threshold by reporting it with a reason that starts with "Needs a person:".
+
+## Feedback megathread
+
+Type `/condense` to turn today's posts into an update for the subreddit's feedback megathread. The bot replies with a draft that only mods can see, and a button that publishes it and removes the duplicate posts marked in it. Set `FEEDBACK_REQUESTS=true`, or `feedback_requests` per setup. Mods need the wiki permission.
+
+The drafting is done by another app in the subreddit. This bot's [Devvit app](#moderating-through-the-devvit-app) writes each request to the mod-only wiki page `feedback_request` as `{"id", "action": "draft" or "publish", "draftedAt"}`, and the other app answers on `feedback_request_status` with `{"id", "isDone", "message", "draftedAt"}`. `draftedAt` says which draft to publish, so a button never publishes a newer one that nobody read.
+
 ## Setup
 
 You need Python 3, a Discord bot token, and a Reddit app.

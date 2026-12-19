@@ -4,6 +4,8 @@
 // asked for it, and runs only if that account moderates the subreddit with the needed permission. Items come back in the field names of
 // Reddit's JSON, so the bot can read them the same way it reads Data API results.
 
+import {HELD, NEEDS_PERSON_PREFIX} from './reports.ts'
+
 export type RawItem = {
   name: string
   kind: 'comment' | 'submission'
@@ -57,6 +59,9 @@ export type RedditLike = {
   banUser(o: {subredditName: string; username: string; duration?: number; reason?: string; note?: string; message?: string}): Promise<void>
   modMail: {createConversation(o: {subredditName: string; subject: string; body: string; to?: string | null; isAuthorHidden?: boolean}): Promise<{conversation: {id?: string | undefined}}>}
   getWikiPage(subreddit: string, page: string): Promise<{content: string}>
+  updateWikiPage(o: {subredditName: string; page: string; content: string; reason?: string}): Promise<unknown>
+  createWikiPage(o: {subredditName: string; page: string; content: string; reason?: string}): Promise<unknown>
+  updateWikiPageSettings(o: {subredditName: string; page: string; listed: boolean; permLevel: number}): Promise<unknown>
   getRules(subreddit: string): Promise<Array<{shortName: string; description: string}>>
   getModerationLog(o: {subredditName: string; limit?: number; pageSize?: number}): ListingLike<{
     type: string; moderatorName: string; createdAt: Date; details?: string | undefined; target?: {id: string} | undefined
@@ -85,6 +90,7 @@ export class RpcError extends Error {
 }
 
 const isPost = (x: PostLike | CommentLike): x is PostLike => x.id.startsWith('t3_')
+const isHeldPost = (x: PostLike | CommentLike) => isPost(x) && HELD.has(x.removedByCategory ?? '')
 const str = (v: unknown, name: string): string => {
   if (typeof v !== 'string') throw new RpcError(400, `${name} must be a string`)
   return v
@@ -103,7 +109,13 @@ const secs = (d: Date) => d.getTime() / 1000
 // The Reddit mod permission each action needs.
 const NEEDS: Record<string, string> = {
   approve: 'posts', remove: 'posts', lock: 'posts', ignoreReports: 'posts', reply: 'posts', ban: 'access', modmail: 'mail',
+  feedbackRequest: 'wiki',
 }
+
+// Where the app that keeps the feedback megathread looks for requests. It answers on
+// feedback_request_status, which the bot reads with the wiki op.
+const FEEDBACK_REQUEST_PAGE = 'feedback_request'
+const MODS_ONLY = 2
 
 async function actingMod(reddit: RedditLike, subreddit: string, op: string, v: unknown): Promise<string> {
   const need = NEEDS[op]!
@@ -149,7 +161,7 @@ export function rawComment(c: CommentLike, postTitle: string): RawItem {
   }
 }
 
-export async function handleRpc(body: unknown, reddit: RedditLike, subreddit: string, reasonCounts?: ReasonCounts): Promise<unknown> {
+export async function handleRpc(body: unknown, reddit: RedditLike, subreddit: string, reasonCounts?: ReasonCounts, needsPerson?: () => Promise<string[]>): Promise<unknown> {
   if (typeof body !== 'object' || body === null) throw new RpcError(400, 'expected a JSON object')
   const {op, args = {}} = body as {op?: unknown; args?: Record<string, unknown>}
   const a = args as Record<string, unknown>
@@ -178,6 +190,11 @@ export async function handleRpc(body: unknown, reddit: RedditLike, subreddit: st
     const item = isPost(t) ? rawPost(t) : rawComment(t, await titleOf(t.postId))
     if (reasonCounts && item.user_reports.length)
       item.user_reports = withCounts(t.userReportReasons, item.num_reports, await reasonCounts(t.id))
+    if (reasonCounts && isHeldPost(t) && !item.mod_reports.length) {
+      const asks = Object.keys(await reasonCounts(t.id)).filter(reason => reason.startsWith(NEEDS_PERSON_PREFIX))
+      item.mod_reports = asks.map(reason => [reason, ''])
+      item.num_reports = Math.max(item.num_reports, asks.length)
+    }
     return item
   }
 
@@ -188,8 +205,11 @@ export async function handleRpc(body: unknown, reddit: RedditLike, subreddit: st
       return {appUser: (await reddit.getAppUser())?.username ?? null, subreddit}
     case 'reports': {
       const limit = Math.min(Math.max(Number(a.limit ?? 100) || 100, 1), 100)
-      const items = await reddit.getReports({type: 'all', subreddit, limit}).get(limit)
-      return {items: await Promise.all(items.map(raw))}
+      const listed = await reddit.getReports({type: 'all', subreddit, limit}).get(limit)
+      const ids = ((await needsPerson?.()) ?? []).filter(id => !listed.some(t => t.id === id))
+      const found = await Promise.all(ids.map(id => thing(id).catch(() => null)))
+      const held = found.filter(t => t !== null).filter(isHeldPost)
+      return {items: await Promise.all([...listed, ...held].map(raw))}
     }
     case 'state':
       return {item: await raw(await thing(a.id))}
@@ -284,6 +304,22 @@ export async function handleRpc(body: unknown, reddit: RedditLike, subreddit: st
       } catch {
         return {content: null}
       }
+    }
+    case 'feedbackRequest': {
+      const action = str(a.action, 'action')
+      if (action !== 'draft' && action !== 'publish') throw new RpcError(400, `unknown feedback action: ${action}`)
+      const request = {id: str(a.id, 'id'), action, ...(a.draftedAt === undefined ? {} : {draftedAt: str(a.draftedAt, 'draftedAt')})}
+      const page = {
+        subredditName: subreddit, page: FEEDBACK_REQUEST_PAGE,
+        content: JSON.stringify(request), reason: `u/${by} asked for a feedback ${action}`,
+      }
+      try {
+        await reddit.updateWikiPage(page)
+      } catch {
+        await reddit.createWikiPage(page)
+      }
+      await reddit.updateWikiPageSettings({subredditName: subreddit, page: FEEDBACK_REQUEST_PAGE, listed: false, permLevel: MODS_ONLY})
+      return {}
     }
     case 'rules': {
       ownSub(a.subreddit)
