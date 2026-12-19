@@ -89,6 +89,7 @@ class ResolvedSettings:
     devvit_removal_messages: bool = False
     reddit_mod_accounts: dict[int, str] = field(default_factory=dict)
     feedback_requests: bool = False
+    feedback_dm_user_id: int | None = None
 
 
 UNSET = object()
@@ -117,6 +118,7 @@ MULTI_SERVER_ALLOWED_KEYS = {
     "devvit_external_token",
     "reddit_mod_accounts",
     "feedback_requests",
+    "feedback_dm_user_id",
 }
 
 
@@ -144,6 +146,7 @@ class SettingsOverrides:
     devvit_external_token: str | None | object = UNSET
     reddit_mod_accounts: dict[int, str] | object = UNSET
     feedback_requests: bool | None | object = UNSET
+    feedback_dm_user_id: int | None = None
 
 
 def _env_optional(name: str) -> str | None:
@@ -279,6 +282,7 @@ def _parse_multi_server_overrides(payload: dict[str, Any]) -> SettingsOverrides:
         devvit_external_url=_as_optional_str(payload.get("devvit_external_url", UNSET)),
         devvit_external_token=_as_optional_str(payload.get("devvit_external_token", UNSET)),
         reddit_mod_accounts=_as_mod_accounts(payload.get("reddit_mod_accounts", UNSET)),
+        feedback_dm_user_id=_as_optional_int(payload.get("feedback_dm_user_id")),
         feedback_requests=_as_optional_bool(payload.get("feedback_requests", UNSET)),
     )
 
@@ -453,6 +457,7 @@ def resolve_settings(base: Settings, overrides: SettingsOverrides | None) -> Res
         devvit_external_token=_resolve_value(overrides.devvit_external_token, base.devvit_external_token),
         devvit_removal_messages=base.devvit_removal_messages,
         reddit_mod_accounts=_resolve_value(overrides.reddit_mod_accounts, base.reddit_mod_accounts),
+        feedback_dm_user_id=overrides.feedback_dm_user_id,
         feedback_requests=bool(_resolve_value(overrides.feedback_requests, base.feedback_requests)),
     )
 
