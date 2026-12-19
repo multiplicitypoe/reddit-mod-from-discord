@@ -93,6 +93,13 @@ class BotStore:
             CREATE INDEX IF NOT EXISTS modlog_entries_lookup
             ON modlog_entries (setup_id, fullname, created_utc);
 
+            CREATE TABLE IF NOT EXISTS mail_cards (
+                setup TEXT NOT NULL, cid TEXT NOT NULL, event TEXT NOT NULL,
+                source INTEGER NOT NULL, card INTEGER NOT NULL, changed REAL NOT NULL,
+                answered INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(setup, cid)
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS mail_card_lookup ON mail_cards(setup, card);
+
             CREATE TABLE IF NOT EXISTS feedback_suggestions (
                 setup_id TEXT PRIMARY KEY,
                 sent_at INTEGER NOT NULL
@@ -518,6 +525,30 @@ class BotStore:
             """,
             [(setup_id, fullname, created_utc, line) for fullname, created_utc, line in entries],
         )
+        await conn.commit()
+
+    async def mail_card(self, setup, cid):
+        async with self._require_conn().execute("SELECT * FROM mail_cards WHERE setup=? AND cid=?",
+                                               (setup, cid)) as cursor:
+            return await cursor.fetchone()
+
+    async def mail_for_card(self, setup, card):
+        async with self._require_conn().execute("SELECT cid FROM mail_cards WHERE setup=? AND card=?",
+                                               (setup, card)) as cursor:
+            row = await cursor.fetchone()
+            return row["cid"] if row else None
+
+    async def save_mail_card(self, setup, cid, event, source, card):
+        conn = self._require_conn()
+        now = time.time()
+        await conn.execute("DELETE FROM mail_cards WHERE changed < ?", (now - 30*86400,))
+        await conn.execute("INSERT OR REPLACE INTO mail_cards(setup,cid,event,source,card,changed) VALUES(?,?,?,?,?,?)",
+                           (setup, cid, event, source, card, now))
+        await conn.commit()
+
+    async def mark_mail_answered(self, setup, cid, event):
+        conn = self._require_conn()
+        await conn.execute("UPDATE mail_cards SET answered=1 WHERE setup=? AND cid=? AND event=?", (setup,cid,event))
         await conn.commit()
 
     async def recent_post_actions(self, setup_id: str, since: float) -> list[tuple[str, float, str]]:

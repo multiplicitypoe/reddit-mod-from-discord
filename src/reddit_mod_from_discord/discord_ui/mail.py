@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import logging
 from typing import Any
 
 import discord
@@ -22,7 +23,8 @@ def resolve(bot, interaction, sub: str, owner: int):
     roles = {r.id for r in member.roles}
     matches = [r for r in bot._get_runtimes_for_guild(interaction.guild_id)
                if r.settings.reddit_subreddit.casefold() == sub.casefold()
-               and r.settings.discord_mod_channel_id and r.settings.discord_mod_channel_id == interaction.channel_id
+               and interaction.channel_id and interaction.channel_id in (
+                   r.settings.discord_mod_channel_id, getattr(r.settings, "discord_mail_channel_id", None))
                and r.allowed_role_ids.intersection(roles) and r.settings.reddit_mod_accounts.get(owner)
                and hasattr(r.reddit, "inbox")]
     return matches[0] if len(matches) == 1 else None
@@ -120,6 +122,12 @@ async def dispatch(bot, interaction, sub: str, owner: int, *, appeals=False, con
         if reply is not None:
             revision, body = reply
             sent = await runtime.reddit.reply_to_mail(conversation, revision, body)
+            if sent and getattr(runtime.settings, "discord_mail_channel_id", None):
+                try:
+                    await bot.mail_cards.answered(runtime, interaction.guild, conversation, revision.split("/")[2])
+                except Exception:
+                    # A stale Discord card should never suggest the reply failed.
+                    logging.getLogger("reddit_mod_from_discord").warning("Reply sent, card update failed")
             text = "Replied as the mod team. The thread stays open." if sent else UNCERTAIN
             view = None
         elif conversation:
