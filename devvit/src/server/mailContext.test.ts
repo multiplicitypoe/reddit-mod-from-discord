@@ -1,0 +1,32 @@
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {mailContext, type Lookup} from './mailContext.ts'
+import type {CommentLike, PostLike} from './rpc.ts'
+
+const user = {name:'ExampleGuest',recentConvos:{},recentComments:{},recentPosts:{
+  t3_xyz:{permalink:'/r/examplesub/comments/xyz/demo/'}}}
+const own:Lookup = async id => ({id,authorName:'exampleguest',subredditName:'ExampleSub',createdAt:new Date(),
+  ...id.startsWith('t3_') ? {title:'Sample',approved:true} : {body:'Comment',removed:true}} as PostLike | CommentLike)
+const check = (text:string, lookup:Lookup=own) =>
+  mailContext(lookup,'examplesub','ExampleGuest','Where is my post?',text,user)
+test('distinguishes linked posts and comments from recent possibilities',async()=>{
+  assert.deepEqual(await check('Here https://redd.it/abc'),[{id:'t3_abc',label:'Sample',linked:true,status:'approved'}])
+  assert.deepEqual(await check('https://old.reddit.com/r/examplesub/comments/abc/post/xyz/?context=3'),
+    [{id:'t1_xyz',label:'Comment',linked:true,status:'removed'}])
+  assert.deepEqual(await check('Any idea?'),[{id:'t3_xyz',label:'Sample',linked:false,status:'approved'}])
+})
+test('no link following, wrong author, other community, private dispute or unreadable item', async()=>{
+  for(const msg of ['https://redd.it.evil.invalid/abc', 'https://reddit.com/r/another/comments/xyz/','appeal','threat','report']){
+    let reads=0
+    assert.deepEqual(await check(msg, async id=>{reads++;return own(id)}),[])
+    assert.equal(reads,0)
+  }
+  for(const changes of [{authorName:'other'},{subredditName:'another'},{id:'t3_wrong'}]){
+    assert.deepEqual(await check('https://redd.it/abc', async id=>({...await own(id),...changes}) as PostLike),[])
+  }
+  assert.deepEqual(await check('https://redd.it/abc', async()=>{throw Error('missing')}),[])
+})
+test('limit reads and keep multi-link requests ambiguous',async()=>{
+  const links='https://redd.it/a https://redd.it/b https://redd.it/c'
+  assert.equal((await check(links)).length,2)
+})

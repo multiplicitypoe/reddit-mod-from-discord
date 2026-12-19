@@ -129,3 +129,7 @@ In the configured mod channel, run `/modmail subreddit:examplesub`. Set `appeals
 When the member wrote last, **Write reply** opens a form. Submitting it sends a reply to that member as the mod team and leaves the conversation open. The form can suggest asking for a link on a simple missing post question. Nothing sends on its own.
 
 This requires the Devvit connection, an explicit moderator role and a Discord ID in `reddit_mod_accounts`. The linked account needs mail or full permissions on the selected community. The app checks again before sending. If the conversation changed or a send is unconfirmed, open it in Reddit before trying again.
+
+For questions about a missing post or comment, the conversation can show up to two items by that member in the same subreddit. **Member link** means they supplied the permalink. **Possible match** means Reddit found a recent item. Check which one they mean before replying. The current status comes from Reddit. The last two decisions come from the local mod log and can lag.
+
+A single linked post can get an editable reply about its approved or filtered status. A possible match never fills in a reply. The app checks linked items again on submit.

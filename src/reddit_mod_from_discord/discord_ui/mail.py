@@ -8,6 +8,7 @@ import discord
 from discord import app_commands
 
 from reddit_mod_from_discord.acting import acting_discord_user
+from reddit_mod_from_discord.discord_ui.held import _ACTION
 
 DENIED = "You need the configured mod channel, a mod role and a linked Reddit account with mail permission."
 UNCERTAIN = "Reply unconfirmed. Check the thread in Reddit before trying again."
@@ -35,7 +36,12 @@ def plain(value: str) -> str:
 
 def render(sub, thread):
     parts = [f"r/{sub} • u/{plain(thread['member'])} • {plain(thread['subject'] or '(no subject)')[:200]}"]
-    room = 1600
+    for item in thread.get("context", []):
+        how = "Member link" if item["linked"] else "Possible match"
+        kind = "post" if item["id"].startswith("t3_") else "comment"
+        label = " ".join(plain(item["label"]).split())[:74]
+        parts.append(f'{how} ({kind}, {item["status"]}){item.get("history", "")}\n> {label}')
+    room = 1800 - sum(len(p) + 2 for p in parts)
     messages = []
     for m in reversed(thread["messages"]):
         text = plain(m["text"]).replace("\n", "\n> ")
@@ -45,6 +51,54 @@ def render(sub, thread):
         messages.append(line if len(line) <= room else line[:room - 1] + "…")
         room -= len(messages[-1]) + 2
     return "\n\n".join(parts + list(reversed(messages)))
+
+
+async def add_history(store, setup: str, thread: dict) -> None:
+    for item in thread.get("context", []):
+        try:
+            rows = await store.list_modlog_entries(setup, item["id"], limit=25)
+        except Exception:
+            continue
+        decisions = []
+        for line in rows:
+            match = _ACTION.fullmatch(line)
+            if not match:
+                continue
+            actor, action, _ = match.groups()
+            if action in {"approvecomment", "approvelink"}:
+                label = "approved"
+            elif action in {"removelink", "removecomment", "spamlink", "spamcomment"}:
+                label = "removed"
+            else:
+                continue
+            if actor.lower() in ("automoderator", "reddit"):
+                label = f"{actor} {label}"
+            decisions.append(label)
+        if decisions:
+            item["history"] = " • Log: " + " → ".join(decisions[-2:])
+
+
+def draft_for(thread: dict) -> str | None:
+    if not thread.get("single"):
+        return None
+    body = thread["messages"][-1]["text"]
+    subject = thread["subject"] or ""
+    context = thread.get("context", [])
+    if re.search(r"(?i)\b(appeal|ban|banned|mute|threat|report|scam|harassment)\b", subject + " " + body):
+        return None
+    if len(context) == 1 and context[0]["linked"]:
+        item = context[0]
+        # Only use exact member links and neutral status text. A guessed match
+        # or ambiguous request should never prefill a decision.
+        if len(re.findall(r"(?i)https?://", subject + " " + body)) != 1:
+            return None
+        if item["status"] == "approved" and item["id"].startswith("t3_"):
+            return "Hey, I checked the post you linked. It’s marked approved now. Can you let us know if you’re still having trouble seeing it?"
+        if item["status"] == "filtered":
+            return "Hey, the post you linked was caught by a filter and is waiting for review."
+    if context or "http" in subject.lower():
+        return None
+    return suggestion(body)
 
 
 def suggestion(text: str) -> str | None:
@@ -70,6 +124,8 @@ async def dispatch(bot, interaction, sub: str, owner: int, *, appeals=False, con
             view = None
         elif conversation:
             thread = await runtime.reddit.open_mail(conversation)
+            if thread.get("context"):
+                await add_history(bot.store, runtime.setup_id, thread)
             text = render(sub, thread)
             view = thread_view(bot, sub, owner, thread)
         else:
@@ -107,7 +163,7 @@ def thread_view(bot, sub, owner, thread):
     if thread["canReply"] and thread["messages"]:
         button = discord.ui.Button(label="Write reply", style=discord.ButtonStyle.primary)
         revision = thread["revision"]
-        draft = suggestion(thread["messages"][-1]["text"]) if thread.get("single") and "http" not in (thread["subject"] or "").lower() else None
+        draft = draft_for(thread)
 
         async def compose(interaction):
             if not resolve(bot, interaction, sub, owner):

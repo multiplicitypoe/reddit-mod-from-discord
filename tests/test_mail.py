@@ -85,3 +85,27 @@ def test_errors_and_content_stay_private():
 def test_no_link_request_for_appeals_or_extra_context():
     for text in ["Appeal", "Why was my post removed? https://example.org", "Report", "My post was removed for spam"]:
         assert suggestion(text) is None
+
+
+def test_drafts_use_only_verified_single_member_links():
+    from reddit_mod_from_discord.discord_ui.mail import draft_for
+    item = dict(linked=True, id="t3_x", status="approved")
+    thread = dict(single=True, subject="My post", context=[item], messages=[{"text":"https://redd.it/x"}])
+    assert "approved" in draft_for(thread)
+    assert "review" in draft_for(dict(thread, context=[dict(item, status="filtered")]))
+    for override in [{"context":[dict(item, linked=False)]}, {"subject":"Ban appeal"}, {"single":False},
+                     {"messages":[{"text":"https://redd.it/x https://redd.it/y"}]}, {"context":[item,item]}]:
+        assert draft_for(dict(thread, **override)) is None
+
+
+def test_mod_log_context_excludes_private_reasons_and_names():
+    from reddit_mod_from_discord.discord_ui.mail import add_history, render
+    item = dict(id="t3_x", status="approved", label="Example", linked=True)
+    thread = dict(context=[item], subject="Post", member="Guest", messages=[dict(mod=False,text="Hi")])
+    store = SimpleNamespace(list_modlog_entries=AsyncMock(return_value=[
+        "2026 UTC - u/AutoModerator: removelink [modlog] (private details)",
+        "2026 UTC - u/ExampleMod: approvelink [modlog]"]))
+    asyncio.run(add_history(store, "sample", thread))
+    text = render("examplesub", thread)
+    assert "AutoModerator removed → approved" in text
+    assert "private" not in text and "ExampleMod" not in text

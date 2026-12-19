@@ -34,7 +34,7 @@ test('list and thread are scoped and leave private notes out',async()=>{
   const {run}=harness()
   assert.deepEqual(await run('mailList'), {items:[{id:'abc',subject:'Question',updated:'today'}]})
   assert.deepEqual(await run('mailOpen'), {id:'abc',subject:'Question',member:'Guest_Example',revision:'today/2/two',
-    canReply:true,single:false,messages:[{mod:false,date:'2',text:'Hello'}]})
+    canReply:true,single:false,context:[],messages:[{mod:false,date:'2',text:'Hello'}]})
   for (const op of ['mailOpen','mailReply']) await assert.rejects(run(op,{id:'def'}))
 })
 test('permission is checked again after opening',async()=>{
@@ -68,4 +68,18 @@ test('an uncertain write consumes the claim and the SDK error stays private',asy
   api.modMail.reply=async()=>{throw Error('private example body')}
   await assert.rejects(run('mailReply'),/^Error: mail request unconfirmed$/)
   await assert.rejects(run('mailReply'),/reopen this thread/)
+})
+
+test('rechecks linked content on submit',async()=>{
+  const {thread,api,run,sent}=harness()
+  thread.subject='My post was removed'
+  thread.messages.two.bodyMarkdown='https://redd.it/abc'
+  let approved=true
+  Object.assign(api,{getPostById:async()=>({id:'t3_abc',subredditName:'examplesub',
+    authorName:'Guest_Example',title:'Sample',approved})})
+  const opened=await run('mailOpen') as {revision:string}
+  assert.equal(opened.revision,'today/2/two/t3_abc:approved')
+  approved=false
+  await assert.rejects(run('mailReply',{revision:opened.revision}))
+  assert.equal(sent.length,0)
 })

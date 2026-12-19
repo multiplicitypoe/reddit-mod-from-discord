@@ -200,7 +200,7 @@ export async function handleRpc(body: unknown, reddit: RedditLike, subreddit: st
       ownSub(a.subreddit)
       if (!by || !a.subreddit) throw new RpcError(403, 'missing mail context')
       try {
-        return await mailAction(reddit.modMail, op, a, subreddit, claim)
+        return await mailAction(reddit.modMail, op, a, subreddit, thing, claim)
       } catch (err) {
         if (err instanceof MailError) throw new RpcError(409, err.message || 'reopen this thread in Reddit')
         throw new RpcError(503, 'mail request unconfirmed')
