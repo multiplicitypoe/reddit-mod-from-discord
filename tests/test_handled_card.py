@@ -105,12 +105,26 @@ def test_collapsing_and_restoring_repeatedly_does_not_stack_duplicates():
     assert len(shown) == len(set(shown)), f"duplicated controls: {shown}"
 
 
-def test_filtered_post_still_has_actions_and_says_why():
+def test_held_post_still_has_actions_and_says_why():
     from reddit_mod_from_discord.discord_ui.report_view import build_report_embed
-    view = view_for(removed=True, removed_by_category="automod_filtered")
-    status = str(build_report_embed(view.payload).to_dict()["fields"])
-    assert "needs review" in status and "removed" not in status
-    assert "Approve" in labels(view)
+    for category in ("automod_filtered", "reddit"):
+        view = view_for(removed=True, removed_by_category=category)
+        status = str(build_report_embed(view.payload).to_dict()["fields"])
+        assert "needs review" in status and "removed" not in status
+        assert "Approve" in labels(view)
+
+
+def test_one_request_for_a_person_makes_a_card():
+    from types import SimpleNamespace
+    from reddit_mod_from_discord.bot import RedditModBot
+
+    bot = object.__new__(RedditModBot)
+    settings = SimpleNamespace(post_report_threshold=3, comment_report_threshold=5)
+    asked = ["Needs a person: personal attack. Calls another player names. x1"]
+    for kind in ("submission", "comment"):
+        assert bot._passes_threshold(payload(kind=kind, num_reports=1, mod_reports=asked), settings)
+        assert not bot._passes_threshold(payload(kind=kind, num_reports=1, mod_reports=["Spam x1"]), settings)
+        assert not bot._passes_threshold(payload(kind=kind, num_reports=1, user_reports=asked), settings)
 
 
 def test_buttons_close_only_after_matching_decision_and_refresh():
@@ -132,7 +146,8 @@ def test_buttons_close_only_after_matching_decision_and_refresh():
 
     assert asyncio.run(run("approve", dict(approved=True)))
     assert asyncio.run(run("remove", dict(removed=True)))
-    assert not asyncio.run(run("remove", dict(removed=True, removed_by_category="automod_filtered")))
+    for category in ("automod_filtered", "reddit"):
+        assert not asyncio.run(run("remove", dict(removed=True, removed_by_category=category)))
     assert not asyncio.run(run("approve", dict(removed=True)))
     assert not asyncio.run(run(None, dict(locked=True, approved=True)))
     assert not asyncio.run(run("approve", dict(approved=True), failed=True))

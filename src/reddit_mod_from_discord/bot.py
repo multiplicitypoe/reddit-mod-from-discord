@@ -606,6 +606,8 @@ class RedditModBot(discord.Client):
         return fetched if isinstance(fetched, discord.TextChannel) else None
 
     def _passes_threshold(self, payload: ReportViewPayload, settings: ResolvedSettings) -> bool:
+        if payload.needs_person:
+            return True
         if payload.kind == "comment":
             return payload.num_reports >= settings.comment_report_threshold
         return payload.num_reports >= settings.post_report_threshold
@@ -1063,7 +1065,7 @@ class RedditModBot(discord.Client):
         # keep saying removed for good, because closing the card stopped
         # anything from looking again.
         status = status_after(resolved_action) if resolved_action else None
-        if status is not None and payload.removed_by_category == "automod_filtered":
+        if status is not None and payload.held_by:
             payload.removed_by_category = None
             changed = True
         if status is not None and (payload.removed, payload.approved) != status:

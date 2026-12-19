@@ -6,6 +6,14 @@ from typing import Any, Literal
 ThingKind = Literal["submission", "comment"]
 
 
+# Who is holding an item that nobody has decided on yet, by the category Reddit gives it.
+_HELD_BY = {"automod_filtered": "AutoModerator", "reddit": "Reddit's filters"}
+
+# The moderation app starts its reports with this when it wants a moderator to decide something.
+# One such report makes a card, however few people reported the item.
+NEEDS_PERSON_PREFIX = "Needs a person:"
+
+
 @dataclass(frozen=True)
 class ReportedItem:
     fullname: str
@@ -71,6 +79,15 @@ class ReportViewPayload:
 
     removed_by_category: str | None = None
     reopened_at: float | None = None
+
+    @property
+    def held_by(self) -> str | None:
+        """What is holding this for a moderator, or None if nothing is."""
+        return _HELD_BY.get(self.removed_by_category or "")
+
+    @property
+    def needs_person(self) -> bool:
+        return any(line.startswith(NEEDS_PERSON_PREFIX) for line in self.mod_reports)
 
     @classmethod
     def from_reported_item(

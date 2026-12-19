@@ -354,7 +354,7 @@ def build_report_embed(payload: ReportViewPayload, *, has_card: bool = False) ->
     thing_label = "Post" if payload.kind == "submission" else "Comment"
     if payload.handled:
         color = discord.Color.green()
-    elif payload.removed_by_category == "automod_filtered":
+    elif payload.held_by:
         color = discord.Color.orange()
     elif payload.removed:
         color = discord.Color.red()
@@ -374,8 +374,8 @@ def build_report_embed(payload: ReportViewPayload, *, has_card: bool = False) ->
     status: list[str] = []
     if payload.approved:
         status.append("approved")
-    if payload.removed_by_category == "automod_filtered":
-        status.append("filtered by AutoModerator, needs review")
+    if payload.held_by:
+        status.append(f"held by {payload.held_by}, needs review")
     elif payload.removed:
         status.append("removed")
     if payload.locked:
@@ -1648,7 +1648,7 @@ class ReportView(discord.ui.View):
             if (
                 decision in ("approve", "remove")
                 and state.get("reports_ignored") is True
-                and self.payload.removed_by_category != "automod_filtered"
+                and not self.payload.held_by
                 and state.get("approved") is (decision == "approve")
                 and state.get("removed") is (decision == "remove")
             ):
