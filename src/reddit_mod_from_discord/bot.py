@@ -691,9 +691,7 @@ class RedditModBot(discord.Client):
 
     async def _check_topics(self, guild: discord.Guild, runtime: SetupRuntime) -> None:
         try:
-            channel = await self._resolve_mod_channel(guild, runtime.settings)
-            if channel is not None:
-                await check_topics(runtime, channel, self.store, int(time.time()))
+            await check_topics(runtime, guild, self.store, int(time.time()))
         except Exception:
             logger.exception("Could not check feedback suggestions for %s", runtime.setup_id)
 

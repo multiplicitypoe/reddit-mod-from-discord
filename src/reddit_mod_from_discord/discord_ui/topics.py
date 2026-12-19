@@ -1,4 +1,4 @@
-"""Quiet suggestions in the configured mod channel, separate from report cards."""
+"""Private suggestions to one configured moderator, separate from report cards."""
 from __future__ import annotations
 
 import re
@@ -7,6 +7,7 @@ from typing import Any
 import discord
 
 from reddit_mod_from_discord.store import BotStore
+from reddit_mod_from_discord.permissions import is_allowed_moderator
 
 SIX_HOURS = 6 * 3600
 
@@ -19,7 +20,7 @@ def suggestion(data: object, subreddit: str, now: int) -> str | None:
         return None
     if not isinstance(topic, str) or not re.fullmatch(r"[^\W_](?:[^\W_]|[ ,’'()\-]){2,79}", topic):
         return None
-    if not isinstance(ids, list) or not 3 <= len(ids) <= 50:
+    if not isinstance(ids, list) or not 5 <= len(ids) <= 50:
         return None
     if any(not isinstance(i, str) or not re.fullmatch(r"t3_[a-z0-9]{3,16}", i) for i in ids):
         return None
@@ -32,15 +33,24 @@ def suggestion(data: object, subreddit: str, now: int) -> str | None:
             "Worth a feedback thread? `/condense` previews today's feedback without publishing anything.")
 
 
-async def check_topics(runtime: Any, channel: discord.TextChannel, store: BotStore, now: int) -> None:
+async def check_topics(runtime: Any, guild: discord.Guild, store: BotStore, now: int) -> None:
     # The app runs at :12 UTC every six hours. Give it five minutes to finish.
+    recipient = runtime.settings.feedback_dm_user_id
+    if not recipient or recipient not in runtime.settings.reddit_mod_accounts:
+        return
     window = (now - 17 * 60) // SIX_HOURS
     if runtime.topic_window == window:
         return
     data = await runtime.reddit.feedback_topics()
     runtime.topic_window = window
     text = suggestion(data, runtime.settings.reddit_subreddit, now)
-    if text is None or not await store.claim_topic_suggestion(runtime.setup_id, now):
+    if text is None:
+        return
+    # Verify membership and permissions now. Never fall back to a channel.
+    member = await guild.fetch_member(recipient)
+    if not is_allowed_moderator(member, runtime.allowed_role_ids):
+        return
+    if not await store.claim_topic_suggestion(runtime.setup_id, now):
         return
     # Claim first. If Discord times out, a repeat alert is worse than a missed suggestion.
-    await channel.send(text, allowed_mentions=discord.AllowedMentions.none(), silent=True, suppress_embeds=True)
+    await member.send(text, allowed_mentions=discord.AllowedMentions.none(), silent=True, suppress_embeds=True)

@@ -12,12 +12,12 @@ from reddit_mod_from_discord.discord_ui.topics import check_topics, suggestion, 
 from reddit_mod_from_discord.store import BotStore
 
 NOW = 1800000000
-DATA = dict(at=NOW, topic="Lag when opening doors", ids=["t3_abc", "t3_def", "t3_ghi"])
+DATA = dict(at=NOW, topic="Lag when opening doors", ids=["t3_abc", "t3_def", "t3_ghi", "t3_jkl", "t3_mno"])
 
 
 def test_only_links_reddit_posts_and_never_mentions_anyone():
     for bad in [None, {}, [], dict(DATA, topic="@everyone"), dict(DATA, topic='a\nlink'),
-                dict(DATA, ids=["t3_abc"] * 3), dict(DATA, ids=DATA["ids"][:2]),
+                dict(DATA, ids=["t3_abc"] * 3), dict(DATA, ids=DATA["ids"][:3]), dict(DATA, ids=DATA["ids"][:4]),
                 dict(DATA, at=NOW + 1), dict(DATA, at=NOW - SIX_HOURS),
                 dict(DATA, ids=DATA["ids"]+["https://example.invalid"])]:
         assert suggestion(bad, "examplesub", NOW) is None
@@ -26,18 +26,21 @@ def test_only_links_reddit_posts_and_never_mentions_anyone():
 
 def test_one_silent_suggestion_per_setup_even_after_restart(tmp_path):
     async def exercise():
-        channel = SimpleNamespace(send=AsyncMock())
+        member = SimpleNamespace(send=AsyncMock(), guild_permissions=SimpleNamespace(administrator=True), roles=[])
+        guild = SimpleNamespace(fetch_member=AsyncMock(return_value=member))
         service = SimpleNamespace(feedback_topics=AsyncMock(return_value=DATA))
         runtime = SimpleNamespace(topic_window=-1, setup_id="test", reddit=service,
-                                  settings=SimpleNamespace(reddit_subreddit="examplesub"))
+                                  allowed_role_ids={42}, settings=SimpleNamespace(reddit_subreddit="examplesub",
+                                  feedback_dm_user_id=123, reddit_mod_accounts={123:"some_mod"}))
         store = BotStore(str(tmp_path / "local.db"))
         await store.connect()
         try:
-            await check_topics(runtime, channel, store, NOW)
-            await check_topics(runtime, channel, store, NOW + 120)
+            await check_topics(runtime, guild, store, NOW)
+            await check_topics(runtime, guild, store, NOW + 120)
+            guild.fetch_member.assert_awaited_once_with(123)
             service.feedback_topics.assert_awaited_once()
-            channel.send.assert_awaited_once()
-            args, kwargs = channel.send.await_args
+            member.send.assert_awaited_once()
+            args, kwargs = member.send.await_args
             assert args[0].count("https://www.reddit.com/r/examplesub/comments/") == 3
             assert "/condense" in args[0]
             assert kwargs["silent"] and kwargs["suppress_embeds"]
@@ -45,10 +48,27 @@ def test_one_silent_suggestion_per_setup_even_after_restart(tmp_path):
             await store.close()
             await store.connect()
             runtime.topic_window = -1
-            await check_topics(runtime, channel, store, NOW + 240)
-            channel.send.assert_awaited_once()
+            await check_topics(runtime, guild, store, NOW + 240)
+            member.send.assert_awaited_once()
             assert await store.claim_topic_suggestion("second", NOW)
             assert await store.claim_topic_suggestion("test", NOW + 86400)
         finally:
             await store.close()
+    asyncio.run(exercise())
+
+def test_no_recipient_or_lost_permissions_never_sends():
+    async def exercise():
+        member = SimpleNamespace(send=AsyncMock(), guild_permissions=SimpleNamespace(administrator=False), roles=[])
+        guild = SimpleNamespace(fetch_member=AsyncMock(return_value=member))
+        service = SimpleNamespace(feedback_topics=AsyncMock(return_value=DATA))
+        runtime = SimpleNamespace(topic_window=-1, setup_id="test", reddit=service, allowed_role_ids={42},
+                                  settings=SimpleNamespace(reddit_subreddit="examplesub",feedback_dm_user_id=None,
+                                                           reddit_mod_accounts={123:"some_mod"}))
+        store = AsyncMock()
+        for recipient in (None, 456, 123):
+            runtime.settings.feedback_dm_user_id = recipient
+            await check_topics(runtime, guild, store, NOW)
+        guild.fetch_member.assert_awaited_once_with(123)
+        member.send.assert_not_awaited()
+        store.claim_topic_suggestion.assert_not_awaited()
     asyncio.run(exercise())
