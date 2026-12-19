@@ -7,7 +7,7 @@ function harness() {
   let perms = ['mail']
   const member = {name:'Guest_Example'}
   const owner = {displayName:'ExampleSub'}
-  const thread = {owner, participant:member, id:'abc', state:'New', isRepliable:true, subject:'Question',
+  const thread = {owner, conversationType:'sr_user', participant:member, id:'abc', state:'New', isRepliable:true, subject:'Question',
     lastUserUpdate:'today', lastUpdated:'today', numMessages:2,
     messages:{one:{id:'one',date:'1',isInternal:true,body:'private note'},
       two:{id:'two',date:'2',bodyMarkdown:'Hello',author:member}}}
@@ -19,7 +19,7 @@ function harness() {
       getConversations: async () => ({conversations:{abc:thread,def:other}}),
       getConversation: async ({conversationId,markRead}:{conversationId:string,markRead:boolean}) => {
         assert.equal(markRead,false)
-        return {conversation:conversationId==='abc' ? thread : other}
+        return {participantSubreddit:{},conversation:conversationId==='abc' ? thread : other}
       },
       reply: async (args:unknown) => {sent.push(args);return {conversation:thread}},
     },
@@ -50,7 +50,7 @@ test('permission is checked again after opening',async()=>{
 })
 test('refuse stale, archived, internal, automation, missing owner and closed conversations',async()=>{
   for(const change of [{lastUpdated:'later'},{state:'Archived'},{isInternal:true},{isAuto:true},
-    {owner:null},{isRepliable:false},{numMessages:3},{participant:{name:'another'}}]){
+    {owner:null},{conversationType:'internal'},{conversationType:'sr_sr'},{conversationType:undefined},{isRepliable:false},{numMessages:3},{participant:{name:'another'}}]){
     const {run,thread,sent}=harness()
     Object.assign(thread,change)
     await assert.rejects(run('mailReply'))

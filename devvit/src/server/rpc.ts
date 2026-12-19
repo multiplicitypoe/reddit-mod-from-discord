@@ -202,7 +202,7 @@ export async function handleRpc(body: unknown, reddit: RedditLike, subreddit: st
       try {
         return await mailAction(reddit.modMail, op, a, subreddit, claim)
       } catch (err) {
-        if (err instanceof MailError) throw new RpcError(409, 'reopen this thread in Reddit')
+        if (err instanceof MailError) throw new RpcError(409, err.message || 'reopen this thread in Reddit')
         throw new RpcError(503, 'mail request unconfirmed')
       }
     }
