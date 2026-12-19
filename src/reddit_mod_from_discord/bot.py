@@ -18,7 +18,7 @@ from reddit_mod_from_discord.discord_ui.report_view import ReportView, build_rep
 from reddit_mod_from_discord.logging_filters import install_discord_reconnect_log_compaction
 from reddit_mod_from_discord.models import ReportViewPayload, ReportedItem
 from reddit_mod_from_discord.permissions import is_allowed_moderator
-from reddit_mod_from_discord.devvit_client import DevvitRedditService
+from reddit_mod_from_discord.devvit_client import DevvitApiError, DevvitRedditService
 from reddit_mod_from_discord.reddit_client import DemoRedditService, RedditService
 from reddit_mod_from_discord.safety import sanitize_http_url
 from reddit_mod_from_discord.store import BotStore, ViewRecord
@@ -52,6 +52,7 @@ _VIEW_PRUNE_INTERVAL_S = 30 * 60
 # themselves within minutes and reconsider hours later, and both were being
 # missed. Costs nothing per card: the modlog cache is read, not Reddit.
 _HANDLED_WATCH_S = 24 * 3600
+_REFRESH_GAP_S = 0.25
 
 _REMOVING_ACTIONS = ("removelink", "removecomment", "spamlink", "spamcomment")
 _APPROVING_ACTIONS = ("approvelink", "approvecomment")
@@ -892,6 +893,9 @@ class RedditModBot(discord.Client):
             try:
                 state = None
                 if not resolved_action:
+                    # Reddit allows an app 5 calls a second, and a moderator
+                    # pressing a button needs some of them.
+                    await asyncio.sleep(_REFRESH_GAP_S)
                     try:
                         state = await runtime.reddit.refresh_state(fullname)
                     except ValueError:
@@ -915,6 +919,8 @@ class RedditModBot(discord.Client):
                 )
                 if saved and resolved_action:
                     await self.store.mark_handled(fullname, runtime.setup_id)
+            except DevvitApiError as err:
+                logger.warning("Could not refresh alert %s, trying again next poll: %s", fullname, err)
             except Exception:
                 logger.exception("Failed to refresh alert %s", fullname)
 

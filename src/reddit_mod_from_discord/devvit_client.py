@@ -83,7 +83,8 @@ class DevvitRedditService:
         try:
             return await self._call_once(op, args)
         except DevvitApiError as err:
-            if op not in RETRYABLE_OPS or err.status < 500:
+            # 429 means the call never ran, so even an action is safe to repeat.
+            if err.status != 429 and (op not in RETRYABLE_OPS or err.status < 500):
                 raise
         except aiohttp.ClientError:
             if op not in RETRYABLE_OPS:

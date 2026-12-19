@@ -192,3 +192,10 @@ def test_hold_survives_both_read_paths_and_card_restore():
     assert ReportViewPayload.from_dict(data).removed_by_category is None
     state, _ = run(lambda s: s.refresh_state(post["name"]), {"state": (200, {"item": post})})
     assert state["removed_by_category"] == "automod_filtered"
+
+
+def test_a_rate_limited_call_is_repeated_even_for_an_action_that_is_not_safe_to_repeat(monkeypatch):
+    monkeypatch.setattr("reddit_mod_from_discord.devvit_client.RETRY_DELAY_S", 0)
+    responses = {"ban": ([429, 200], [{"error": "rate limit exceeded"}, {}])}
+    _, calls = run(lambda s: s._call("ban", username="someone"), responses)
+    assert [c["op"] for c in calls] == ["ban", "ban"]
