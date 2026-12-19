@@ -132,7 +132,7 @@ This requires the Devvit connection, an explicit moderator role and a Discord ID
 
 For questions about a missing post or comment, the conversation can show up to two items by that member in the same subreddit. **Member link** means they supplied the permalink. **Possible match** means Reddit found a recent item. Check which one they mean before replying. The current status comes from Reddit. The last two decisions come from the local mod log and can lag.
 
-A single linked post can get an editable reply about its approved or filtered status. A possible match never fills in a reply. The app checks linked items again on submit.
+A single linked post can get an editable reply about its approved or filtered status. Open a linked or possible post directly from the private view. A possible match never fills in a reply. On a missing post or comment question without a link, **Ask for link** opens an editable message. Use it if you still need a link after checking the context. The app checks linked items again on submit.
 
 ### Incoming mail cards
 

@@ -80,13 +80,30 @@ async def add_history(store, setup: str, thread: dict) -> None:
             item["history"] = " • Log: " + " → ".join(decisions[-2:])
 
 
+ASK_LINK = "Hey, could you send a link to the post or comment so we can check what happened?"
+SENSITIVE = re.compile(r"(?i)\b(?:appeal\w*|ban(?:ned|s)?|muted?|threat\w*|reports?|scams?|harass\w*|dox\w*|abuse|spam|suspend\w*)\b")
+
+
+def offer_link_request(thread: dict) -> bool:
+    """Optional shortcut only. Never supply an inferred item in a member reply."""
+    if not thread.get("single") or not thread.get("canReply") or not thread.get("messages"):
+        return False
+    text = (thread["subject"] or "") + " " + thread["messages"][-1]["text"]
+    if len(text) >= 4000 or SENSITIVE.search(text) or re.search(r"(?i)https?[:/]|www\.|reddit\.|redd\.it|/comments/|/r/", text):
+        return False
+    if any(item["linked"] for item in thread.get("context", [])):
+        return False
+    return bool(re.search(r"(?i)\b(?:posts?|comments?)\b", text) and
+                re.search(r"(?i)\b(?:removed?|removal|hidden|deleted|filter(?:ed)?|disappeared|visible|showing|approved?|approval)\b", text))
+
+
 def draft_for(thread: dict) -> str | None:
     if not thread.get("single"):
         return None
     body = thread["messages"][-1]["text"]
     subject = thread["subject"] or ""
     context = thread.get("context", [])
-    if re.search(r"(?i)\b(appeal|ban|banned|mute|threat|report|scam|harassment)\b", subject + " " + body):
+    if SENSITIVE.search(subject + " " + body) or len(body) >= 4000:
         return None
     if len(context) == 1 and context[0]["linked"]:
         item = context[0]
@@ -96,7 +113,7 @@ def draft_for(thread: dict) -> str | None:
             return None
         if item["status"] == "approved" and item["id"].startswith("t3_"):
             return "Hey, I checked the post you linked. It’s marked approved now. Can you let us know if you’re still having trouble seeing it?"
-        if item["status"] == "filtered":
+        if item["status"] == "filtered" and item["id"].startswith("t3_"):
             return "Hey, the post you linked was caught by a filter and is waiting for review."
     if context or "http" in subject.lower():
         return None
@@ -107,7 +124,7 @@ def suggestion(text: str) -> str | None:
     # A narrow editable prompt, never an automatic decision about the content.
     if re.fullmatch(r"(?i)\s*(?:hi[,! ]+)?(?:why (?:was|is) my (?:post|comment) (?:removed|hidden)|"
                     r"my (?:post|comment) (?:was removed|is hidden|isn't showing up))[?.! ]*", text):
-        return "Hey, could you send a link to the post or comment so we can check what happened?"
+        return ASK_LINK
     return None
 
 
@@ -168,19 +185,30 @@ def thread_view(bot, sub, owner, thread):
     view = discord.ui.View(timeout=300)
     cid = thread["id"]
     view.add_item(discord.ui.Button(label="Full thread in Reddit", url=f"https://mod.reddit.com/mail/all/{cid}"))
+    for number, item in enumerate(thread.get("context", [])[:2], 1):
+        match = re.fullmatch(r"t3_([a-z0-9]+)", item["id"])
+        if match:
+            title = "Linked post" if item["linked"] else "Possible post"
+            view.add_item(discord.ui.Button(label=f"{title} {number}", url=f"https://www.reddit.com/comments/{match[1]}/"))
     if thread["canReply"] and thread["messages"]:
-        button = discord.ui.Button(label="Write reply", style=discord.ButtonStyle.primary)
         revision = thread["revision"]
+
+        def add_form(label, default, style):
+            button = discord.ui.Button(label=label, style=style)
+
+            async def compose(interaction):
+                if not resolve(bot, interaction, sub, owner):
+                    await interaction.response.send_message(DENIED, ephemeral=True)
+                    return
+                await interaction.response.send_modal(Reply(bot, sub, owner, cid, revision, default))
+
+            button.callback = compose
+            view.add_item(button)
+
         draft = draft_for(thread)
-
-        async def compose(interaction):
-            if not resolve(bot, interaction, sub, owner):
-                await interaction.response.send_message(DENIED, ephemeral=True)
-                return
-            await interaction.response.send_modal(Reply(bot, sub, owner, cid, revision, draft))
-
-        button.callback = compose
-        view.add_item(button)
+        if not draft and offer_link_request(thread):
+            add_form("Ask for link", ASK_LINK, discord.ButtonStyle.secondary)
+        add_form("Write reply", draft, discord.ButtonStyle.primary)
     return view
 
 
