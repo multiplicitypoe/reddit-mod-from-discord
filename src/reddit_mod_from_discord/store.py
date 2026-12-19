@@ -520,6 +520,14 @@ class BotStore:
         )
         await conn.commit()
 
+    async def recent_post_actions(self, setup_id: str, since: float) -> list[tuple[str, float, str]]:
+        async with self._require_conn().execute(
+            """SELECT fullname, created_utc, line FROM modlog_entries
+               WHERE setup_id = ? AND created_utc >= ? AND fullname GLOB 't3_*'
+               ORDER BY created_utc, rowid""", (setup_id, since),
+        ) as cursor:
+            return [(row["fullname"], row["created_utc"], row["line"]) for row in await cursor.fetchall()]
+
     async def list_modlog_entries(
         self,
         setup_id: str,

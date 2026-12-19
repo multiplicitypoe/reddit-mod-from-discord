@@ -117,3 +117,7 @@ Each top-level key is a setup name, and its values override the `.env` defaults 
 ## Testing
 
 If you delete Discord messages while testing and want the bot to treat those items as new again, clear that setup's history with `CLEAR_SETUP_ID=main make clear-history`. The id has to match a key in `multi_server_config.json`.
+
+### Checking recent holds
+
+Use `/held` in the configured mod channel with a configured moderator role. Only you see the reply. It checks up to 24 recent post holds in the local moderation log against current Reddit state and links up to 12 that still look filtered. It skips the first 15 minutes to give the normal checks time to run. This is a shortcut to the past day of holds. The full queue on Reddit also includes older posts, other kinds of filters and anything the local log missed.
