@@ -1,0 +1,71 @@
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {handleRpc, type RedditLike} from './rpc.ts'
+
+function harness() {
+  const sent: unknown[] = []
+  let perms = ['mail']
+  const member = {name:'Guest_Example'}
+  const owner = {displayName:'ExampleSub'}
+  const thread = {owner, participant:member, id:'abc', state:'New', isRepliable:true, subject:'Question',
+    lastUserUpdate:'today', lastUpdated:'today', numMessages:2,
+    messages:{one:{id:'one',date:'1',isInternal:true,body:'private note'},
+      two:{id:'two',date:'2',bodyMarkdown:'Hello',author:member}}}
+  const claims = new Set<string>()
+  const other = {...thread,owner:{displayName:'another'},id:'def'}
+  const api = {
+    getModerators: () => ({get:async () => [{username:'Mod_Example',moderatorInfo:{modPermissions:perms}}]}),
+    modMail:{
+      getConversations: async () => ({conversations:{abc:thread,def:other}}),
+      getConversation: async ({conversationId,markRead}:{conversationId:string,markRead:boolean}) => {
+        assert.equal(markRead,false)
+        return {conversation:conversationId==='abc' ? thread : other}
+      },
+      reply: async (args:unknown) => {sent.push(args);return {conversation:thread}},
+    },
+  }
+  const run = (op:string, args={}) => handleRpc({op,args:{actingMod:'Mod_Example',id:'abc',
+    subreddit:'examplesub',body:'Thanks',revision:'today/2/two',...args}}, api as unknown as RedditLike, 'examplesub',
+    undefined, async key => {if(claims.has(key)) return false;claims.add(key);return true})
+  return {run,sent,thread,api,revoke:()=>{perms=['posts']}}
+}
+
+test('list and thread are scoped and leave private notes out',async()=>{
+  const {run}=harness()
+  assert.deepEqual(await run('mailList'), {items:[{id:'abc',subject:'Question',updated:'today'}]})
+  assert.deepEqual(await run('mailOpen'), {id:'abc',subject:'Question',member:'Guest_Example',revision:'today/2/two',
+    canReply:true,single:false,messages:[{mod:false,date:'2',text:'Hello'}]})
+  for (const op of ['mailOpen','mailReply']) await assert.rejects(run(op,{id:'def'}))
+})
+test('permission is checked again after opening',async()=>{
+  const {run,revoke,sent}=harness()
+  await run('mailOpen')
+  for(const op of ['mailList','mailOpen','mailReply']){
+    await assert.rejects(run(op,{actingMod:'SomeoneElse'}))
+    await assert.rejects(run(op,{subreddit:'another'}))
+  }
+  revoke()
+  for(const op of ['mailList','mailOpen','mailReply']) await assert.rejects(run(op))
+  assert.equal(sent.length,0)
+})
+test('refuse stale, archived, internal, automation, missing owner and closed conversations',async()=>{
+  for(const change of [{lastUpdated:'later'},{state:'Archived'},{isInternal:true},{isAuto:true},
+    {owner:null},{isRepliable:false},{numMessages:3},{participant:{name:'another'}}]){
+    const {run,thread,sent}=harness()
+    Object.assign(thread,change)
+    await assert.rejects(run('mailReply'))
+    assert.equal(sent.length,0)
+  }
+})
+test('one reply per last message even with simultaneous clicks',async()=>{
+  const {run,sent}=harness()
+  const outcomes=await Promise.allSettled([run('mailReply'),run('mailReply')])
+  assert.equal(outcomes.filter(x=>x.status==='fulfilled').length,1)
+  assert.deepEqual(sent,[{conversationId:'abc',body:'Thanks',isAuthorHidden:true,isInternal:false}])
+})
+test('an uncertain write consumes the claim and the SDK error stays private',async()=>{
+  const {run,api}=harness()
+  api.modMail.reply=async()=>{throw Error('private example body')}
+  await assert.rejects(run('mailReply'),/^Error: mail request unconfirmed$/)
+  await assert.rejects(run('mailReply'),/reopen this thread/)
+})

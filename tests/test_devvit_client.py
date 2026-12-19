@@ -214,3 +214,20 @@ def test_feedback_answers_only_match_their_own_request():
     assert calls[0] == {"op": "feedbackRequest", "args": sent}
     # Nothing useful on the page yet
     assert run(lambda s: s.feedback_answer("r1"), {"wiki": (200, {"content": None})})[0] is None
+
+
+def test_mail_needs_a_link_even_if_the_mapping_is_empty():
+    with pytest.raises(NoLinkedRedditMod):
+        run(lambda s: s.inbox(appeals=False), {}, settings_extra={"reddit_mod_accounts": {}})
+
+
+def test_mail_passes_actor_and_does_not_resend_on_rate_limit():
+    async def exercise(s):
+        await s.inbox(appeals=True)
+        await s.open_mail("abc")
+        with pytest.raises(DevvitApiError):
+            await s.reply_to_mail("abc", "v", "example")
+    _, calls = run(exercise, {"mailList": (200, {"items":[]}), "mailOpen": (200, {}),
+                              "mailReply": (429, {"error":"busy"})})
+    assert len(calls) == 3
+    assert all(args["actingMod"] == "Erin_Example" and args["subreddit"] == "examplesub" for args in (call["args"] for call in calls))

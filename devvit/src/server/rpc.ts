@@ -1,3 +1,4 @@
+import {mailAction, MailError, type MailAPI, type Claim} from './mail.ts'
 // Moderation calls from the Discord bot. The bot posts {op, args} to the app's external endpoint
 // with a managed token (Reddit checks the token before the request gets here), and the app acts
 // as its own account in the subreddit it's installed in. Every action names the Reddit mod who
@@ -55,7 +56,7 @@ export type RedditLike = {
   getReports(o: {type: 'all'; subreddit: string; limit?: number}): ListingLike<PostLike | CommentLike>
   submitComment(o: {id: `t1_${string}` | `t3_${string}`; text: string; runAs?: 'APP'}): Promise<CommentLike>
   banUser(o: {subredditName: string; username: string; duration?: number; reason?: string; note?: string; message?: string}): Promise<void>
-  modMail: {createConversation(o: {subredditName: string; subject: string; body: string; to?: string | null; isAuthorHidden?: boolean}): Promise<{conversation: {id?: string | undefined}}>}
+  modMail: MailAPI & {createConversation(o: {subredditName: string; subject: string; body: string; to?: string | null; isAuthorHidden?: boolean}): Promise<{conversation: {id?: string | undefined}}>}
   getWikiPage(subreddit: string, page: string): Promise<{content: string}>
   updateWikiPage(o: {subredditName: string; page: string; content: string; reason?: string}): Promise<unknown>
   createWikiPage(o: {subredditName: string; page: string; content: string; reason?: string}): Promise<unknown>
@@ -106,7 +107,7 @@ const secs = (d: Date) => d.getTime() / 1000
 // The Reddit mod permission each action needs.
 const NEEDS: Record<string, string> = {
   approve: 'posts', remove: 'posts', lock: 'posts', ignoreReports: 'posts', reply: 'posts', ban: 'access', modmail: 'mail',
-  feedbackRequest: 'wiki',
+  feedbackRequest: 'wiki', mailList: 'mail', mailOpen: 'mail', mailReply: 'mail',
 }
 
 // Where the app that keeps the feedback megathread looks for requests. It answers on
@@ -158,7 +159,7 @@ export function rawComment(c: CommentLike, postTitle: string): RawItem {
   }
 }
 
-export async function handleRpc(body: unknown, reddit: RedditLike, subreddit: string, reasonCounts?: ReasonCounts): Promise<unknown> {
+export async function handleRpc(body: unknown, reddit: RedditLike, subreddit: string, reasonCounts?: ReasonCounts, claim?: Claim): Promise<unknown> {
   if (typeof body !== 'object' || body === null) throw new RpcError(400, 'expected a JSON object')
   const {op, args = {}} = body as {op?: unknown; args?: Record<string, unknown>}
   const a = args as Record<string, unknown>
@@ -193,6 +194,18 @@ export async function handleRpc(body: unknown, reddit: RedditLike, subreddit: st
   const by = typeof op === 'string' && op in NEEDS ? await actingMod(reddit, subreddit, op, a.actingMod) : ''
 
   switch (op) {
+    case 'mailList':
+    case 'mailOpen':
+    case 'mailReply': {
+      ownSub(a.subreddit)
+      if (!by || !a.subreddit) throw new RpcError(403, 'missing mail context')
+      try {
+        return await mailAction(reddit.modMail, op, a, subreddit, claim)
+      } catch (err) {
+        if (err instanceof MailError) throw new RpcError(409, 'reopen this thread in Reddit')
+        throw new RpcError(503, 'mail request unconfirmed')
+      }
+    }
     case 'whoami':
       return {appUser: (await reddit.getAppUser())?.username ?? null, subreddit}
     case 'reports': {

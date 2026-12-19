@@ -1,0 +1,54 @@
+import type {ConversationData, RedditClient} from '@devvit/reddit'
+
+type Mail = Pick<RedditClient['modMail'], 'getConversations' | 'getConversation' | 'reply'>
+export type Claim = (key: string) => Promise<boolean>
+export type MailAPI = Mail
+// The SDK currently spreads the wire object, which uses owner rather than subreddit.
+type Thread = ConversationData & {owner?: {displayName?: string}; isRepliable?: boolean}
+
+function allowed(t: Thread, sub: string) {
+  const owners = [t.subreddit?.displayName, t.owner?.displayName].filter(Boolean)
+  return owners.length && owners.every(o => o!.toLowerCase() === sub.toLowerCase()) &&
+    t.id && /^[a-z0-9]+$/i.test(t.id) && !t.isInternal && !t.isAuto &&
+    t.participant?.name && !t.participant.isDeleted && t.lastUserUpdate &&
+    ['New','InProgress','Appeals'].includes(t.state ?? '')
+}
+
+export class MailError extends Error {}
+
+// Return only the fields the caller needs. Never log a subject, body or raw API error.
+export async function mailAction(api: Mail, op: string, a: Record<string, unknown>, sub: string, claim?: Claim) {
+  if (op === 'mailList') {
+    const state = a.appeals === true ? 'appeals' : 'all'
+    const {conversations} = await api.getConversations({subreddits: [sub], state, sort: 'user', limit: 50})
+    const items = Object.values(conversations).filter(t => allowed(t, sub))
+      .sort((a,b) => (b.lastUserUpdate ?? '').localeCompare(a.lastUserUpdate ?? ''))
+      .slice(0, 25).map(t => ({id:t.id, subject:t.subject?.slice(0, 100), updated:t.lastUserUpdate}))
+    return {items}
+  }
+  const id = a.id
+  if (typeof id !== 'string' || !/^[a-z0-9]{1,32}$/i.test(id)) throw new MailError()
+  const result = await api.getConversation({conversationId:id, markRead:false})
+  const t: Thread | undefined = result.conversation
+  if (!t || t.id !== id || result.participantSubreddit || !allowed(t, sub)) throw new MailError()
+  const all = Object.values(t.messages).sort((a,b) => (a.date ?? '').localeCompare(b.date ?? ''))
+  const latest = all.at(-1)
+  const revision = [t.lastUpdated, t.numMessages, latest?.id].join('/')
+  const canReply = !result.user?.muteStatus?.isMuted && t.isRepliable === true && !!t.lastUpdated && !!latest?.id &&
+    !!t.numMessages && all.length === t.numMessages && !latest.isInternal &&
+    !latest.author?.isMod && latest.author?.name?.toLowerCase() === t.participant?.name?.toLowerCase()
+  if (op === 'mailOpen') {
+    const messages = all.filter(m => !m.isInternal).slice(-6).map(m => ({
+      mod: !!m.author?.isMod, date:m.date, text:(m.bodyMarkdown || m.body || '').slice(0, 4000)
+    }))
+    return {id,subject:t.subject,member:t.participant?.name,revision,canReply,messages,
+      single:all.length === 1 && t.state !== 'Appeals'}
+  }
+  if (op !== 'mailReply' || !canReply || !claim || revision !== a.revision ||
+      typeof a.body !== 'string' || !a.body.trim() || a.body.length > 1800) throw new MailError()
+  // Two moderators may submit against the same last message. Keep the claim on timeout.
+  if (!await claim('mail-reply:' + id + ':' + latest.id)) throw new MailError()
+  const sent = await api.reply({conversationId:id, body:a.body.trim(), isAuthorHidden:true, isInternal:false})
+  if (sent.conversation?.id !== id) throw new Error('Unconfirmed reply')
+  return {sent:true}
+}
