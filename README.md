@@ -163,3 +163,11 @@ Each scheduled poll adds up to two silent review cards per setup. The bot checks
 ### Routine replies
 
 The optional **Reply to routine modmail** setting defaults to off. In that mode the app logs only a result label for new routed conversations. Turning it on allows up to five replies per UTC day per community. It can link a fresh Questions Thread pinned by AutoModerator or ask for a missing link when a member asks only about a removal and there are no recent items to check. Automatic replies leave the conversation open. If a write times out, check Reddit before following up. Automatic and manual replies share a 24-hour lock on the last message.
+
+### Inbox follow-ups
+
+For an open message with no suggested reply, Quick reply opens an editable template. Submitting it leaves the conversation open. Appeal context includes current status where available and matching dates within the last 100 local bans and unbans. Missing dates do not mean there was no ban.
+
+Exact first messages from the same member with the same subject on the same setup within two minutes link to the original. The copy remains open until a moderator closes it. The relay saves a digest for this comparison. New information stays separate.
+
+The usual inbox check also checks up to four existing conversations per setup in rotation over the last two weeks. This catches replies and archives made on Reddit. It never archives anything itself. Short, linked, unedited comments removed by AutoModerator can be restored from the inbox after checking the log and reports. The reply stays editable and only goes out after approval is confirmed.

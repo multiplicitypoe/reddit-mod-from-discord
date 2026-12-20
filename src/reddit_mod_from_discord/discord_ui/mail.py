@@ -56,7 +56,7 @@ async def add_history(store, setup: str, thread: dict) -> None:
                 continue
             if actor.lower() in ("automoderator", "reddit"):
                 label = f"{actor} {label}"
-            if action == "removelink" and actor.lower() == "automoderator" and not decisions:
+            if action in ("removelink","removecomment") and actor.lower() == "automoderator" and not decisions:
                 item["filter"] = reason
             else:
                 item.pop("filter", None)
