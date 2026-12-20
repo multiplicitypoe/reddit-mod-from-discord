@@ -241,3 +241,18 @@ def test_crosspost_preview_links_to_the_source_but_actions_stay_local():
     embed=build_report_embed(payload,has_card=True)
     assert "Crosspost" in embed.description and "/comments/xyz/" in embed.description
     assert payload.fullname==POST["name"] and embed.url==payload.permalink
+
+
+def test_copied_toolbox_header_and_rules_not_other_links_or_post_title():
+    import json
+    from reddit_mod_from_discord.removal_reasons import parse_toolbox_wiki_payload, render_removal_message
+    raw = json.dumps(dict(removalReasons=dict(
+        header="Regarding your post to /r/example: {title} /r/example subreddit rule",
+        footer="https://reddit.com/r/example/wiki/rules)",
+        reasons=[dict(title="1) Basic",text="/r/example/wiki/rules/#wiki_xyz /r/example/comments/id/")],
+    )))
+    for sub in ("example","example2","another"):
+        rules=parse_toolbox_wiki_payload(raw,kind="submission",subreddit=sub)
+        text=render_removal_message(rules,rules.reasons[0],kind="submission",subreddit_name=sub,title="/r/example: original",url="")
+        assert text.count("/r/example2")== (4 if sub=="example2" else 0)
+        assert "/r/example/comments/id/" in text and "/r/example: original" in text
