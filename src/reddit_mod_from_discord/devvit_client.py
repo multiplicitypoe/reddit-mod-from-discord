@@ -181,6 +181,15 @@ class DevvitRedditService:
         answer = await self._feedback_page("feedback_request_status")
         return answer if answer and answer.get("id") == request_id else None
 
+    async def review_state(self, fullname: str) -> dict[str, object]:
+        raw = (await self._call("state", id=fullname)).get("item") or {}
+        if raw.get("name") != fullname or raw.get("subreddit", "").casefold() != self.settings.reddit_subreddit.casefold():
+            raise ValueError("Unexpected review target")
+        return raw
+
+    async def review_attention(self) -> dict[str, Any] | None:
+        return await self._feedback_page("review_attention")
+
     async def feedback_topics(self) -> dict[str, Any] | None:
         return await self._feedback_page("feedback_topics")
 

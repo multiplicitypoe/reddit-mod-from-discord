@@ -53,6 +53,7 @@ class Settings:
     # Another app in the subreddit keeps a feedback megathread and takes requests from /condense.
     discord_mail_channel_id: int | None = None
     feedback_requests: bool = False
+    held_digest: bool = False
 
 
 @dataclass(frozen=True)
@@ -91,6 +92,7 @@ class ResolvedSettings:
     reddit_mod_accounts: dict[int, str] = field(default_factory=dict)
     discord_mail_channel_id: int | None = None
     feedback_requests: bool = False
+    held_digest: bool = False
     feedback_dm_user_id: int | None = None
 
 
@@ -121,6 +123,7 @@ MULTI_SERVER_ALLOWED_KEYS = {
     "reddit_mod_accounts",
     "discord_mail_channel_id",
     "feedback_requests",
+    "held_digest",
     "feedback_dm_user_id",
 }
 
@@ -150,6 +153,7 @@ class SettingsOverrides:
     reddit_mod_accounts: dict[int, str] | object = UNSET
     discord_mail_channel_id: int | None | object = UNSET
     feedback_requests: bool | None | object = UNSET
+    held_digest: bool | None | object = UNSET
     feedback_dm_user_id: int | None = None
 
 
@@ -289,6 +293,7 @@ def _parse_multi_server_overrides(payload: dict[str, Any]) -> SettingsOverrides:
         feedback_dm_user_id=_as_optional_int(payload.get("feedback_dm_user_id")),
         discord_mail_channel_id=_as_optional_int(payload.get("discord_mail_channel_id", UNSET)),
         feedback_requests=_as_optional_bool(payload.get("feedback_requests", UNSET)),
+        held_digest=_as_optional_bool(payload.get("held_digest", UNSET)),
     )
 
 
@@ -373,6 +378,7 @@ def resolve_settings(base: Settings, overrides: SettingsOverrides | None) -> Res
         reddit_mod_accounts=base.reddit_mod_accounts,
         discord_mail_channel_id=base.discord_mail_channel_id,
         feedback_requests=base.feedback_requests,
+        held_digest=base.held_digest,
     )
 
     return ResolvedSettings(
@@ -466,6 +472,7 @@ def resolve_settings(base: Settings, overrides: SettingsOverrides | None) -> Res
         feedback_dm_user_id=overrides.feedback_dm_user_id,
         discord_mail_channel_id=_resolve_value(overrides.discord_mail_channel_id, base.discord_mail_channel_id),
         feedback_requests=bool(_resolve_value(overrides.feedback_requests, base.feedback_requests)),
+        held_digest=bool(_resolve_value(overrides.held_digest, base.held_digest)),
     )
 
 
@@ -554,4 +561,5 @@ def load_settings() -> Settings:
         devvit_removal_messages=_env_bool("DEVVIT_REMOVAL_MESSAGES", False),
         reddit_mod_accounts=_parse_mod_accounts(_env_optional("REDDIT_MOD_ACCOUNTS") or ""),
         feedback_requests=_env_bool("FEEDBACK_REQUESTS", False),
+        held_digest=_env_bool("HELD_DIGEST", False),
     )
