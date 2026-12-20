@@ -1,8 +1,9 @@
+import {createHash} from 'node:crypto'
 import type {ConversationUserData} from '@devvit/reddit'
-import type {CommentLike, PostLike} from './rpc.ts'
+import type {CommentLike, PostLike, RedditLike} from './rpc.ts'
 
 export type Lookup = (id: string) => Promise<PostLike | CommentLike>
-type Item = {id: string; linked: boolean; label: string; status: string; excerpt?:string; path?:string; restorable?:boolean}
+type Item = {id: string; linked: boolean; label: string; status: string; excerpt?:string; path?:string; restorable?:boolean; notice?:string; noticePath?:string; edited?:boolean; contentHash?:string}
 
 // Parse only canonical permalinks. Never follow a URL supplied in modmail.
 function fromLink(link: string, sub: string): string | undefined {
@@ -18,14 +19,15 @@ function fromLink(link: string, sub: string): string | undefined {
 }
 
 export async function mailContext(
-  lookup: Lookup, sub: string, sender: string, subject: string, message: string, user?: ConversationUserData,
+  lookup: Lookup, sub: string, sender: string, subject: string, message: string, user?: ConversationUserData, reddit?: RedditLike,
 ): Promise<Item[]> {
   const text = subject + '\n' + message
-  if (!/\b(?:posts?|comments?|removed?|removal|hidden|approved?|approval|filter(?:ed)?|disappeared|visible|showing)\b/i.test(text)
+  const links = text.match(/https?:\/\/[^\s<>\])]+/gi) ?? []
+  const lock = /\b(?:locked|lock|unlock|locking)\b/i.test(text)
+  if ((!links.length && !lock && !/\b(?:posts?|comments?|removed?|removal|hidden|approved?|approval|filter(?:ed)?|disappeared|visible|showing)\b/i.test(text))
     || /\b(?:ban(?:ned|s)?|muted?|reporting|harass\w*|threat\w*|scam\w*|dox\w*)\b/i.test(text)) return []
   if (/\b(?:appeal|report(?:s|ed)?)\b/i.test(text) &&
       !/\b(?:removed?|removal|filtered|hidden|disappeared|wrongly reported|falsely reported)\b/i.test(text)) return []
-  const links = text.match(/https?:\/\/[^\s<>\])]+/gi) ?? []
   const ids = new Set<string>()
   for (const link of links) {
     const id = fromLink(link.replace(/[.,!]+$/, ''), sub)
@@ -45,21 +47,45 @@ export async function mailContext(
     if (posts && !comments) linksByKind.pop()
     for (let i=0;i<3;i++) for (const group of linksByKind) if (group[i]) ids.add(group[i]!)
   }
+  if (lock && !links.length && reddit?.getPostsByUser) {
+    try {
+      const recent=await reddit.getPostsByUser({username:sender,sort:'new',limit:25,pageSize:25}).get(25)
+      for (const p of recent) {
+        if (p.locked && p.authorName.toLowerCase()===sender.toLowerCase() &&
+            p.subredditName.toLowerCase()===sub.toLowerCase()) ids.add(p.id)
+      }
+    } catch { /* The inbox's local history can still supply the post. */ }
+  }
   const results: Item[] = []
   for (const id of Array.from(ids).slice(0,linked ? 2 : 6)) {
     if (results.length===2) break
     try {
-      const item = await lookup(id)
-      if (item.id !== id || item.subredditName.toLowerCase() !== sub.toLowerCase() ||
+      let item = await lookup(id)
+      if (item.id !== id || item.subredditName.toLowerCase() !== sub.toLowerCase()) continue
+      let notice: CommentLike | undefined
+      if (linked && !('title' in item) && item.authorName?.toLowerCase()==='automoderator' &&
+          /^t1_[a-z0-9]+$/.test(item.parentId) && !item.removed && !item.spam) {
+        notice=item
+        item=await lookup(notice.parentId)
+        if ('title' in item || item.id!==notice.parentId || item.postId!==notice.postId) continue
+      }
+      if (results.some(x=>x.id===item.id) || item.subredditName.toLowerCase() !== sub.toLowerCase() ||
           !item.authorName || item.authorName.toLowerCase() !== sender.toLowerCase()) continue
       const category = 'removedByCategory' in item && item.removedByCategory
       const status = category === 'automod_filtered' ? 'filtered' : category || item.removed || item.spam ?
-        'removed' : item.approved ? 'approved' : 'no removal shown'
+        'removed' : item.locked ? 'locked' : item.approved ? 'approved' : 'no removal shown'
+      if (!linked && lock && (!item.locked || !('title' in item))) continue
       if (!linked && (Date.now() - item.createdAt.getTime() > 7*86400000 || status === 'no removal shown')) continue
-      const detail:Item = {id,linked,label:('title' in item ? item.title : item.body).slice(0,300),status}
+      const detail:Item = {id:item.id,linked,label:('title' in item ? item.title : item.body).slice(0,300),status}
       if (item.permalink && /^\/r\/\w+\/comments\/[a-z0-9]+\/[a-z0-9_/-]*$/i.test(item.permalink)) detail.path=item.permalink
       if ('title' in item && item.body) detail.excerpt=item.body.slice(0,1300)
-      if (links.length<=1 && ('title' in item ? canRestore(item) :
+      if (notice) {
+        detail.notice=notice.body.slice(0,320)
+        if (/^\/r\/\w+\/comments\/[a-z0-9]+\/[a-z0-9_/-]*$/i.test(notice.permalink)) detail.noticePath=notice.permalink
+      }
+      if ('title' in item && (item.edited || (item.body?.length??0)>1300)) detail.contentHash=postDigest(item)
+      if (item.edited) detail.edited=true
+      if ((!linked || (ids.size===1 && links.every(x=>fromLink(x.replace(/[.,!]+$/, ''),sub)))) && ('title' in item ? canRestore(item) :
           linked && canRestoreComment(item) && detail.path)) detail.restorable=true
       results.push(detail)
     } catch {
@@ -69,10 +95,14 @@ export async function mailContext(
   return results
 }
 
+export function postDigest(item:PostLike) {
+  return createHash('sha256').update(JSON.stringify([item.title,item.body,item.url,!!item.edited])).digest('hex')
+}
+
 export function canRestore(item:PostLike) {
   return ['moderator','automod_filtered'].includes(item.removedByCategory??'') && !item.approved && !item.spam &&
     !item.locked && !item.ignoringReports && item.numberOfReports<=0 && !item.userReportReasons.length &&
-    !item.modReports.length && !item.crosspostParentId && !item.archived && !item.nsfw && !item.edited &&
+    !item.modReports.length && !item.crosspostParentId && !item.archived && !item.nsfw &&
     Date.now()-item.createdAt.getTime()<7*86400000
 }
 

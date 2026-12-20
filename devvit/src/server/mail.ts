@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto'
 import type {PostLike,CommentLike,RedditLike} from './rpc.ts'
-import {canRestore, canRestoreComment, mailContext, type Lookup} from './mailContext.ts'
+import {postDigest, canRestore, canRestoreComment, mailContext, type Lookup} from './mailContext.ts'
 import type {ConversationData, ConversationUserData, RedditClient} from '@devvit/reddit'
 
 type Mail = Pick<RedditClient['modMail'], 'getConversations' | 'getConversation' | 'reply' | 'archiveConversation'>
@@ -67,8 +67,10 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
   const sender = t.participant!.name!
   const last = all.findLast(m => !m.isInternal && !m.author?.isMod &&
       m.author?.name?.toLowerCase() === sender.toLowerCase())
+  const canArchive = t.state!=='Archived' && !!t.lastUpdated && !!latest?.id && !!last?.id &&
+    latest.author?.isMod===true && !latest.isInternal && t.numMessages===all.length
   const context = last && t.state !== 'Appeals'
-      ? await mailContext(lookup, sub, sender, t.subject ?? '', last.bodyMarkdown || last.body || '', result.user)
+      ? await mailContext(lookup, sub, sender, t.subject ?? '', last.bodyMarkdown || last.body || '', result.user, reddit)
       : []
   const checked = context.map(item => item.id + ':' + item.status + ':' +
     createHash('sha256').update(JSON.stringify(item)).digest('hex').slice(0,20))
@@ -84,11 +86,14 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
     const appeal = t.state==='Appeals' || /\b(?:ban(?:ned|s)?|unban(?:ned)?|muted)\b/i.test(t.subject+' '+(last?.bodyMarkdown||last?.body||''))
     const status = appeal && a.before===undefined ? await appealInfo(reddit,sub,sender,result.user) : {}
     return {id,subject:t.subject,member:sender,revision:current,canReply,messages,context,...status,...(start ? {before:start} : {}),
-      lastMemberId:last?.id, archived:t.state==='Archived',
+      ...(canArchive ? {canArchive:true} : {}),lastMemberId:last?.id, archived:t.state==='Archived',
       single:all.length === 1 && t.state !== 'Appeals'}
   }
+  if (typeof a.body==='string' && /\b(?:ban[ -]?eva(?:sion|d\w*)|evad\w* (?:a |the |your )?ban|shadow[ -]?ban\w*|linked accounts?|device (?:id|fingerprint)|high[ -]confidence (?:match|flag))\b/i.test(a.body))
+    throw new MailError('remove private account signals from the reply')
   if (op === 'mailResolve') {
-    if (!canReply || current !== a.revision || !claim || typeof a.close !== 'boolean' ||
+    const archiveAfterReply = canArchive && a.close===true && a.body===undefined && a.post===undefined
+    if ((!canReply && !archiveAfterReply) || current !== a.revision || !claim || typeof a.close !== 'boolean' ||
         (a.body !== undefined && (typeof a.body!=='string' || !a.body.trim() || a.body.length>1800)) ||
         (!a.close && (a.body!==undefined || !a.post))) throw new MailError()
     let post:PostLike|CommentLike|undefined
@@ -99,7 +104,7 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
       if (item.id!==a.post || item.authorName.toLowerCase()!==sender.toLowerCase() ||
           item.subredditName.toLowerCase()!==sub.toLowerCase()) throw new MailError()
       if ('title' in item) {
-        if (!canRestore(item) || item.title!==context[0].label ||
+        if (!canRestore(item) || (context[0].contentHash && postDigest(item)!==context[0].contentHash) || item.title!==context[0].label ||
             (item.body??'').slice(0,1300)!==(context[0].excerpt??'')) throw new MailError()
         const other=await risk(item)
         if (other.duplicate || other.frequent) throw new MailError('check for another copy before approving')
@@ -118,6 +123,13 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
     if (!await claim(a.close ? key : 'mail-approve:'+id+':'+latest.id)) throw new MailError()
     if (post) {
       if (a.close && !await claim('mail-approve:'+id+':'+latest.id)) throw new MailError()
+      if ('title' in post) {
+        const fresh=await lookup(post.id)
+        if (!('title' in fresh) || fresh.id!==post.id || fresh.authorName!==post.authorName ||
+            fresh.subredditName!==post.subredditName || !canRestore(fresh) || postDigest(post)!==postDigest(fresh))
+          throw new MailError('post changed')
+        post=fresh
+      }
       await post.approve()
       const updated=await lookup(post.id)
       if (!updated.approved || updated.removed || updated.spam) return {approved:false,sent:false,closed:false}
