@@ -93,4 +93,4 @@ def plan_for(thread):
     draft = draft_for(thread) or (ASK_LINK if offer_link_request(thread) else None)
     if draft:
         return Plan("No matching item found. Ask for the permalink.",draft)
-    return Plan("No confirmed match or prior decision. Read the conversation before replying.")
+    return Plan("")

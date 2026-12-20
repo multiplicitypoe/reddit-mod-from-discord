@@ -252,11 +252,12 @@ def thread_view(bot, sub, owner, thread):
 
 
 class Reply(discord.ui.Modal):
-    def __init__(self, bot, sub, owner, cid, revision, draft, *, card_id=None):
+    def __init__(self, bot, sub, owner, cid, revision, draft, *, card_id=None, member=None):
         self.card_id=card_id
-        super().__init__(title=f"Send as r/{sub} mod team", timeout=300)
+        heading=f"Reply · {member}" if member else f"Send as r/{sub} mod team"
+        super().__init__(title=heading[:45], timeout=300)
         self.bot, self.sub, self.owner, self.cid, self.revision = bot, sub, owner, cid, revision
-        self.body = discord.ui.TextInput(label="Submit sends this reply to the member",
+        self.body = discord.ui.TextInput(label=f"Send as r/{sub} · stays open"[:45],
                                         style=discord.TextStyle.paragraph, max_length=1800, default=draft)
         self.add_item(self.body)
 
