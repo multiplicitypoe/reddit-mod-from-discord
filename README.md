@@ -171,3 +171,11 @@ For an open message with no suggested reply, Quick reply opens an editable templ
 Exact first messages from the same member with the same subject on the same setup within two minutes link to the original. The copy remains open until a moderator closes it. The relay saves a digest for this comparison and remembers which conversation a duplicate belongs to. Closing the copy leaves a link back to the original. New information stays separate.
 
 The usual inbox check also checks up to four existing conversations per setup in rotation over the last two weeks. This catches replies and archives made on Reddit. It never archives anything itself. Short, linked, unedited comments removed by AutoModerator can be restored from the inbox after checking the log and reports. The reply stays editable and only goes out after approval is confirmed.
+
+### Report preview
+
+Use `/reports` in a private mod channel to see recent reported posts, including those below the alert threshold. Select a title to open its usual shared card. The list is private to you. Report review doesn't approve, remove, send notices or ignore reports.
+
+Set `REPORT_PREVIEW_SETUPS` to the comma-separated setup IDs for the pilot. It uses the existing private review configuration, scheduled Devvit polling, held-post review access and model key. Remove the setup IDs to stop the pilot. Preview records expire after 32 days.
+
+A new reason or edit changes the evidence. More reports for the same reason only change priority. The preview considers two reads per revision per day, reserves a cent per attempt and limits its own estimated model spend to four dollars per rolling 31 days. A missing usage record stops further paid review. The existing automatic actions and alert thresholds stay in place. Images, prior decisions, high-engagement cases, conflicting counts, staff reports and serious safety concerns stay with a moderator.

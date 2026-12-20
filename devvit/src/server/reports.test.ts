@@ -153,3 +153,12 @@ test('route only member mail and keep member names and content out of the webhoo
   assert.doesNotMatch(JSON.stringify(sent),/private subject|ExampleUser/)
   assert.match(JSON.stringify(sent),/rmfd:mail1 examplesub abc m1/)
 })
+
+test('a post signal reaches reconciliation below the alert threshold, even without a card',async()=>{
+  const {deps}=fakes({thresholds:{post:3,comment:5}})
+  const ids:string[]=[]
+  const status=await onPostReport(post(),{...deps,indexPost:async id=>{ids.push(id)}})
+  assert.deepEqual(ids,['t3_p1'])
+  assert.equal(status,'below-threshold')
+  assert.equal(await onPostReport(post(),{...deps,indexPost:async()=>{throw Error()}}),'below-threshold')
+})

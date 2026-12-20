@@ -5,7 +5,7 @@ import {topicCheck} from './topics.ts'
 import {recordDiscussion, reviewQueue, type Event} from './discussion.ts'
 import type {IncomingMessage, ServerResponse} from 'node:http'
 import {context, createServer, getServerPort, reddit, redis, settings} from '@devvit/web/server'
-import {onCommentReport, onPostReport, onIncomingMail, reasonsKey} from './reports.ts'
+import {onCommentReport, onPostReport, onIncomingMail, reasonsKey, postSignals} from './reports.ts'
 import {handleRpc, type RedditLike, RpcError} from './rpc.ts'
 
 async function readJson(req: IncomingMessage): Promise<unknown> {
@@ -68,6 +68,10 @@ const server = createServer(async (req, res) => {
       case '/external/rpc': {
         const body = await readJson(req)
         const op = (body as {op?: unknown})?.op
+        if (op === 'reportSignals') {
+          const signals=await redis.zRange(postSignals,0,999,{by:'rank',reverse:true})
+          return send(res,200,{signals})
+        }
         if (op === 'mailSignals') {
           try {
             return send(res, 200, await mailSignals(reddit.modMail, context.subredditName!))

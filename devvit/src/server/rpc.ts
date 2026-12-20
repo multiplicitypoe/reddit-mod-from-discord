@@ -16,6 +16,8 @@ export type RawItem = {
   body: string
   url: string | null
   thumbnail: string | null
+  gallery_urls?: string[]
+  nsfw?: boolean
   is_self: boolean | null
   num_comments: number | null
   num_reports: number
@@ -154,6 +156,8 @@ export function rawPost(p: PostLike): RawItem {
     name: p.id, kind: 'submission', subreddit: p.subredditName, author: p.authorName || '[deleted]',
     permalink: p.permalink, title: p.title, body: p.body ?? '',
     url: isSelf ? null : p.url, thumbnail: thumb && /^https?:/.test(thumb) ? thumb : (p.gallery?.[0]?.url ?? null),
+    ...(p.gallery?.length ? {gallery_urls:p.gallery.map(g=>g.url)} : {}),
+    ...(typeof p.nsfw==='boolean'? {nsfw:p.nsfw}:{}),
     is_self: isSelf, ...('score' in p && typeof p.score === 'number' ? {score:p.score} : {}), num_comments: p.numberOfComments, num_reports: p.numberOfReports,
     user_reports: p.userReportReasons, mod_reports: p.modReports.map(r => [r.reason, r.author]),
     created_utc: secs(p.createdAt), locked: p.locked, ignore_reports: p.ignoringReports,
