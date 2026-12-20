@@ -164,3 +164,41 @@ test('closed cases keep their visible exchange but cannot be acted on again',asy
   thread.owner.displayName='AnotherSub'
   await assert.rejects(run('mailOpen'))
 })
+
+test('appeal context uses only the participant and local ban and unban events',async()=>{
+  const {api,thread,run}=harness()
+  thread.state='Appeals'
+  Object.assign(api.modMail,{getConversation:async()=>({conversation:thread,user:{name:thread.participant.name,id:'t2_abc',
+    banStatus:{isBanned:true,isPermanent:true,reason:'Rule example'},muteStatus:{isMuted:false}}})})
+  Object.assign(api,{getModerationLog:({type}:{type:string})=>({get:async()=>['t2_other','t2_abc'].map(id=>({
+    type,createdAt:new Date('2025-02-01'),target:{id},details:'Private note'}))})})
+  const response=await run('mailOpen') as {appealInfo:{history:unknown[],banned:boolean}}
+  assert.equal(response.appealInfo.history.length,2)
+  assert.equal(response.appealInfo.banned,true)
+  assert.ok(!JSON.stringify(response).includes('Private note'))
+})
+test('comment approval requires a member link, both permissions and stable removal with no other decision',async()=>{
+  const {api,thread,run,both}=harness()
+  const path='/r/examplesub/comments/post/demo/c1/'
+  thread.subject='My removed comment https://reddit.com'+path
+  const comment={id:'t1_c1',body:'A short reply',permalink:path,subredditName:'ExampleSub',authorName:thread.participant.name,
+    createdAt:new Date(),removed:true,approved:false,spam:false,locked:false,edited:false,numReports:0,userReportReasons:[],modReports:[],
+    approve:async()=>{comment.approved=true;comment.removed=false}}
+  let actor='AnotherMod'
+  Object.assign(api,{getCommentById:async()=>comment,getModerationLog:()=>({get:async()=>[
+    {type:'removecomment',moderatorName:actor,target:{id:comment.id}}]})})
+  const {revision}=await run('mailOpen') as {revision:string}
+  const go=()=>run('mailResolve',{revision,post:comment.id,close:false,body:undefined})
+  await assert.rejects(go())
+  both()
+  await assert.rejects(go())
+  actor='AutoModerator'
+  for(const changes of [{edited:true},{numReports:1},{body:'Changed'},{spam:true},{locked:true},{authorName:'other'}]){
+    const before={...comment}
+    Object.assign(comment,changes)
+    await assert.rejects(go())
+    Object.assign(comment,before)
+  }
+  assert.equal(comment.approved,false)
+  assert.deepEqual(await go(),{approved:true,sent:false,closed:false})
+})
