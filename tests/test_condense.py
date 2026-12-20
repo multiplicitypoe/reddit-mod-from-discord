@@ -116,3 +116,43 @@ def test_people_without_the_role_and_other_servers_are_refused(monkeypatch):
             runtime.reddit.request_feedback.assert_not_awaited()
 
     run(monkeypatch, body)
+
+
+def test_dm_picker_and_persistent_button_verify_membership_and_only_preview(monkeypatch):
+    async def body():
+        runtime, message, i=setup({"isDone":True,"message":"Preview only","draftedAt":DRAFTED_AT})
+        runtime.settings.feedback_dm_user_id=i.user.id
+        runtime.settings.reddit_mod_accounts={42:"ExampleModerator"}
+        runtime.guild_id=7
+        i.guild_id=None
+        i.channel=Mock(spec=discord.DMChannel)
+        message.channel=i.channel
+        message.channel.send=AsyncMock()
+        message.to_reference=Mock()
+        i.response.defer=AsyncMock()
+        i.edit_original_response=AsyncMock(return_value=message)
+        i.client._runtimes={"example":runtime}
+        guild=SimpleNamespace(fetch_member=AsyncMock(return_value=i.user))
+        i.client.get_guild=lambda _:guild
+        cmd=condense.condense_command(i.client)
+        await cmd.callback(i)
+        picker=i.response.send_message.await_args.kwargs["view"].children[0]
+        assert [x.value for x in picker.options]==["examplesub"]
+        picker._values=["examplesub"]
+        await picker.callback(i)
+        await finish()
+        runtime.reddit.request_feedback.assert_awaited_once_with("preview",None)
+        assert guild.fetch_member.await_count==2
+        assert "view" not in message.channel.send.await_args.kwargs
+        await cmd.callback(i,"ExampleSub",True)
+        assert runtime.reddit.request_feedback.await_count==1
+        button=condense.preview_view("example").children[0]
+        restored=await condense.PreviewButton.from_custom_id(i,button.item,button.template.fullmatch(button.custom_id))
+        i.user.roles=[]
+        await restored.callback(i)
+        await finish()
+        assert runtime.reddit.request_feedback.await_count==1
+        i.user.id=43
+        await cmd.callback(i,"ExampleSub")
+        assert runtime.reddit.request_feedback.await_count==1
+    run(monkeypatch,body)

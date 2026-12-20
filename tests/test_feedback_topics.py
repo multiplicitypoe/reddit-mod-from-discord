@@ -50,9 +50,9 @@ def test_one_silent_suggestion_per_setup_even_after_restart(tmp_path):
             service.feedback_topics.assert_awaited_once()
             member.send.assert_awaited_once()
             args, kwargs = member.send.await_args
-            assert args[0].count("https://www.reddit.com/r/examplesub/comments/") == 3
-            assert "/condense" in args[0]
-            assert kwargs["silent"] and kwargs["suppress_embeds"]
+            assert kwargs["embeds"][0].description.count("https://redd.it/") == 5
+            assert kwargs["view"].children[0].custom_id=="feedback-preview:test"
+            assert kwargs["silent"]
             assert kwargs["allowed_mentions"].to_dict() == discord.AllowedMentions.none().to_dict()
             await store.close()
             await store.connect()
@@ -81,3 +81,21 @@ def test_no_recipient_or_lost_permissions_never_sends():
         member.send.assert_not_awaited()
         store.claim_topic_suggestion.assert_not_awaited()
     asyncio.run(exercise())
+
+
+def test_long_list_keeps_all_titles_and_links(monkeypatch):
+    from reddit_mod_from_discord.discord_ui import topics
+    async def run():
+        data=dict(DATA, ids=[f"t3_{i:03}" for i in range(50)])
+        async def read(key):
+            return dict(kind="submission",name=key,title="Game down ](https://example.invalid) @everyone "+"long "*100)
+        runtime=SimpleNamespace(reddit=SimpleNamespace(review_state=read))
+        monkeypatch.setattr(topics.asyncio,"sleep",AsyncMock())
+        embeds=await topics.topic_embeds(runtime,data,suggestion(data,"examplesub",NOW))
+        assert sum(map(len,embeds))<6000
+        assert max(len(e.description) for e in embeds)<=4096
+        text="".join(e.description for e in embeds)
+        assert "@everyone" not in text and "](https://example" not in text
+        assert text.count("Game down")==50
+        assert all(text.count("https://redd.it/"+key[3:]+")")==1 for key in data["ids"])
+    asyncio.run(run())
