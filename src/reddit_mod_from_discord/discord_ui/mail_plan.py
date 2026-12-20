@@ -124,31 +124,15 @@ def clear_outcome(thread):
             else "Review recent conduct. "
         )
         pattern=thread.get("visibility")
+        why="A local account rule matched. "
         if pattern:
             hits=len(pattern["ids"])
-            total=pattern["total"]
-            prior=" ".join(m["text"] for m in thread.get("messages",[]) if m["mod"])
-            blamed_site=re.search(r"(?i)reddit (?:is|was|has been) (?:removing|filtering)",prior)
-            suggested_alt=re.search(r"(?i)another account|established account|use (?:that|it) instead",prior)
-            why=(f"AutoMod applied a local account restriction to {hits} of {total} recent items. "
-                 "Check the original record before changing it. A log entry doesn't prove the underlying allegation. ")
-            if pattern.get("evasion"):
-                why=why.replace("local account restriction","local ban-evasion rule")
-            draft=("I checked your recent activity. We removed those items here. "
-                   if hits>=2 else "I checked your recent activity and found a removal on our end. ")
-            if hits>=2 and all(i.startswith("t1_") for i in pattern["ids"]):
-                draft="I checked your recent comments and you're right, they were removed on our end. "
-            if blamed_site:
-                why+="Correct our earlier explanation. "
-                draft+="Sorry we pointed you at Reddit. "
-            if suggested_alt:
-                why+="Take back the advice to switch accounts. "
-                draft+="Please stick with this account. We shouldn't have suggested switching. "
-            draft+="We need to check why that restriction was put in place."
-            return Plan(why+profile,draft)
-        return Plan(profile + "Check whether the local restriction still applies before suggesting a retry. "
-                    "Keep the reason private.",
-                    "We need to check the restriction here before asking you to try anything else.")
+            kind="ban-evasion" if pattern.get("evasion") else "account"
+            why=f"AutoMod applied a local {kind} rule to {hits} of {pattern['total']} recent items. "
+        return Plan(why + profile +
+                    "If abuse continues, leave it in place and close silently. If recent conduct is good, "
+                    "consider lifting the local filter first. Only invite a retry once the change is verified. "
+                    "Keep the match private.", archive_first=True)
     messages = thread.get("messages", [])
     last = messages[-1]["text"] if messages and not messages[-1]["mod"] else ""
     ban = thread.get("appealInfo") or {}
