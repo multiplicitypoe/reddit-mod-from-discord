@@ -138,7 +138,7 @@ A single linked post can get an editable reply about its approved or filtered st
 
 Set `discord_mail_channel_id` for each community to a private text channel accessible to the bot and moderator role. Leave it unset to disable cards. The Devvit app uses the configured Discord webhook and bot ID to pass along new member events. The relay accepts these only from its configured webhooks.
 
-The card shows the community and a **Read and reply** button. The member, subject, messages and any suggested reply are only shown privately after checking access. A burst of messages updates one card. Replies sent through the bot mark the card answered. New member mail brings the conversation back. A moderator replying directly in Reddit may leave an old card behind. The current state in Reddit determines whether you can reply.
+The card shows the community and a **Read and reply** button. The member, subject, messages and any suggested reply are only shown privately after checking access. A burst of messages updates one card. Replies sent through the bot mark the card answered. New member mail brings the conversation back. A check at startup and about every ten minutes catches missed alerts and direct replies for recent member mail. It compares message IDs from the last hour. Older cards can go stale. The current state in Reddit determines whether you can reply.
 
 The relay keeps the latest card and event IDs for each conversation for up to 30 days, pruning on arrival. It does not copy the inbox to disk. Use the inbox command for older mail or messages missed while the relay was offline.
 

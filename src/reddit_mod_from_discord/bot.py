@@ -111,6 +111,7 @@ class SetupRuntime:
     refresh_cursor: int = 0
     topic_window: int = -1
     review_cursor: int = 0
+    mail_check: float = 0
 
 
 def refresh_batch(
@@ -700,6 +701,13 @@ class RedditModBot(discord.Client):
                     )
                 if runtime.settings.feedback_requests and isinstance(runtime.reddit, DevvitRedditService):
                     await self._check_topics(guild, runtime)
+                if (not self.settings.demo_mode and isinstance(runtime.reddit, DevvitRedditService)
+                        and runtime.settings.discord_mail_channel_id and time.monotonic() >= runtime.mail_check):
+                    runtime.mail_check = time.monotonic() + 600
+                    try:
+                        await self.mail_cards.reconcile(runtime, guild)
+                    except Exception:
+                        logger.warning("Could not reconcile mail alerts for %s", runtime.setup_id)
             except Exception:
                 logger.exception("Poll cycle failed for guild %s", guild.id)
             await asyncio.sleep(runtime.settings.poll_interval_minutes * 60)

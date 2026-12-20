@@ -1,3 +1,4 @@
+import {mailSignals} from './mail.ts'
 import {topicCheck} from './topics.ts'
 import {recordDiscussion, reviewQueue, type Event} from './discussion.ts'
 import type {IncomingMessage, ServerResponse} from 'node:http'
@@ -46,6 +47,13 @@ const server = createServer(async (req, res) => {
       case '/external/rpc': {
         const body = await readJson(req)
         const op = (body as {op?: unknown})?.op
+        if (op === 'mailSignals') {
+          try {
+            return send(res, 200, await mailSignals(reddit.modMail, context.subredditName!))
+          } catch {
+            return send(res, 503, {error:'mail unavailable'})
+          }
+        }
         if (op === 'topicCheck') return send(res, 200, await topicCheck(context.subredditName!))
         if (op === 'reviewQueue') return send(res, 200, await reviewQueue(context.subredditName!))
         try {
