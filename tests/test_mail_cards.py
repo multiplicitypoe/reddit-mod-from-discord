@@ -55,7 +55,7 @@ def test_incoming_card_lifecycle(tmp_path):
             card=channel.send.await_args.kwargs
             assert card["silent"] and card["view"].is_persistent()
             assert "private example" in card["embed"].description
-            assert [b.label for b in card["view"].children] == ["Write custom reply","Conversation"]
+            assert [getattr(b,"item",b).label for b in card["view"].children] == ["Custom reply","Reply + close","Close only","Conversation"]
             client.open_mail.assert_awaited_once_with("abc")
             assert await store.mail_for_card("other",65) is None
             assert await store.mail_for_card("s",65) == "abc"
@@ -209,7 +209,7 @@ def test_action_plan_and_stale_guard():
         assert plan.post=="t3_abc" and "https://redd.it/abc" in embed.fields[0].value
         assert "filter" in draft and "send a link" not in draft
         tag=fingerprint("xyz","a/1/abc",draft)
-        button=cards.view(plan=plan,tag=tag).children[0]
+        button=cards.view(plan=plan,tag=tag).children[1]
         restored=await Decision.from_custom_id(None,button.item,button.template.fullmatch(button.custom_id))
         assert restored.tag==tag and restored.op=="approve"
         row=dict(revision="a/1/abc",suggestion=draft,event="abc",decision=binding(thread,plan))
@@ -272,4 +272,59 @@ def test_prefilled_reply_updates_same_card_without_success_message():
         tag=fingerprint("abc",row["revision"],row["suggestion"],row["decision"])
         await cards.decide(i,"restore",tag)
         assert i.response.send_modal.await_args.args[0].body.default=="Restored"
+    asyncio.run(run())
+
+
+def test_member_followup_does_not_erase_question_or_hide_missing_context():
+    from reddit_mod_from_discord.discord_ui.mail_cards import inbox_embed
+    thread = dict(id="case123",subject="Help",member="Guest",canReply=True,revision="a/4/current",
+                  messages=[dict(mod=True,text="Please confirm the post"),
+                            dict(mod=False,text="This is the first paragraph.\nSecond paragraph."),
+                            dict(mod=False,text="Any updates?")],
+                  context=[dict(id="t3_abc",linked=True,status="removed",label="Example",
+                                excerpt="More details about the issue")])
+    data,_=inbox_embed("examplesub",thread,None)
+    assert data.url.endswith("/case123")
+    assert "first paragraph.\n> Second" in data.description and "Any updates?" in data.description
+    assert "hidden" in data.description and "confirm the post" in data.fields[0].value
+    assert "More details" in data.fields[1].value
+    thread["revision"]="a/3/current"
+    assert "hidden" not in inbox_embed("examplesub",thread,None)[0].description
+
+
+def test_archive_and_ordinary_reply_choices():
+    from reddit_mod_from_discord.discord_ui.mail_cards import Plan,binding,fingerprint
+    async def run():
+        client=Obj(inbox=AsyncMock(),open_mail=AsyncMock(return_value=dict(revision="a/1/xyz",canReply=True)),
+                   resolve_mail=AsyncMock(return_value=dict(closed=True,sent=True)))
+        cfg=Obj(discord_mail_channel_id=22,discord_mod_channel_id=11,reddit_subreddit="examplesub",
+                reddit_mod_accounts={42:"ExampleMod"})
+        rt=Obj(setup_id="s",settings=cfg,reddit=client,allowed_role_ids={10})
+        plan=Plan("Ask","What happened?")
+        row=dict(event="xyz",revision="a/1/xyz",decision=binding({},plan),answered=False,card=22,suggestion=plan.draft)
+        tag=fingerprint("a",row["revision"],plan.draft,row["decision"])
+        store=Obj(mail_for_card=AsyncMock(return_value="a"),mail_card=AsyncMock(return_value=row))
+        bot=Obj(user=Obj(id=41),store=store,_get_runtimes_for_guild=lambda _:[rt])
+        cards=MailCards(bot)
+        cards.answered=AsyncMock(return_value=True)
+        i=Obj(guild_id=5,guild=Obj(),channel_id=22,message=Obj(id=22,author=bot.user),
+              user=Mock(spec=discord.Member,id=42,roles=[Obj(id=10)]),response=AsyncMock(),followup=AsyncMock())
+        await cards.decide(i,"close",tag)
+        modal=i.response.send_modal.await_args.args[0]
+        client.resolve_mail.assert_not_awaited()
+        assert "without sending" in modal.body.default
+        modal.body._value="changed"
+        await modal.on_submit(i)
+        client.resolve_mail.assert_not_awaited()
+        await cards.decide(i,"explain",tag)
+        modal=i.response.send_modal.await_args.args[0]
+        assert modal.body.default==plan.draft
+        await modal.on_submit(i)
+        client.resolve_mail.assert_awaited_once_with("a","a/1/xyz",close=True,body=plan.draft,post=None)
+        i.followup.send.assert_not_awaited()
+        for kind in (plan,Plan("",plan.draft,close=True),Plan("",plan.draft,post="t3_abc"),Plan("",plan.draft,post="t3_abc",manual=True)):
+            buttons=[getattr(b,"item",b) for b in cards.view(draft=True,plan=kind,tag=tag).children]
+            assert sum(b.style!=discord.ButtonStyle.secondary for b in buttons)==1
+            if kind.manual:
+                assert all(b.label!="Approve only" for b in buttons)
     asyncio.run(run())
