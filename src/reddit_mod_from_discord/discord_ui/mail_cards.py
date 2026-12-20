@@ -245,7 +245,7 @@ def conditional(row):
 def binding(thread,plan):
     item_state = [(x["id"],x.get("filter"),x.get("history")) for x in thread.get("context",[])]
     if thread.get("accountRules"):
-        item_state.append(("rules",tuple(thread["accountRules"])))
+        item_state.append(("rules",tuple(thread["accountRules"]),sorted((thread.get("examples") or {}).items())))
     if thread.get("visibility"):
         item_state.append(("visibility",tuple(thread["visibility"]["ids"]),thread["visibility"]["total"]))
     action = "lift" if plan.overturn else plan.post or ("ack" if plan.archive_first else "close" if plan.close else "reply")
@@ -413,6 +413,9 @@ class MailCards:
                     if op in ("note","noteclose"):
                         embed=interaction.message.embeds[0]
                         draft=next((f.value for f in embed.fields if f.name in ("Mod note","Why unban")),None)
+                        if draft:
+                            # Keep profile links and card instructions out of the private record.
+                            draft=draft.split("[Check recent comments]")[0].strip() or None
                     elif op=="unban":
                         draft=row["suggestion"] if parts[0]=="lift" else LIFT_COPY
                     else:
@@ -726,9 +729,11 @@ class MailCards:
                         continue
                     sent=thread["messages"][-1]["mod"]
                     changed=thread.get("revision")!=row["revision"]
-                    if not changed and thread.get("accountRules") and thread["canReply"] and not row["answered"]:
+                    if (not changed and "accountRules" in thread and thread["canReply"]
+                            and not row["answered"] and not row["duplicate_of"]):
                         await add_history(self.bot.store,setup,thread)
-                        changed=binding(thread,plan_for(thread))!=row["decision"]
+                        if thread.get("accountRules") or thread.get("visibility"):
+                            changed=binding(thread,plan_for(thread))!=row["decision"]
                     if not thread.get("archived") and changed:
                         if (sent and row["answered"] and thread.get("canArchive")):
                             await self.answered(runtime,guild,cid,row["event"],thread=thread)
