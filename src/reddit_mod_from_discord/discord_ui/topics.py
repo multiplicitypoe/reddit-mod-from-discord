@@ -59,7 +59,7 @@ async def topic_embeds(runtime, data, heading):
     for offset in range(0,len(lines),20):
         title = heading if not offset else f"More posts · {offset+1}–{min(offset+20,len(lines))}"
         result.append(discord.Embed(title=title,description="\n".join(lines[offset:offset+20])))
-    result[-1].set_footer(text="Preview covers today's feedback across the sub. It won't publish or remove anything.")
+    result[-1].set_footer(text="Review just these posts here in Discord. Nothing will be changed.")
     return result
 
 

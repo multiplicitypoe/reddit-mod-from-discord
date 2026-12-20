@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 import discord
 from discord import app_commands
 
+from .topic_review import alert_posts, review_topic
 from reddit_mod_from_discord.acting import acting_discord_user
 from reddit_mod_from_discord.discord_ui.report_view import _spawn
 from reddit_mod_from_discord.permissions import is_allowed_moderator
@@ -59,7 +60,7 @@ async def _still_allowed(bot, runtime, uid):
     return is_allowed_moderator(member, runtime.allowed_role_ids)
 
 
-async def _private_preview(bot, interaction, setup_id):
+async def _private_preview(bot, interaction, setup_id, *, alert=False):
     # Never accept a draft/publish parameter or caller-supplied destination in a DM.
     if interaction.guild_id is not None or not isinstance(interaction.channel, discord.DMChannel):
         await interaction.response.send_message("Open the original private suggestion.", ephemeral=True)
@@ -71,6 +72,20 @@ async def _private_preview(bot, interaction, setup_id):
         await interaction.edit_original_response(content="I couldn't verify your mod access.")
         return
     sub = runtime.settings.reddit_subreddit
+    if alert:
+        message = interaction.message
+        scope = (alert_posts(message.embeds, sub)
+                 if message and message.author.id == bot.user.id else None)
+        if not scope:
+            await interaction.edit_original_response(content="I couldn't identify the posts on this alert.")
+            return
+        await interaction.edit_original_response(content=f"Checking the {len(scope[1])} linked posts…")
+        card = await review_topic(runtime, *scope)
+        if not await _still_allowed(bot, runtime, uid):
+            await interaction.edit_original_response(content="I couldn't verify your mod access.")
+            return
+        await interaction.edit_original_response(content=None, embed=card, allowed_mentions=discord.AllowedMentions.none())
+        return
     message = await interaction.edit_original_response(
         content=f"Preparing today's r/{sub} feedback preview. Nothing will be published or removed.")
     acting_discord_user.set(uid)
@@ -93,7 +108,7 @@ async def _private_result(bot, runtime, uid, message):
 
 class PreviewButton(discord.ui.DynamicItem[discord.ui.Button], template=r"feedback-preview:(?P<setup_id>[^:]+)"):
     def __init__(self, setup_id):
-        super().__init__(discord.ui.Button(label="Preview today's feedback", style=discord.ButtonStyle.primary,
+        super().__init__(discord.ui.Button(label="Review these posts", style=discord.ButtonStyle.primary,
                                           custom_id=f"feedback-preview:{setup_id}"))
         self.setup_id=setup_id
 
@@ -102,7 +117,7 @@ class PreviewButton(discord.ui.DynamicItem[discord.ui.Button], template=r"feedba
         return cls(match["setup_id"])
 
     async def callback(self, interaction):
-        await _private_preview(interaction.client, interaction, self.setup_id)
+        await _private_preview(interaction.client, interaction, self.setup_id, alert=True)
 
 
 def preview_view(setup_id):

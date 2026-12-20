@@ -99,3 +99,24 @@ def test_long_list_keeps_all_titles_and_links(monkeypatch):
         assert text.count("Game down")==50
         assert all(text.count("https://redd.it/"+key[3:]+")")==1 for key in data["ids"])
     asyncio.run(run())
+
+
+def test_review_stays_on_the_alert_and_skips_locked_and_hidden(monkeypatch):
+    import discord
+    from reddit_mod_from_discord.discord_ui import topic_review as review
+    ids = ["aaa", "bbb", "ccc", "ddd", "eee", "fff"]
+    e = discord.Embed(title="r/example · 6 of today's top posts\nLogin errors",
+                      description="\n".join(f"[Entry](https://redd.it/{x})" for x in ids))
+    assert review.alert_posts([e], "other") is None
+    assert review.alert_posts([e], "Example") == ("Login errors", ids)
+    async def state(key):
+        return dict(kind="submission",name=key,author="example",title=key,num_comments=ord(key[-1]),
+                    locked=key=="t3_fff",removed=key=="t3_eee")
+    runtime=SimpleNamespace(reddit=SimpleNamespace(review_state=AsyncMock(side_effect=state)))
+    monkeypatch.setattr(review.asyncio,"sleep",AsyncMock())
+    card=asyncio.run(review.review_topic(runtime,"Login errors",ids))
+    assert runtime.reddit.review_state.await_count==6
+    assert "/ddd)" in card.fields[0].value
+    assert "4 of 6 open" in card.footer.text
+    assert str(card.to_dict()).count("https://redd.it/")==3
+    assert "wiki" not in str(card.to_dict())

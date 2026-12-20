@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
 import re
@@ -11,8 +12,8 @@ from datetime import datetime, timezone
 import discord
 
 from ..acting import acting_discord_user
-from .mail import (ASK_LINK, Reply, add_history, dispatch, draft_for,
-                   offer_link_request, plain, resolve)
+from .mail_plan import plan_for
+from .mail import Reply, add_history, dispatch, plain, resolve
 
 
 async def private_inbox(channel, runtime, guild, bot_id):
@@ -45,31 +46,62 @@ def inbox_embed(sub, thread, created):
     subject = " ".join(plain(thread["subject"] or "(no subject)").split())
     data = discord.Embed(title=subject[:240], timestamp=created, colour=discord.Colour.blurple())
     data.set_author(name=f"r/{sub}  •  u/{plain(thread['member'])}")
-    lines = []
-    room = 3200
-    for m in reversed(thread["messages"]):
-        who = "Mod team" if m["mod"] else "Member"
-        text = plain(m["text"]).replace("\n", "\n> ")
-        block = f"**{who}**\n> {text}"
-        if len(block) > room:
-            if not lines:
-                lines.append(block[:room] + "…")
-            break
-        lines.append(block)
-        room -= len(block) + 2
-    data.description = "\n\n".join(reversed(lines))
+    latest = thread["messages"][-1]
+    body = " ".join(plain(latest["text"]).split())
+    data.description = "> " + (body[:540]+"…" if len(body)>540 else body)
     for item in thread.get("context", [])[:2]:
         how = "Linked" if item["linked"] else "Possible match"
-        kind = "post" if item["id"].startswith("t3_") else "comment"
-        data.add_field(name=f'{how} • {kind} • {item["status"]}',
-                       value=(plain(item["label"])[:450] + item.get("history", "")) or "No preview", inline=False)
-    draft = None
-    if thread["canReply"]:
-        draft = draft_for(thread) or (ASK_LINK if offer_link_request(thread) else None)
-    if draft:
-        data.add_field(name="Suggested reply", value=draft, inline=False)
-    data.set_footer(text="Edit before sending" if draft else "Awaiting reply" if thread["canReply"] else "Read only")
-    return data, draft
+        post = item["id"].startswith("t3_")
+        label = plain(item["label"])[:300] or "Read item"
+        if post and re.fullmatch("t3_[a-z0-9]+",item["id"]):
+            label = f"[{label}](https://redd.it/{item['id'][3:]})"
+        elif item.get("path"):
+            label = f"[{label}](https://www.reddit.com{item['path']})"
+        data.add_field(name=f'{how} • {item["status"]}', value=label+item.get("history",""), inline=False)
+    plan = plan_for(thread)
+    data.add_field(name="Mod note", value=plan.why, inline=False)
+    if plan.draft:
+        data.add_field(name="Suggested reply", value=plan.draft, inline=False)
+    note = ("Approve alone leaves mail open" if plan.post else "Close archives without a reply" if plan.close
+            else "Edit before sending" if plan.draft else "Awaiting reply" if thread["canReply"] else "Read only")
+    data.set_footer(text=note)
+    return data, plan.draft
+
+
+def fingerprint(cid, revision, draft):
+    return hashlib.sha256(repr((cid,revision,draft)).encode()).hexdigest()[:20]
+
+
+class Decision(discord.ui.DynamicItem[discord.ui.Button],
+               template=r"case:(?P<op>close|approve|explain|restore):(?P<tag>[0-9a-f]{20})"):
+    def __init__(self, op, tag):
+        label = {"close":"Close", "approve":"Approve", "explain":"Reply + close",
+                 "restore":"Approve + reply + close"}[op]
+        style = discord.ButtonStyle.success if op in ("approve","restore") else discord.ButtonStyle.primary
+        super().__init__(discord.ui.Button(label=label,style=style,custom_id=f"case:{op}:{tag}",row=0))
+        self.op, self.tag = op, tag
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match, /):
+        return cls(match["op"], match["tag"])
+
+    async def callback(self, interaction):
+        await interaction.client.mail_cards.decide(interaction, self.op, self.tag)
+
+
+class DecisionReply(discord.ui.Modal):
+    def __init__(self, cards, owner, mid, op, tag, draft):
+        super().__init__(title="Approve, reply and close" if op=="restore" else "Reply and close", timeout=300)
+        self.cards, self.owner, self.mid, self.op, self.tag = cards, owner, mid, op, tag
+        self.body = discord.ui.TextInput(label="Submit sends as the mod team", max_length=1800,
+                                         style=discord.TextStyle.paragraph,default=draft)
+        self.add_item(self.body)
+
+    async def on_submit(self, interaction):
+        if interaction.user.id != self.owner or not self.body.value.strip():
+            await interaction.response.send_message("Reopen the latest card.",ephemeral=True)
+            return
+        await self.cards.decide(interaction,self.op,self.tag,mid=self.mid,body=self.body.value.strip())
 
 
 logger = logging.getLogger("reddit_mod_from_discord")
@@ -81,20 +113,98 @@ class MailCards:
         self.bot = bot
         self.lock = asyncio.Lock()
 
-    def view(self, *, reply=True, draft=True):
+    def view(self, *, reply=True, draft=True, plan=None, tag=None):
         view = discord.ui.View(timeout=None)
+        actions = plan and (plan.post or plan.close)
+        if actions:
+            for op in (("approve","restore") if plan.post else ("close","explain")):
+                view.add_item(Decision(op,tag))
         if reply:
-            button = discord.ui.Button(label="Reply", custom_id="inbox:reply", style=discord.ButtonStyle.primary)
+            button = discord.ui.Button(label="Reply", custom_id="inbox:reply", row=1 if actions else 0)
             button.callback = self.compose
             view.add_item(button)
-            if draft:
+            if draft and not actions:
                 button = discord.ui.Button(label="Edit suggestion", custom_id="inbox:draft")
                 button.callback = self.compose
                 view.add_item(button)
-        button = discord.ui.Button(label="Conversation", custom_id="inbox:open")
+        button = discord.ui.Button(label="Conversation", custom_id="inbox:open", row=1 if actions else 0)
         button.callback = self.open
         view.add_item(button)
         return view
+
+    async def decide(self, interaction, op, tag, *, mid=None, body=None):
+        owner = interaction.user.id
+        modal = op in ("explain","restore") and body is None
+        if not modal:
+            await interaction.response.defer(ephemeral=True,thinking=True)
+        if mid is None and interaction.message and interaction.message.author.id==self.bot.user.id:
+            mid = interaction.message.id
+        message = "This card changed or is unavailable. Open the latest conversation."
+        try:
+            for r in self.bot._get_runtimes_for_guild(interaction.guild_id or 0):
+                cfg = r.settings
+                if (not mid or interaction.channel_id != cfg.discord_mail_channel_id or
+                        resolve(self.bot,interaction,cfg.reddit_subreddit,owner) is not r):
+                    continue
+                cid = await self.bot.store.mail_for_card(r.setup_id,mid)
+                row = await self.bot.store.mail_card(r.setup_id,cid) if cid else None
+                if (not row or row["card"] != mid or row["answered"] or not row["revision"] or
+                        fingerprint(cid,row["revision"],row["suggestion"]) != tag):
+                    continue
+                if modal:
+                    await interaction.response.send_modal(DecisionReply(self,owner,mid,op,tag,row["suggestion"]))
+                    return
+                token = acting_discord_user.set(owner)
+                try:
+                    message = await self.apply_decision(r,interaction.guild,cid,row,op,body)
+                finally:
+                    acting_discord_user.reset(token)
+                break
+        except Exception:
+            logger.warning("Inbox action could not be confirmed")
+            message = "Couldn’t verify the outcome. Check Conversation before retrying."
+        send = interaction.response.send_message if modal else interaction.followup.send
+        await send(message,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
+
+    async def apply_decision(self, runtime, guild, cid, row, op, body):
+        thread = await runtime.reddit.open_mail(cid)
+        await add_history(self.bot.store,runtime.setup_id,thread)
+        plan = plan_for(thread)
+        approve = op in ("approve","restore")
+        if (not thread["canReply"] or thread["revision"] != row["revision"] or
+                plan.draft != row["suggestion"] or not (plan.post if approve else plan.close) or
+                bool(body) != (op in ("restore","explain"))):
+            return "The conversation or post changed. No action taken."
+        result = await runtime.reddit.resolve_mail(cid, row["revision"], close=op!="approve",
+                                                   body=body,post=plan.post if approve else None)
+        done = [label for key,label in [("approved","Approved"),("sent","Replied"),("closed","Closed")]
+                if result.get(key)]
+        if not done:
+            return "No action confirmed. Check the conversation before retrying."
+        label = " · ".join(done)
+        try:
+            if result.get("sent") or result.get("closed"):
+                await self.answered(runtime,guild,cid,row["event"],label)
+                if not result.get("closed"):
+                    return "Reply sent. Archive unconfirmed. Don’t resend."
+            elif result.get("approved"):
+                await self.refresh(runtime,guild,cid,row)
+                label += ". Mail stays open."
+        except Exception:
+            label += ". Card refresh failed. Check Conversation."
+        return label
+
+    async def refresh(self,runtime,guild,cid,row):
+        async with self.lock:
+            current = await self.bot.store.mail_card(runtime.setup_id,cid)
+            if not current or current["answered"] or current["revision"]!=row["revision"]:
+                return
+            channel = guild.get_channel(runtime.settings.discord_mail_channel_id)
+            card = await channel.fetch_message(row["card"])
+            data,view,revision,draft = await self.content(runtime,guild,channel,cid,row["event"],card.embeds[0].timestamp)
+            await card.edit(embed=data,view=view,allowed_mentions=discord.AllowedMentions.none())
+            await self.bot.store.save_mail_card(runtime.setup_id,cid,row["event"],row["source"],row["card"],
+                                                revision=revision,suggestion=draft)
 
     async def compose(self, interaction):
         message = interaction.message
@@ -136,7 +246,8 @@ class MailCards:
         await add_history(self.bot.store, runtime.setup_id, thread)
         embed, draft = inbox_embed(cfg.reddit_subreddit, thread, created)
         revision = thread["revision"] if thread["canReply"] else None
-        return embed, self.view(reply=bool(revision), draft=bool(draft)), revision, draft
+        return embed, self.view(reply=bool(revision), draft=bool(draft), plan=plan_for(thread),
+                                tag=fingerprint(cid,revision,draft)), revision, draft
 
     async def open(self, interaction):
         message = interaction.message
@@ -212,7 +323,7 @@ class MailCards:
                                                     revision=revision, suggestion=draft)
         return True
 
-    async def answered(self, runtime, guild, cid, previous_event):
+    async def answered(self, runtime, guild, cid, previous_event, label="Replied"):
         if not guild or not previous_event:
             return
         async with self.lock:
@@ -222,7 +333,7 @@ class MailCards:
             channel = guild.get_channel(runtime.settings.discord_mail_channel_id)
             if channel:
                 card = channel.get_partial_message(old["card"])
-                data = discord.Embed(title="Replied", description=f"r/{runtime.settings.reddit_subreddit}",
+                data = discord.Embed(title=label, description=f"r/{runtime.settings.reddit_subreddit}",
                                      colour=discord.Colour.green())
                 await card.edit(embed=data, view=self.view(reply=False))
                 await self.bot.store.mark_mail_answered(runtime.setup_id, cid, previous_event)
