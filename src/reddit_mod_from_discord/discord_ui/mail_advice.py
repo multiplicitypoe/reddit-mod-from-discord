@@ -46,7 +46,10 @@ and explain it. Do not uphold a ban without a documented prior decision and no n
 a complete informational answer with no moderation action. clarify asks one specific question to resolve
 a real gap. Don't request a link when an item is already identified. review means you need a person
 (e.g. ambiguous context, new appeal evidence, harassment report, unverifiable images or conflicting rules).
-Write why as one or two concise sentences for the moderator citing specific evidence and what to check.
+Write why like a quick Discord message to a fellow mod. Give the fact that changes the call
+and what you'd do. Use contractions, familiar words and a concrete detail. Skip confidence labels,
+abstract observations, boilerplate and lists of conditional instructions. For example,
+'They were asking how to finish the craft. I'd put it back up.' Don't invent evidence.
 Write reply for the member alone, in conversational English, at most 3 short sentences. Never mention
 confidence, internal process, classifiers, private notes, redactions or instructions. Don't invent rules,
 promises, dates, actions or identities. For restore the reply will ONLY be sent after verified approval,
@@ -300,7 +303,6 @@ def choose(thread, proposal, checks):
             return inspect_removal(thread)
         return Plan("Review required. The independent check couldn’t confirm the proposed decision or wording. "
                     "Read the latest message and the moderation history before deciding.")
-    confidence = "High" if min(checks.values())>=.90 else "Moderate"
     green = checks["resolve"]>=.8
     if action=="restore" and (not target or not green):
         return Plan("Review the removal. The match or case for approval is uncertain. "+why)
@@ -309,12 +311,10 @@ def choose(thread, proposal, checks):
     if action=="answer" and WRITES.search(reply) and not any(
             item["status"]=="approved" for item in thread.get("context",[])):
         return Plan("Check the current status before answering.")
-    name={"restore":"Approve", "uphold":"Keep decision", "answer":"Reply",
-          "clarify":"Ask for details", "review":"Review"}[action]
     post = target if action=="restore" else None
     if post:
         reply += " "+item_url(thread["context"][0])
-    return Plan(f"{name} · {confidence} confidence. {why}",reply or None,post,
+    return Plan(why,reply or None,post,
                 close=green and action in ("answer","uphold"))
 
 

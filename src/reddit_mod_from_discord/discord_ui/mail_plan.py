@@ -118,33 +118,26 @@ def clear_outcome(thread):
     items = thread.get("context", [])
     if restricted(thread):
         member = thread.get("member", "")
-        profile = (
-            f"[Check recent comments](https://www.reddit.com/user/{member}/comments/). "
-            if re.fullmatch(r"[a-zA-Z0-9_-]{3,20}", member)
-            else "Review recent conduct. "
-        )
-        pattern=thread.get("visibility")
+        recent = (f"[their recent comments](https://www.reddit.com/user/{member}/comments/)"
+                  if re.fullmatch(r"[a-zA-Z0-9_-]{3,20}", member) else "their recent comments")
         rules=thread.get("accountRules")
-        kinds={"conduct":"repeated rule violations", "evasion":"ban-evasion match", "other":"another account rule"}
-        why="A previous removal matched an account rule. "
-        if rules:
-            why="Active local filter for " + ", ".join(kinds[k] for k in rules) + ". "
+        pattern=thread.get("visibility")
+        if rules and "evasion" in rules:
+            why=("They’re on our ban evasion list. I’d leave it in place if they’re still going after people. "
+                 f"Here are {recent}. Please keep the flag private.")
+        elif rules and "conduct" in rules:
+            why=("We’re still filtering their comments for repeated rule breaks. It won’t wear off. "
+                 f"I’d look at {recent} before lifting it.")
+        elif rules:
+            why=f"AutoMod’s still catching everything they post here. I’d check {recent} before lifting it."
         elif rules==[]:
-            why="Past account removal. No current match in the checked lists. "
-        elif pattern and pattern.get("evasion"):
-            why="Past ban-evasion match. Current list unavailable. "
-        if pattern:
-            why+=f"AutoMod caught {len(pattern['ids'])} of {pattern['total']} recent items. "
-        examples=list((thread.get("examples") or {}).values())
-        if rules and "conduct" in rules and len(examples)==1 and re.fullmatch(
-                r"(?i)\s*(?:test(?:ing)?|test comment)[.!? ]*",examples[0]):
-            return Plan(why + "The test confirms the filter still applies. It tells us nothing about current "
-                        "conduct. Review the comments behind the restriction before deciding. " + profile,
-                        archive_first=True)
-        return Plan(why + profile +
-                    "Keep the match private. If abuse continues, keep the filter and close silently. "
-                    "If conduct improved, consider lifting the filter before inviting a retry.",
-                    archive_first=True)
+            why="AutoMod caught them before, but I couldn’t find them on our current lists. Check their latest removal."
+        elif pattern:
+            why=f"Our ban-evasion rule caught {len(pattern['ids'])} of {pattern['total']} recent items. " if pattern.get("evasion") else "AutoMod caught them before. "
+            why+=f"I couldn’t verify the current list. Here are {recent}."
+        else:
+            why=f"Our filter caught this one. I’d check {recent} and make sure it’s off before asking them to try again."
+        return Plan(why,archive_first=True)
     messages = thread.get("messages", [])
     last = messages[-1]["text"] if messages and not messages[-1]["mod"] else ""
     ban = thread.get("appealInfo") or {}

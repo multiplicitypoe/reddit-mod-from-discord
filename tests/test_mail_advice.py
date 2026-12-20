@@ -298,6 +298,6 @@ def test_a_test_message_does_not_demonstrate_improved_conduct():
     t=sample()
     t.update(accountRules=["conduct"],examples={"t1_a":"Testing!"})
     plan=m.clear_outcome(t)
-    assert "tells us nothing" in plan.why and not plan.draft and not plan.post
+    assert "won’t wear off" in plan.why and not plan.draft and not plan.post
     t["examples"]["t1_a"]="A legitimate question about a test."
-    assert "tells us nothing" not in m.clear_outcome(t).why
+    assert m.clear_outcome(t).why==plan.why
