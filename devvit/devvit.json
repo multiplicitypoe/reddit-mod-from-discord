@@ -24,6 +24,7 @@
     }
   },
   "triggers": {
+    "onModAction": "/internal/triggers/on-mod-action",
     "onModMail": "/internal/triggers/on-mod-mail",
     "onPostReport": "/internal/triggers/on-post-report",
     "onCommentReport": "/internal/triggers/on-comment-report"

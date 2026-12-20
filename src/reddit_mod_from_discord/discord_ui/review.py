@@ -12,8 +12,8 @@ from .held import candidates
 
 log = logging.getLogger(__name__)
 _ID = re.compile(r"t3_[a-z0-9]{1,20}")
-_SIGNAL = re.compile(r"(removed|game|replies):(t3_[a-z0-9]{1,20})")
-_LABEL = {"removed": "Check removal", "game": "Check game", "replies": "Check replies"}
+_SIGNAL = re.compile(r"(removed|replies):(t3_[a-z0-9]{1,20})")
+_LABEL = {"removed": "Check removal", "replies": "Check replies"}
 _HELD = {"automod_filtered", "reddit"}
 
 
@@ -60,7 +60,7 @@ def _describe(item, state):
     hidden = state.get("removed") or category
     if action == "removed" and hidden and not state.get("approved"):
         return _LABEL[action]
-    if not hidden and action in {"game", "replies"}:
+    if not hidden and action == "replies":
         return _LABEL[action]
     return ""
 
