@@ -886,8 +886,12 @@ def _truncate_select_label(text: str, max_len: int = 100) -> str:
     return text[: max(0, max_len - 3)] + "..."
 
 
-def reason_form(view,ref,reason_set,reason):
+def reason_form(view,ref,reason_set,reason,*,suggested=False):
     p=view.payload
+    if (suggested and p.kind=="submission" and p.subreddit.casefold()=="pathofexile"
+            and reason.key=="4" and (p.advice or {}).get("redirect")):
+        from dataclasses import replace
+        reason=replace(reason,text="Hey! This looks like a Path of Exile 2 post. Could you repost it in r/PathOfExile2? We keep this sub focused on Path of Exile 1 under [Rule 4](https://www.reddit.com/r/pathofexile/wiki/rules/#wiki_4._content_must_feature_path_of_exile_1).")
     body=render_removal_message(reason_set,reason,kind=p.kind,subreddit_name=p.subreddit,
                                 title=p.title or p.fullname,url=p.permalink)
     if p.kind=="submission":
@@ -1231,7 +1235,7 @@ class ReportView(discord.ui.View):
             except Exception:
                 reason=None
             if reason:
-                await interaction.response.send_modal(reason_form(self,ref,reason_set,reason))
+                await interaction.response.send_modal(reason_form(self,ref,reason_set,reason,suggested=True))
                 return
         await interaction.response.defer(ephemeral=True,thinking=True)
         await show_reasons(interaction,self,ref)
