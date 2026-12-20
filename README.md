@@ -2,10 +2,6 @@
 
 A Discord bot that lets a mod team moderate a subreddit without leaving Discord. Each reported post or comment shows up in the mod channel as one message, with the content, the report reasons, and buttons. Pressing a button takes the action on Reddit and updates the message to show who did it.
 
-![A reported comment as it arrives in the mod channel, and the same message after a mod pressed Remove](docs/alert.png)
-
-The card at the top of each message is the bot's own output. The rest is redrawn to look like Discord.
-
 From the message, a mod can:
 
 - Approve, remove, mark as spam, or lock the item.
@@ -18,15 +14,9 @@ The message also shows the item's status and any mod log entries for it. Buttons
 
 ## Removal reasons
 
-Removal reasons come from the subreddit's Toolbox removal reasons, or from the subreddit rules if it has none. Choose More actions, then Removal reason…, and pick one from the list.
+Choose **Remove + reason** to select a notice. When the filter or report points to one rule, tap that rule on the card to preview it. If several templates share the number, the shortcut also checks the title. Use **More actions** to choose another reason, remove silently, mark spam, lock the item or reply without removing it.
 
-![The removal reason list open, showing the Toolbox reasons for the subreddit](docs/removal-reasons.png)
-
-Pressing Send on a post opens a form with the reason already written out, using the Toolbox header and footer. Edit anything before you submit. Submitting removes the post and sends the message as the subreddit. On a comment, Send opens the Reply form instead, with the reason text filled in.
-
-![The Removal Message form, filled in from the selected Toolbox reason](docs/removal-form.png)
-
-The message text is the bot's own output from a sample Toolbox config. The Discord layout around it is redrawn.
+Edit the reason before submitting. A post notice includes the standard Toolbox intro and footer. A comment reply never locks the parent post. The card shows the result when Reddit confirms the action. Open the item to see the whole discussion, including the parent of a reported comment. **Mark Unhandled** brings the full preview back.
 
 ## Feedback megathread
 

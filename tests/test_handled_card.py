@@ -60,7 +60,10 @@ def labels(view):
 def test_an_open_alert_keeps_its_full_toolset():
     shown = labels(view_for())
     assert "Approve" in shown
-    assert "Remove" in shown
+    assert "Remove + reason…" in shown
+    assert not {"Spam","Lock","Remove"} & set(shown)
+    menu=next(x for x in view_for().children if isinstance(x,discord.ui.Select))
+    assert {"spam","silent","lock","reply","removal_reason"} <= {o.value for o in menu.options}
     assert "Mark Handled" in shown
     assert "Mark Unhandled" not in shown
 
@@ -312,7 +315,7 @@ def test_reason_menu_reopens_after_restart_without_replaying_selection():
             assert expired_menu(i)==123
             await RedditModBot.on_interaction(bot,i)
             fresh=i.edit_original_response.await_args.kwargs['view']
-            assert fresh.selected_index is None and fresh.open_button.disabled
+            assert fresh.select and fresh.reasons == reasons.reasons
         user.roles=[]
         await RedditModBot.on_interaction(bot,i)
         assert "view" not in i.edit_original_response.await_args.kwargs
@@ -329,10 +332,10 @@ def test_short_hold_shortcut_only_previews_the_matching_reason():
     from types import SimpleNamespace as Obj
     from unittest.mock import AsyncMock
     from reddit_mod_from_discord.removal_reasons import RemovalReason, RemovalReasonSet
-    cfg = dict(review_reason="Review",removed_by_category="reddit",removed=True)
-    assert "Short question?" in labels(view_for(**cfg))
-    for patch in [dict(handled=True),dict(snippet='x'*200),dict(num_comments=10),dict(kind="comment"),dict(approved=True,removed_by_category=None)]:
-        assert "Short question?" not in labels(view_for(**{**cfg,**patch}))
+    cfg = dict(review_reason="Review",removed_by_category="reddit",removed=True,title="How do I equip this?")
+    assert "Remove · Rule 8a" in labels(view_for(**cfg))
+    for patch in [dict(handled=True),dict(snippet='x'*300),dict(num_comments=10),dict(kind="comment"),dict(title="A short rant")]:
+        assert "Remove · Rule 8a" not in labels(view_for(**{**cfg,**patch}))
 
     async def run():
         service = AsyncMock()
@@ -344,12 +347,12 @@ def test_short_hold_shortcut_only_previews_the_matching_reason():
         other = RemovalReason("8a","Something else","Other rule",True,False)
         for rows,idx in [([other],None),([r,r],None),([other]*26+[r],26)]:
             service.fetch_removal_reasons.return_value = RemovalReasonSet("toolbox_wiki","","",rows)
-            await view._question_preview(i)
-            picker = i.edit_original_response.await_args.kwargs["view"]
-            assert picker.selected_index==idx
+            await view._preview(i)
             if idx:
-                assert picker.page==1
-                assert "pinned thread" in picker.build_embed().description
+                form=i.response.send_modal.await_args.args[0]
+                assert "pinned thread" in form.body.default
+            else:
+                assert i.edit_original_response.await_args.kwargs["view"].reasons==rows
             service.remove_item.assert_not_awaited()
             service.send_removal_message.assert_not_awaited()
     asyncio.run(run())
@@ -380,17 +383,18 @@ def test_notice_receipt_stale_card_and_duplicate_submit(tmp_path):
                 if category=="timeout":
                     service.send_removal_message.side_effect=TimeoutError()
                 async def submit():
-                    i=Obj(guild_id=55,channel_id=42,response=AsyncMock(),edit_original_response=AsyncMock(),user="mod")
+                    i=Obj(guild_id=55,channel_id=42,response=AsyncMock(),followup=AsyncMock(),edit_original_response=AsyncMock(),user="mod")
                     modal=RemovalMessageModal(view,MessageRef(idx,42,55))
                     modal.body._value="Please read the rules"
                     await modal.on_submit(i)
-                    i.response.send_message.assert_awaited_once()
-                    return i.edit_original_response.await_args.kwargs["content"]
+                    i.response.defer.assert_awaited_once_with()
+                    return i.followup.send.await_args.args[0] if i.followup.send.await_count else ""
                 results=await asyncio.gather(submit(),submit())
                 assert service.send_removal_message.await_count == (0 if category=="stale" else 1)
                 assert p.handled == (category=="moderator")
                 if category == "moderator":
-                    assert any("Removed and notice sent." in r for r in results)
+                    assert results.count("")==1
+                    service.set_ignore_reports.assert_awaited_once_with(p.fullname,True)
                 if category in (None,"automod_filtered"):
                     assert any("unconfirmed" in r for r in results)
                 if category == "timeout":
@@ -421,17 +425,15 @@ def test_comment_review_targets_reply_and_uses_editable_reason():
         api.fetch_removal_reasons.return_value=RemovalReasonSet("toolbox_wiki","","",[
             RemovalReason("3b","Be Kind Rule","The conduct rule",True,True)])
         view=ReportView(p,store,api,{1})
-        assert {"Approve","Remove + reply","Open comment"} <= set(labels(view))
+        assert {"Approve","Remove · Rule 3b","Open comment"} <= set(labels(view))
         assert "/c/?context=" in build_report_embed(p).url
         view._ensure_mod=AsyncMock(return_value=True)
         view.ensure_mod_from_modal=AsyncMock(return_value=True)
         view.complete_modal_action=AsyncMock()
         i=Obj(message=Obj(id=42,channel=Obj(id=3),edit=AsyncMock()),guild=Obj(id=2),
               guild_id=2,channel_id=3,response=AsyncMock(),edit_original_response=AsyncMock())
-        await view._comment_preview(i)
-        picker=i.edit_original_response.await_args.kwargs["view"]
-        assert picker.selected_index==0
-        await picker.open_button.callback(i)
+        i.followup=AsyncMock()
+        await view._preview(i)
         modal=i.response.send_modal.await_args.args[0]
         assert isinstance(modal,ReplyModal) and modal.body.default=="The conduct rule"
         modal.body._value="Edited reply"
@@ -443,4 +445,25 @@ def test_comment_review_targets_reply_and_uses_editable_reason():
         await modal.on_submit(i)
         api.remove_item.assert_awaited_once_with("t1_c",spam=False)
         api.reply.assert_awaited_once_with(fullname="t1_c",body="Edited reply",sticky=False,lock=False)
+    asyncio.run(run())
+
+
+def test_mobile_rule_preview_and_compact_receipt():
+    from reddit_mod_from_discord.discord_ui.report_view import build_report_message,reason_form,ReplyModal,MessageRef
+    from reddit_mod_from_discord.removal_reasons import RemovalReasonSet,RemovalReason
+    from types import SimpleNamespace as Obj
+    async def run():
+        p=payload(title="You are idiots",snippet="A short angry post",created_utc=123)
+        view=ReportView(p,None,Obj(settings=Obj(devvit_removal_messages=True)),{1})
+        assert "Remove · Rule 3b" in labels(view) and "Remove · Rule 8a" not in labels(view)
+        ref=MessageRef(1,2,3)
+        reason=RemovalReason("3b","Be Kind Rule","Public text",True,True)
+        form=reason_form(view,ref,RemovalReasonSet("toolbox_wiki","Intro","Footer",[reason]),reason)
+        assert form.children[0].default=="Public text" and form.title_text not in form.children
+        keep=ReplyModal(view,ref)
+        assert len(keep.children)==1 and not keep.remove_first
+        assert "<t:123:R>" in build_report_message(p)[0][0].description
+        p.handled=True
+        embeds,file=build_report_message(p)
+        assert not file and p.title in embeds[0].description
     asyncio.run(run())

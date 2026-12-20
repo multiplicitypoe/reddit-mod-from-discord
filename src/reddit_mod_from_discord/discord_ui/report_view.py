@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 
 import discord
 
+from .queue_guidance import RULES, rule_hint, matching_reason
 from reddit_mod_from_discord.discord_ui.reddit_card import render_reddit_card
 from reddit_mod_from_discord.models import ReportViewPayload
 from reddit_mod_from_discord.acting import acting_discord_user
@@ -77,21 +78,6 @@ def _format_timestamp(ts: float) -> str:
     dt = datetime.fromtimestamp(ts, tz=timezone.utc)
     return dt.strftime("%Y-%m-%d %H:%M UTC")
 
-
-def _relative_age(ts: float) -> str:
-    if ts <= 0:
-        return "unknown"
-    delta = max(0, int(time.time() - ts))
-    if delta < 60:
-        return "just now"
-    if delta < 3600:
-        minutes = delta // 60
-        return f"{minutes}m ago"
-    if delta < 86400:
-        hours = delta // 3600
-        return f"{hours}h ago"
-    days = delta // 86400
-    return f"{days}d ago"
 
 _REPORT_COUNT_RE = re.compile(r"^(?P<reason>.*) x(?P<count>\d+)$")
 _LEGACY_REPORT_LINE_RE = re.compile(
@@ -354,6 +340,12 @@ def build_report_embed(payload: ReportViewPayload, *, has_card: bool = False) ->
     title = f"{label} {thing_label} in /r/{subreddit} by {author}"
     embed = discord.Embed(title=_truncate(title, 256), color=color, url=embed_url)
     summary = _escape_discord_text(payload.title if payload.title else thing_label)
+    if payload.handled:
+        item = payload.title if payload.kind=="submission" else payload.snippet
+        last = _format_audit_log_line(_normalize_audit_log_entry(payload.action_log[-1])) if payload.action_log else "Marked handled"
+        embed.title = f"Handled · r/{subreddit} · u/{author}"[:250]
+        embed.description = _truncate(_escape_discord_text(" ".join((item or "").split())),145)+"\n"+_truncate(last,320)
+        return embed
     status: list[str] = []
     if payload.approved:
         status.append("approved")
@@ -365,8 +357,6 @@ def build_report_embed(payload: ReportViewPayload, *, has_card: bool = False) ->
         status.append("locked")
     if payload.reports_ignored:
         status.append("ignored")
-    if payload.handled:
-        status.append("handled")
     if status:
         status_value = ", ".join(status)
     else:
@@ -460,8 +450,18 @@ def build_report_embed(payload: ReportViewPayload, *, has_card: bool = False) ->
     if not report_lines:
         report_lines = ["No report reason text returned by Reddit."]
     total = payload.num_reports
-    if payload.review_reason:
-        embed.add_field(name="Suggested action" if payload.kind=="comment" else "Why this came up", value=payload.review_reason, inline=False)
+    key=rule_hint(payload)
+    if key:
+        guidance=f"Rule {key} · {RULES[key][1]}"
+        if payload.kind=="comment" and payload.review_reason and "Other comments" in payload.review_reason:
+            guidance="Other replies here were removed. "+guidance
+    elif payload.review_reason and "Check the filter in the audit log" not in payload.review_reason:
+        guidance=payload.review_reason
+    elif payload.held_by:
+        guidance="Check the hold below. Approve if the filter caught a legitimate contribution."
+    else:
+        guidance="Review the reported text in context. Approve if the report doesn’t apply."
+    embed.add_field(name="Suggested action",value=guidance,inline=False)
     if not payload.review_reason or total > 0 or all_reports:
         embed.add_field(
             name="Report reasons" + (f" ({total} report{'s' if total > 1 else ''})" if total > 0 else ""),
@@ -483,7 +483,7 @@ def build_report_embed(payload: ReportViewPayload, *, has_card: bool = False) ->
     embed.add_field(name="Status", value=status_value, inline=False)
 
     if payload.created_utc > 0:
-        embed.set_footer(text=f"Posted {_relative_age(payload.created_utc)}")
+        embed.description=(embed.description or "")+f"\nPosted <t:{int(payload.created_utc)}:R>"
     return embed
 
 
@@ -548,7 +548,7 @@ def build_report_message(payload: ReportViewPayload) -> tuple[list[discord.Embed
     looked like two separate things rather than one card. A bare
     attachment that no embed references renders full-width, above every
     embed in the message: still content-first, just not framed."""
-    attachment = build_report_attachment(payload)
+    attachment = None if payload.handled else build_report_attachment(payload)
     embed = build_report_embed(payload, has_card=attachment is not None)
     return [embed], attachment
 
@@ -595,7 +595,7 @@ class BanModal(discord.ui.Modal, title="Ban User"):
     async def on_submit(self, interaction: discord.Interaction) -> None:
         if not await self._view.ensure_mod_from_modal(interaction):
             return
-        await interaction.response.defer(ephemeral=True, thinking=True)
+        await interaction.response.defer()
 
         raw_duration = str(self.duration_days.value or "").strip()
         duration_days: int | None = None
@@ -693,65 +693,60 @@ class RemovalMessageModal(discord.ui.Modal, title="Removal Message"):
         message_ref: MessageRef,
         *,
         default_title: str | None = None,
-        default_mod_note: str | None = None,
         default_body: str | None = None,
+        template=None,
     ) -> None:
         super().__init__(custom_id=_menu_id(self, message_ref))
         self._view = view
         self._message_ref = message_ref
-        if default_title is not None:
-            self.title_text.default = str(default_title)[:50]
-        if default_mod_note is not None:
-            self.mod_note.default = str(default_mod_note)[:250]
-        if default_body is not None:
-            self.body.default = str(default_body)[:4000]
+        self.template=template
+        self.title=f"Remove · {default_title or 'notice'} · u/{view.payload.author}"[:45]
+        self.title_text.default=(default_title or "")[:50]
+        self.remove_item(self.mod_note)
+        self.remove_item(self.title_text)
+        self.body.label="Remove post & send public notice"
+        if template:
+            default_body=template[1].text
+            self.body.label="Notice · standard intro and footer added"
+        self.body.default=(default_body or "")[:4000]
+        if not getattr(getattr(view.reddit,"settings",None),"devvit_removal_messages",False):
+            self.add_item(self.title_text)
+        self.add_item(self.mod_note)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         if not await self._view.ensure_mod_from_modal(interaction):
             return
-        payload = self._view.payload
-        target = _escape_discord_text(_truncate(payload.title or payload.fullname, 90))
-        # If Discord never confirms the acknowledgement, do not act.
-        await interaction.response.send_message(
-            f"**{target}**\nChecking the card before sending…", ephemeral=True,
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
-        body = str(self.body.value or "").strip()
+        await interaction.response.defer()
+        payload=self._view.payload
+        body=str(self.body.value or "").strip()
         if not body:
-            await interaction.edit_original_response(content="Message body is required.")
+            await self._view._notify_failure(interaction,"A message is required.")
             return
-
-        action_start = time.monotonic()
+        if self.template:
+            from dataclasses import replace
+            reasons,reason=self.template
+            body=render_removal_message(reasons,replace(reason,text=body),kind=payload.kind,
+                                        subreddit_name=payload.subreddit,title=payload.title or payload.fullname,
+                                        url=payload.permalink)
+        if len(body)>4000:
+            await self._view._notify_failure(interaction,"The full notice exceeds 4,000 characters. Nothing sent.")
+            return
+        start=time.monotonic()
         try:
-            if not await self._view.reserve_notice(interaction, self._message_ref):
+            if not await self._view.reserve_notice(interaction,self._message_ref):
                 return
             await self._view.reddit.send_removal_message(
-                fullname=self._view.payload.fullname,
-                message_body=body,
-                message_title=str(self.title_text.value or "").strip(),
-                mod_note=str(self.mod_note.value or "").strip(),
-                public_as_subreddit=True,
-            )
+                fullname=payload.fullname,message_body=body,message_title=str(self.title_text.value or "").strip(),
+                mod_note=str(self.mod_note.value or "").strip(),public_as_subreddit=True)
         except Exception:
-            logger.exception("Removal message action failed")
-            await interaction.edit_original_response(
-                content="Couldn't confirm the removal and notice. Check Reddit before retrying. Duplicate notices are blocked for a day.")
+            logger.warning("Could not confirm notice")
+            await self._view._notify_failure(interaction,"Couldn't confirm the removal and notice. Check Reddit before retrying.")
             return
-        action_s = time.monotonic() - action_start
-
-        try:
-            await interaction.edit_original_response(
-                content=f"**{target}**\nNotice sent. Checking the removal on Reddit.",
-                allowed_mentions=discord.AllowedMentions.none())
-        except discord.HTTPException:
-            logger.warning("Failed to update removal confirmation")
-        await self._view.complete_modal_action(
-            interaction,
-            self._message_ref,
-            "sent the removal notice",
-            notice=True,
-            action_duration_s=action_s,
-        )
+        await self._view.ignore_after_notice(interaction)
+        label=self.template[1].key if self.template else None
+        await self._view.complete_modal_action(interaction,self._message_ref,
+            "sent the removal notice"+(f" · Rule {label}" if label else ""),notice=True,
+            action_duration_s=time.monotonic()-start)
 
 
 class ModmailModal(discord.ui.Modal, title="Send Modmail"):
@@ -783,7 +778,7 @@ class ModmailModal(discord.ui.Modal, title="Send Modmail"):
     async def on_submit(self, interaction: discord.Interaction) -> None:
         if not await self._view.ensure_mod_from_modal(interaction):
             return
-        await interaction.response.defer(ephemeral=True, thinking=True)
+        await interaction.response.defer()
 
         recipient = str(self.recipient.value or "").strip().removeprefix("u/").removeprefix("/u/")
         subject = str(self.subject.value or "").strip()
@@ -822,24 +817,6 @@ class ModmailModal(discord.ui.Modal, title="Send Modmail"):
 
 
 class ReplyModal(discord.ui.Modal, title="Reply"):
-    remove_first = discord.ui.TextInput(
-        label="Remove first? (y/n)",
-        required=False,
-        max_length=1,
-        default="y",
-    )
-    sticky = discord.ui.TextInput(
-        label="Sticky? (posts only) (y/n)",
-        required=False,
-        max_length=1,
-        default="y",
-    )
-    lock = discord.ui.TextInput(
-        label="Lock thread after? (y/n)",
-        required=False,
-        max_length=1,
-        default="n",
-    )
     body = discord.ui.TextInput(
         label="Reply body (sent as mod account)",
         style=discord.TextStyle.paragraph,
@@ -852,45 +829,30 @@ class ReplyModal(discord.ui.Modal, title="Reply"):
         view: "ReportView",
         message_ref: MessageRef,
         *,
-        default_remove_first: str | None = None,
-        default_sticky: str | None = None,
-        default_lock: str | None = None,
         default_body: str | None = None,
+        remove=False,
+        rule=None,
     ) -> None:
-        super().__init__(custom_id=_menu_id(self, message_ref))
-        self._view = view
-        self._message_ref = message_ref
-        if default_remove_first is not None:
-            self.remove_first.default = str(default_remove_first)[:1]
-        if default_sticky is not None:
-            self.sticky.default = str(default_sticky)[:1]
-        if default_lock is not None:
-            self.lock.default = str(default_lock)[:1]
-        if default_body is not None:
-            self.body.default = str(default_body)[:4000]
-
+        super().__init__(custom_id=_menu_id(self,message_ref))
+        self._view=view
+        self._message_ref=message_ref
+        self.remove_first=remove
+        self.rule=rule
+        verb=f"Remove · Rule {rule}" if remove else "Reply only"
+        self.title=f"{verb} · u/{view.payload.author}"[:45]
+        self.body.label="Remove comment & reply publicly" if remove else "Public reply · no removal or lock"
+        if default_body:
+            self.body.default=default_body[:4000]
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         if not await self._view.ensure_mod_from_modal(interaction):
             return
-        await interaction.response.defer(ephemeral=True, thinking=True)
-
-        body = str(self.body.value or "").strip()
+        await interaction.response.defer()
+        body=str(self.body.value or "").strip()
         if not body:
-            await interaction.followup.send("Reply body is required.", ephemeral=True)
+            await self._view._notify_failure(interaction,"Reply body is required.")
             return
-
-        remove_raw = str(self.remove_first.value or "y").strip().lower()
-        sticky_raw = str(self.sticky.value or "y").strip().lower()
-        lock_raw = str(self.lock.value or "n").strip().lower()
-
-        remove_first = remove_raw in {"y", "1", "t"}
-        sticky = sticky_raw in {"y", "1", "t"}
-        lock = lock_raw in {"y", "1", "t"}
-
-        if self._view.payload.kind != "submission":
-            sticky = False
-
+        remove_first=self.remove_first
         action_start = time.monotonic()
         try:
             if remove_first:
@@ -900,31 +862,17 @@ class ReplyModal(discord.ui.Modal, title="Reply"):
             reply_url = await self._view.reddit.reply(
                 fullname=self._view.payload.fullname,
                 body=body,
-                sticky=sticky,
-                lock=lock,
-            )
-            if remove_first:
-                await self._view.reddit.set_ignore_reports(self._view.payload.fullname, True)
+                sticky=False,lock=False)
         except Exception:
-            logger.warning("Could not confirm reply")
-            await interaction.edit_original_response(content="Couldn't confirm the reply. Check the item on Reddit before retrying.")
+            await self._view._notify_failure(interaction,"Couldn't confirm the reply. Check Reddit before retrying.")
             return
-        action_s = time.monotonic() - action_start
-
-        sticky_label = "sticky" if sticky else "no-sticky"
-        lock_label = " + locked" if lock else ""
-        remove_label = "removed + replied" if remove_first else "replied"
+        if remove_first:
+            await self._view.ignore_after_notice(interaction)
+        text=f"removed · Rule {self.rule} · replied" if remove_first else "replied"
         if reply_url:
-            detail = f"[reply]({reply_url}), {sticky_label}{lock_label}"
-        else:
-            detail = f"{sticky_label}{lock_label}"
-        await self._view.complete_modal_action(
-            interaction,
-            self._message_ref,
-            f"{remove_label} ({detail})",
-            notice=remove_first,
-            action_duration_s=action_s,
-        )
+            text+=f" ([reply]({reply_url}))"
+        await self._view.complete_modal_action(interaction,self._message_ref,text,notice=remove_first,
+                                               action_duration_s=time.monotonic()-action_start)
 
 
 def _truncate_select_label(text: str, max_len: int = 100) -> str:
@@ -932,6 +880,17 @@ def _truncate_select_label(text: str, max_len: int = 100) -> str:
     if len(text) <= max_len:
         return text
     return text[: max(0, max_len - 3)] + "..."
+
+
+def reason_form(view,ref,reason_set,reason):
+    p=view.payload
+    body=render_removal_message(reason_set,reason,kind=p.kind,subreddit_name=p.subreddit,
+                                title=p.title or p.fullname,url=p.permalink)
+    if p.kind=="submission":
+        return RemovalMessageModal(view,ref,default_title=f"Rule {reason.key}",default_body=body,
+                                   template=(reason_set,reason) if reason_set.source=="toolbox_wiki" else None)
+    return ReplyModal(view,ref,default_body=reason.text if reason_set.source=="toolbox_wiki" else body,
+                      remove=True,rule=reason.key)
 
 
 class RemovalReasonSelect(discord.ui.Select):
@@ -965,7 +924,6 @@ class RemovalReasonPickerView(discord.ui.View):
         message_ref: MessageRef,
         reason_set: RemovalReasonSet,
         reasons: list[RemovalReason],
-        selected_index: int | None = None,
         page: int = 0,
     ) -> None:
         super().__init__(timeout=10 * 60)
@@ -973,7 +931,6 @@ class RemovalReasonPickerView(discord.ui.View):
         self.message_ref = message_ref
         self.reason_set = reason_set
         self.reasons = reasons
-        self.selected_index = selected_index
         self.page = page
         self.page_size = 25
 
@@ -986,31 +943,9 @@ class RemovalReasonPickerView(discord.ui.View):
 
         self.prev_button.disabled = self.page <= 0
         self.next_button.disabled = (self.page + 1) * self.page_size >= len(self.reasons)
-        self.open_button.disabled = self.selected_index is None
-        self.back_button.disabled = self.selected_index is None
-        if self.report_view.payload.kind == "submission":
-            self.open_button.label = "Send removal message"
-        else:
-            self.open_button.label = "Send reply"
-        if not self.reasons:
-            self.prev_button.disabled = True
-            self.next_button.disabled = True
-            self.open_button.disabled = True
-            self.back_button.disabled = True
-
-        # On the preview screen, paging is confusing; require going "Back to list" first.
-        if self.selected_index is not None:
-            self.prev_button.disabled = True
-            self.next_button.disabled = True
-
-        self.prev_button.label = "Prev page"
-        self.next_button.label = "Next page"
-        self.back_button.label = "Back to list"
-
-    def _disable_all(self) -> None:
-        for child in self.children:
-            if isinstance(child, (discord.ui.Button, discord.ui.Select)):
-                child.disabled = True
+        if len(self.reasons)<=self.page_size:
+            self.remove_item(self.prev_button)
+            self.remove_item(self.next_button)
 
     def build_options(self) -> list[discord.SelectOption]:
         start = self.page * self.page_size
@@ -1043,66 +978,23 @@ class RemovalReasonPickerView(discord.ui.View):
             )
             return embed
 
-        if self.selected_index is None:
-            page_count = max(1, (len(self.reasons) + self.page_size - 1) // self.page_size)
-            embed = discord.Embed(
-                title="Select a removal reason",
-                description=(_escape_discord_text(_truncate(self.report_view.payload.title,120)) +
-                             f"\nSource: {self._source_label()} • Page {self.page + 1}/{page_count}"),
-                color=discord.Color.blurple(),
-            )
-            return embed
+        pages=max(1,(len(self.reasons)+self.page_size-1)//self.page_size)
+        return discord.Embed(title="Choose a reason to edit",
+            description=_escape_discord_text(_truncate(self.report_view.payload.title,120))+
+                        f"\n{self._source_label()} · {self.page+1}/{pages} · Submit to remove and reply",
+            colour=discord.Colour.blurple())
 
-        reason = self.reasons[self.selected_index]
-        payload = self.report_view.payload
-        url = payload.permalink
-        title = payload.title or payload.fullname
-        if payload.kind == "submission":
-            message = render_removal_message(
-                self.reason_set,
-                reason,
-                kind=payload.kind,
-                subreddit_name=payload.subreddit,
-                title=title,
-                url=url,
-            )
-        else:
-            if self.reason_set.source == "subreddit_rules":
-                message = render_removal_message(
-                    self.reason_set,
-                    reason,
-                    kind=payload.kind,
-                    subreddit_name=payload.subreddit,
-                    title=title,
-                    url=url,
-                )
-            else:
-                message = reason.text
-
-        preview = message.strip()
-        if len(preview) > 3800:
-            preview = preview[:3797] + "..."
-        embed = discord.Embed(
-            title=_truncate_select_label(f"{reason.key} — {reason.title}", 256),
-            description=preview or "(empty reason text)",
-            color=discord.Color.blurple(),
-        )
-        embed.set_footer(text=_truncate(self.report_view.payload.title,120) + f" • {self._source_label()}")
-        return embed
-
-    async def select_index(self, interaction: discord.Interaction, idx: int) -> None:
-        if idx < 0 or idx >= len(self.reasons):
-            await interaction.response.send_message("Invalid selection.", ephemeral=True)
+    async def select_index(self, interaction, idx):
+        if not 0<=idx<len(self.reasons):
+            await interaction.response.send_message("Invalid selection.",ephemeral=True)
             return
-        view = RemovalReasonPickerView(
-            report_view=self.report_view,
-            message_ref=self.message_ref,
-            reason_set=self.reason_set,
-            reasons=self.reasons,
-            selected_index=idx,
-            page=self.page,
-        )
-        await interaction.response.edit_message(embed=view.build_embed(), view=view)
+        await interaction.response.send_modal(reason_form(
+            self.report_view,self.message_ref,self.reason_set,self.reasons[idx]))
+        if interaction.message and interaction.message.flags.ephemeral:
+            try:
+                await interaction.message.delete()
+            except discord.HTTPException:
+                pass
 
     @discord.ui.button(label="Prev page", style=discord.ButtonStyle.secondary)
     async def prev_button(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
@@ -1116,7 +1008,6 @@ class RemovalReasonPickerView(discord.ui.View):
             message_ref=self.message_ref,
             reason_set=self.reason_set,
             reasons=self.reasons,
-            selected_index=self.selected_index,
             page=self.page - 1,
         )
         await interaction.response.edit_message(embed=view.build_embed(), view=view)
@@ -1133,84 +1024,17 @@ class RemovalReasonPickerView(discord.ui.View):
             message_ref=self.message_ref,
             reason_set=self.reason_set,
             reasons=self.reasons,
-            selected_index=self.selected_index,
             page=self.page + 1,
         )
         await interaction.response.edit_message(embed=view.build_embed(), view=view)
 
-    @discord.ui.button(label="Back to list", style=discord.ButtonStyle.secondary)
-    async def back_button(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
-        if not await self.report_view._ensure_mod(interaction):
-            return
-        view = RemovalReasonPickerView(
-            report_view=self.report_view,
-            message_ref=self.message_ref,
-            reason_set=self.reason_set,
-            reasons=self.reasons,
-            selected_index=None,
-            page=self.page,
-        )
-        await interaction.response.edit_message(embed=view.build_embed(), view=view)
-
-    @discord.ui.button(label="Send", style=discord.ButtonStyle.success)
-    async def open_button(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
-        if not await self.report_view._ensure_mod(interaction):
-            return
-        if self.selected_index is None:
-            await interaction.response.send_message("Select a reason first.", ephemeral=True)
-            return
-        reason = self.reasons[self.selected_index]
-        payload = self.report_view.payload
-        url = payload.permalink
-        title = payload.title or payload.fullname
-        if payload.kind == "submission":
-            body = render_removal_message(
-                self.reason_set,
-                reason,
-                kind=payload.kind,
-                subreddit_name=payload.subreddit,
-                title=title,
-                url=url,
-            )
-            modal = RemovalMessageModal(
-                self.report_view,
-                self.message_ref,
-                default_title=f"Rule {reason.key}",
-                default_body=body,
-            )
-        else:
-            body = reason.text
-            if self.reason_set.source == "subreddit_rules":
-                body = render_removal_message(
-                    self.reason_set,
-                    reason,
-                    kind=payload.kind,
-                    subreddit_name=payload.subreddit,
-                    title=title,
-                    url=url,
-                )
-            modal = ReplyModal(
-                self.report_view,
-                self.message_ref,
-                default_body=body,
-            )
-        await interaction.response.send_modal(modal)
-
-        # Best-effort cleanup: disable the picker UI once the modal is opened to avoid
-        # leaving interactive controls behind in the ephemeral message.
-        try:
-            if interaction.message is not None:
-                self._disable_all()
-                embed = self.build_embed()
-                embed.set_footer(text="Modal opened. Submit it to send.")
-                await interaction.message.edit(embed=embed, view=self)
-        except Exception:
-            pass
-
 class MoreActionsSelect(discord.ui.Select):
     def __init__(self) -> None:
         options = [
-            discord.SelectOption(label="Reply", value="reply"),
+            discord.SelectOption(label="Reply without removing", value="reply"),
+            discord.SelectOption(label="Remove silently", value="silent"),
+            discord.SelectOption(label="Mark as spam", value="spam"),
+            discord.SelectOption(label="Toggle lock on this item", value="lock"),
             discord.SelectOption(label="Removal reason…", value="removal_reason"),
             discord.SelectOption(label="Modmail", value="modmail"),
             discord.SelectOption(label="Ban user", value="ban"),
@@ -1240,6 +1064,10 @@ class MoreActionsSelect(discord.ui.Select):
             return
 
         selected = self.values[0]
+        if selected in ("spam","lock","silent"):
+            button={"spam":view.spam_button,"lock":view.lock_button,"silent":view.remove_button}[selected]
+            await button.callback(interaction)
+            return
         if selected == "ban":
             await interaction.response.send_modal(BanModal(view, ref, view.payload.author))
             return
@@ -1286,7 +1114,7 @@ class MoreActionsSelect(discord.ui.Select):
                 refresh_s=refresh_s,
                 update_s=update_s,
             )
-            await interaction.followup.send("Refreshed.", ephemeral=True)
+            await interaction.delete_original_response()
             return
 
         await interaction.response.send_message("Unknown selection.", ephemeral=True)
@@ -1308,11 +1136,12 @@ class ReportView(discord.ui.View):
         self.reddit = reddit
         self.allowed_role_ids = allowed_role_ids
         self.demo_mode = demo_mode
+        self._pending=False
         # The rows the buttons were declared with, so the working card can be
         # put back exactly as it was after somebody reopens the alert.
         self._declared_rows = [(item, item.row) for item in self.children]
         self._open_button = discord.ui.Button(
-            label="Open comment" if payload.kind=="comment" and payload.review_reason else "Open on Reddit",
+            label="Open comment" if payload.kind=="comment" else "Open on Reddit",
             style=discord.ButtonStyle.link,
             url=_context_permalink(payload.permalink, payload.kind),
             row=2,
@@ -1345,7 +1174,7 @@ class ReportView(discord.ui.View):
         for child in list(self.children):
             self.remove_item(child)
         for item, row in self._declared_rows:
-            if item is self.unhandle_button:
+            if item in (self.unhandle_button,self.spam_button,self.lock_button,self.remove_button):
                 continue
             item.row = row
             item.disabled = False
@@ -1355,20 +1184,35 @@ class ReportView(discord.ui.View):
         more = MoreActionsSelect()
         more.row = 1
         self.add_item(more)
-        if self.payload.kind == "comment" and self.payload.review_reason:
-            reply = discord.ui.Button(label="Remove + reply",style=discord.ButtonStyle.secondary,
-                                      custom_id="rmd_review_reply",row=2)
-            reply.callback = self._comment_preview
-            self.add_item(reply)
-        # A crosspost can have zero local text and still need its source read.
-        # Offer a shortcut, never infer a removal from the length alone.
-        if (self.payload.kind == "submission" and self.payload.review_reason and self.payload.held_by
-                and len(self.payload.snippet) < 200 and (self.payload.num_comments or 0) < 5):
-            preview = discord.ui.Button(label="Short question?", style=discord.ButtonStyle.secondary,
-                                        custom_id="rmd_question_preview", row=2)
-            preview.callback = self._question_preview
-            self.add_item(preview)
+        key=rule_hint(self.payload)
+        button=discord.ui.Button(label=f"Remove · Rule {key}" if key else "Remove + reason…",
+                                 style=discord.ButtonStyle.primary if key else discord.ButtonStyle.secondary,
+                                 custom_id="rmd_explain",row=0)
+        self.approve_button.style=discord.ButtonStyle.secondary if key else discord.ButtonStyle.success
+        button.callback=self._preview
+        self.add_item(button)
         self._update_toggle_labels()
+
+    async def _preview(self, interaction):
+        if not await self._ensure_mod(interaction):
+            return
+        ref=self._message_ref_from_interaction(interaction)
+        if not ref or self.payload.handled:
+            await interaction.response.send_message("Check the current card.",ephemeral=True)
+            return
+        key=rule_hint(self.payload)
+        if key:
+            try:
+                reason_set=await asyncio.wait_for(self.reddit.fetch_removal_reasons(
+                    self.payload.subreddit,kind=self.payload.kind),timeout=1.4)
+                reason=matching_reason(reason_set,self.payload.kind,key)
+            except Exception:
+                reason=None
+            if reason:
+                await interaction.response.send_modal(reason_form(self,ref,reason_set,reason))
+                return
+        await interaction.response.defer(ephemeral=True,thinking=True)
+        await show_reasons(interaction,self,ref)
 
     async def _validate_review_reply(self) -> None:
         p = self.payload
@@ -1381,40 +1225,25 @@ class ReportView(discord.ui.View):
                 or self.reddit.review_item(latest).snippet != p.snippet):
             raise ValueError("The comment changed. Check Reddit before acting.")
 
+    async def ignore_after_notice(self,interaction):
+        try:
+            await self.reddit.set_ignore_reports(self.payload.fullname,True)
+        except Exception:
+            await self._notify_failure(interaction,"Notice sent. Couldn’t confirm that reports were cleared.")
+
     async def reserve_notice(self, interaction, ref) -> bool:
         row = await self.store.get_view(ref.message_id)
         p = self.payload
-        if (not row or row.guild_id != interaction.guild_id or row.channel_id != interaction.channel_id
+        if (self._pending or not row or row.guild_id != interaction.guild_id or row.channel_id != interaction.channel_id
                 or row.payload.get("fullname") != p.fullname or row.payload.get("setup_id") != p.setup_id
                 or row.payload.get("reopened_at") != p.reopened_at or row.payload.get("handled") or p.handled):
-            await interaction.edit_original_response(content="The card changed or closed. Nothing sent from this form.")
+            await self._notify_failure(interaction,"The card changed or closed. Nothing sent from this form.")
             return False
         await self._validate_review_reply()
         if not await self.store.claim_notice(p.setup_id or str(row.guild_id), p.fullname):
-            await interaction.edit_original_response(
-                content="Someone already submitted a notice in the last day. Check the post. No second notice sent.")
+            await self._notify_failure(interaction,"Someone already submitted a notice in the last day. Check the post. No second notice sent.")
             return False
         return True
-
-    async def _comment_preview(self, interaction: discord.Interaction) -> None:
-        if not await self._ensure_mod(interaction):
-            return
-        ref = self._message_ref_from_interaction(interaction)
-        if self.payload.handled or ref is None:
-            await interaction.response.send_message("Check the current card.", ephemeral=True)
-            return
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        await show_reasons(interaction, self, ref, conduct="Rule 3b" in (self.payload.review_reason or ""))
-
-    async def _question_preview(self, interaction: discord.Interaction) -> None:
-        if not await self._ensure_mod(interaction):
-            return
-        ref = self._message_ref_from_interaction(interaction)
-        if self.payload.handled or ref is None:
-            await interaction.response.send_message("Reopen the current card to check its status.", ephemeral=True)
-            return
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        await show_reasons(interaction, self, ref, question=True)
 
     async def _safe_defer(self, interaction: discord.Interaction) -> None:
         """Acknowledge the press, but don't let an already-expired interaction
@@ -1436,6 +1265,9 @@ class ReportView(discord.ui.View):
             )
 
     async def _ensure_mod(self, interaction: discord.Interaction) -> bool:
+        if self._pending:
+            await interaction.response.send_message("A moderator is already acting on this card.",ephemeral=True)
+            return False
         member = interaction.user if isinstance(interaction.user, discord.Member) else None
         if is_allowed_moderator(member, self.allowed_role_ids):
             acting_discord_user.set(interaction.user.id)
@@ -1606,30 +1438,30 @@ class ReportView(discord.ui.View):
         if changed:
             await self._apply_message_update(interaction, ref)
 
-    async def _apply_message_update(self, interaction: discord.Interaction, ref: MessageRef) -> None:
+    async def _apply_message_update(self, interaction: discord.Interaction, ref: MessageRef) -> bool:
         msg = await self._fetch_message_for_ref(interaction, ref)
         if msg is None:
-            return
+            return False
         embeds, attachment = build_report_message(self.payload)
         edit_kwargs: dict[str, object] = {"embeds": embeds, "view": self}
-        if attachment is not None:
-            edit_kwargs["attachments"] = [attachment]
+        edit_kwargs["attachments"] = [attachment] if attachment else []
         try:
             await msg.edit(**edit_kwargs)
         except (discord.Forbidden, discord.NotFound, discord.HTTPException):
             logger.exception("Failed to edit alert message %s", ref.message_id)
-            return
+            return False
         try:
             await self._persist(ref)
         except Exception:
             logger.exception("Failed to persist alert payload for message %s", ref.message_id)
-            return
+            return False
         if self.payload.handled:
             setup_id = self.payload.setup_id or str(ref.guild_id)
             try:
                 await self.store.mark_handled(self.payload.fullname, setup_id)
             except Exception:
                 logger.exception("Failed to mark item handled: %s", self.payload.fullname)
+        return True
 
     async def complete_modal_action(
         self,
@@ -1646,6 +1478,9 @@ class ReportView(discord.ui.View):
         refresh_failed = False
         try:
             await self._refresh_state()
+            if notice and self.payload.held_by:
+                await asyncio.sleep(1)
+                await self._refresh_state()
             if notice and self.payload.removed and not self.payload.held_by and not self.payload.approved:
                 self.payload.handled = True
                 self._collapse_to_handled()
@@ -1655,9 +1490,11 @@ class ReportView(discord.ui.View):
         refresh_s = time.monotonic() - refresh_start
         update_start = time.monotonic()
         try:
-            await self._apply_message_update(interaction, ref)
+            if await self._apply_message_update(interaction, ref) is False:
+                await self._notify_failure(interaction,"Action sent but the card could not refresh. Check Reddit before retrying.")
         except Exception:
             logger.exception("Failed to refresh card after modal action")
+            await self._notify_failure(interaction,"Action sent but the card could not refresh. Check Reddit before retrying.")
         update_s = time.monotonic() - update_start
         total_s = time.monotonic() - total_start
         if action_duration_s is not None:
@@ -1671,15 +1508,8 @@ class ReportView(discord.ui.View):
             update_s=update_s,
             refresh_failed=refresh_failed,
         )
-        target = _escape_discord_text(_truncate(self.payload.title or self.payload.fullname, 90))
-        if notice:
-            status = ("Removed and notice sent." if self.payload.handled and not refresh_failed
-                      else "Notice sent. Removal still unconfirmed. Check Reddit before taking another action.")
-            await interaction.edit_original_response(content=f"**{target}**\n{status}",
-                                                     allowed_mentions=discord.AllowedMentions.none())
-            return
-        await interaction.followup.send(f"**{target}**\nDone: {action_text}", ephemeral=True,
-                                        allowed_mentions=discord.AllowedMentions.none())
+        if notice and not self.payload.handled:
+            await self._notify_failure(interaction,"Notice sent. Removal unconfirmed. Check Reddit before taking another action.")
 
     async def _notify_failure(self, interaction: discord.Interaction, content: str) -> None:
         """Tell the moderator that something did not work.
@@ -1723,6 +1553,8 @@ class ReportView(discord.ui.View):
                 await self.reddit.set_ignore_reports(self.payload.fullname, True)
         except Exception as exc:
             logger.exception("Action failed: %s", action_text)
+            self._pending=False
+            self._restore_actions()
             self._mark_action_failed(action_text)
             try:
                 await self._apply_message_update(interaction, ref)
@@ -1736,6 +1568,9 @@ class ReportView(discord.ui.View):
         refresh_failed = False
         try:
             state = await self._refresh_state()
+            if decision and self.payload.held_by:
+                await asyncio.sleep(1)
+                state = await self._refresh_state()
             if (
                 decision in ("approve", "remove")
                 and state.get("reports_ignored") is True
@@ -1750,6 +1585,11 @@ class ReportView(discord.ui.View):
             logger.exception("Failed to refresh Reddit state after action")
         refresh_s = time.monotonic() - refresh_start
 
+        self._pending=False
+        if not self.payload.handled:
+            self._restore_actions()
+            if decision:
+                await self._notify_failure(interaction,"Reddit accepted the request but the final status is unconfirmed. Refresh before retrying.")
         update_start = time.monotonic()
         try:
             await self._apply_message_update(interaction, ref)
@@ -1793,6 +1633,10 @@ class ReportView(discord.ui.View):
         #
         # A deferred update rather than a thinking reply: it acknowledges the
         # press without creating a message, so the redrawn card is the feedback.
+        self._pending=True
+        for child in self.children:
+            if not getattr(child,"url",None):
+                child.disabled=True
         await self._safe_defer(interaction)
         total_start = time.monotonic()
         self._append_action(interaction, action_text)
@@ -1972,7 +1816,7 @@ class ReportView(discord.ui.View):
                "Reddit side actions for %s" % self.payload.fullname)
 
 
-async def show_reasons(interaction, view, ref, *, recovered=False, question=False, conduct=False):
+async def show_reasons(interaction, view, ref, *, recovered=False):
     try:
         reason_set = await view.reddit.fetch_removal_reasons(
             view.payload.subreddit,
@@ -1986,23 +1830,13 @@ async def show_reasons(interaction, view, ref, *, recovered=False, question=Fals
         )
         return
     reasons = reason_set.applicable_reasons(view.payload.kind)
-    selected = None
-    if conduct and reason_set.source == "toolbox_wiki":
-        matches = [i for i, reason in enumerate(reasons)
-                   if reason.key.casefold() == "3b" and reason.title.casefold() == "be kind rule"]
-        if len(matches) == 1:
-            selected = matches[0]
-    if question and reason_set.source == "toolbox_wiki":
-        matches = [i for i, reason in enumerate(reasons)
-                   if reason.key.casefold() == "8a" and "short question" in reason.title.casefold()]
-        if len(matches) == 1:
-            selected = matches[0]
+    match=matching_reason(reason_set,view.payload.kind,rule_hint(view.payload))
+    selected=reasons.index(match) if match else None
     picker = RemovalReasonPickerView(
         report_view=view,
         message_ref=ref,
         reason_set=reason_set,
         reasons=reasons,
-        selected_index=selected,
         page=(selected or 0) // 25,
     )
     await interaction.edit_original_response(

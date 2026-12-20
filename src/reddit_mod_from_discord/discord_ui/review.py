@@ -110,7 +110,7 @@ def _comment_reason(state, post, now):
     reasons = str(state.get("user_reports",[])) + str(state.get("mod_reports",[]))
     if re.search(r"(?i)\b(?:harassment|insult|attack|3b|kind|civil|flaming)\b", reasons):
         return lead + "Approve criticism of the game. If the reply attacks the person, preview Rule 3b."
-    return lead + "Read this reply against the report below. Approve if it's on topic and follows the rules, otherwise choose Remove + reply."
+    return lead + "Read this reply against the report below. Approve if it's on topic and follows the rules, otherwise choose Remove + reason."
 
 
 async def review_alerts(runtime, store, now, reports=()):
