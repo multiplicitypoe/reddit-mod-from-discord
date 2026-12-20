@@ -74,6 +74,7 @@ class ReportViewPayload:
     setup_id: str | None = None
 
     removed_by_category: str | None = None
+    review_reason: str | None = None
     reopened_at: float | None = None
 
     @property
@@ -129,6 +130,7 @@ class ReportViewPayload:
             "reports_ignored": self.reports_ignored,
             "removed": self.removed,
             "removed_by_category": self.removed_by_category,
+            "review_reason": self.review_reason,
             "reopened_at": self.reopened_at,
             "approved": self.approved,
             "user_reports": self.user_reports,
@@ -202,6 +204,7 @@ class ReportViewPayload:
             reports_ignored=bool(payload.get("reports_ignored", False)),
             removed=bool(payload.get("removed", False)),
             removed_by_category=payload.get("removed_by_category"),
+            review_reason=payload.get("review_reason"),
             reopened_at=payload.get("reopened_at"),
             approved=bool(payload.get("approved", False)),
             user_reports=[str(value) for value in user_reports],

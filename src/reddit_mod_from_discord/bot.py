@@ -16,7 +16,7 @@ from reddit_mod_from_discord.config import ResolvedSettings, Settings, load_sett
 from reddit_mod_from_discord.devvit_alerts import parse_alert
 from reddit_mod_from_discord.discord_ui.topics import check_topics
 from reddit_mod_from_discord.discord_ui.held import held_command
-from reddit_mod_from_discord.discord_ui.review import update_review
+from reddit_mod_from_discord.discord_ui.review import review_alerts
 from reddit_mod_from_discord.discord_ui.mail import mail_command
 from reddit_mod_from_discord.discord_ui.mail_cards import MailCards, MARKER as MAIL_MARKER
 from reddit_mod_from_discord.discord_ui.condense import PublishDraftButton, condense_command
@@ -110,6 +110,7 @@ class SetupRuntime:
     modlog_disabled: bool = False
     refresh_cursor: int = 0
     topic_window: int = -1
+    review_cursor: int = 0
 
 
 def refresh_batch(
@@ -690,7 +691,7 @@ class RedditModBot(discord.Client):
         while not self.is_closed():
             try:
                 await self._prune_view_store_if_due()
-                posted = await self._poll_once(guild, runtime)
+                posted = await self._poll_once(guild, runtime, scheduled=True)
                 if posted:
                     logger.info(
                         "Poll posted %s new alert(s) for guild %s",
@@ -699,17 +700,6 @@ class RedditModBot(discord.Client):
                     )
                 if runtime.settings.feedback_requests and isinstance(runtime.reddit, DevvitRedditService):
                     await self._check_topics(guild, runtime)
-                if runtime.settings.held_digest and not self.settings.demo_mode:
-                    group = sorted(
-                        (r for r in self._get_runtimes_for_guild(guild.id)
-                         if r.settings.held_digest and isinstance(r.reddit, DevvitRedditService)
-                         and r.settings.discord_mod_channel_id == runtime.settings.discord_mod_channel_id),
-                        key=lambda r: r.setup_id,
-                    )
-                    if group and group[0] is runtime:
-                        channel = await self._resolve_mod_channel(guild, runtime.settings)
-                        if channel is not None:
-                            await update_review(channel, group, self.store, int(time.time()))
             except Exception:
                 logger.exception("Poll cycle failed for guild %s", guild.id)
             await asyncio.sleep(runtime.settings.poll_interval_minutes * 60)
@@ -720,7 +710,7 @@ class RedditModBot(discord.Client):
         except Exception:
             logger.exception("Could not check feedback suggestions for %s", runtime.setup_id)
 
-    async def _poll_once(self, guild: discord.Guild, runtime: SetupRuntime) -> int:
+    async def _poll_once(self, guild: discord.Guild, runtime: SetupRuntime, *, scheduled: bool = False) -> int:
         async with runtime.poll_lock:
             channel = await self._resolve_mod_channel(guild, runtime.settings)
             if channel is None:
@@ -739,15 +729,28 @@ class RedditModBot(discord.Client):
                 logger.exception("Failed to fetch Reddit reports for guild %s", guild.id)
                 return 0
 
+            reviews = {}
+            if (scheduled and runtime.settings.held_digest and not self.settings.demo_mode
+                    and isinstance(runtime.reddit, DevvitRedditService) and runtime.allowed_role_ids
+                    and not channel.permissions_for(guild.default_role).view_channel):
+                try:
+                    reviews = await review_alerts(runtime, self.store, int(time.time()))
+                except Exception:
+                    logger.exception("Could not check post holds for %s", runtime.setup_id)
+
             posted = 0
             seen_fullnames: set[str] = set()
-            for report in reports:
-                seen_fullnames.add(report.fullname)
+            # Use the fresher state for posts in both feeds. A single store key
+            # and the same poll lock also cover webhook races and later reports.
+            by_id = {r.fullname: r for r in reports}
+            by_id.update({key: value[0] for key, value in reviews.items()})
+            for report in by_id.values():
                 payload = ReportViewPayload.from_reported_item(report, setup_id=runtime.setup_id)
-                if not self._passes_age(payload, runtime.settings):
+                if report.fullname in reviews:
+                    payload.review_reason = reviews[report.fullname][1]
+                elif not self._passes_age(payload, runtime.settings) or not self._passes_threshold(payload, runtime.settings):
                     continue
-                if not self._passes_threshold(payload, runtime.settings):
-                    continue
+                seen_fullnames.add(report.fullname)
                 should_alert = await self.store.should_alert(report, runtime.setup_id, guild.id)
                 if not should_alert:
                     # Update existing alert message in-place if present.
@@ -798,7 +801,7 @@ class RedditModBot(discord.Client):
                     "embeds": embeds,
                     "view": view,
                     "allowed_mentions": discord.AllowedMentions.none(),
-                    "silent": runtime.settings.discord_silent_notifications,
+                    "silent": bool(payload.review_reason) or runtime.settings.discord_silent_notifications,
                 }
                 if attachment is not None:
                     send_kwargs["file"] = attachment
