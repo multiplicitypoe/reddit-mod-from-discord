@@ -47,7 +47,7 @@ async def add_history(store, setup: str, thread: dict) -> None:
             match = _ACTION.fullmatch(line)
             if not match:
                 continue
-            actor, action, _ = match.groups()
+            actor, action, reason = match.groups()
             if action in {"approvecomment", "approvelink"}:
                 label = "approved"
             elif action in {"removelink", "removecomment", "spamlink", "spamcomment"}:
@@ -56,6 +56,10 @@ async def add_history(store, setup: str, thread: dict) -> None:
                 continue
             if actor.lower() in ("automoderator", "reddit"):
                 label = f"{actor} {label}"
+            if action == "removelink" and actor.lower() == "automoderator" and not decisions:
+                item["filter"] = reason
+            else:
+                item.pop("filter", None)
             decisions.append(label)
         if decisions:
             item["history"] = " • Log: " + " → ".join(decisions[-2:])
@@ -72,7 +76,7 @@ def offer_link_request(thread: dict) -> bool:
     text = (thread["subject"] or "") + " " + thread["messages"][-1]["text"]
     if len(text) >= 4000 or SENSITIVE.search(text) or re.search(r"(?i)https?[:/]|www\.|reddit\.|redd\.it|/comments/|/r/", text):
         return False
-    if any(item["linked"] for item in thread.get("context", [])):
+    if thread.get("context"):
         return False
     return bool(re.search(r"(?i)\b(?:posts?|comments?)\b", text) and
                 re.search(r"(?i)\b(?:removed?|removal|hidden|deleted|filter(?:ed)?|disappeared|visible|showing|approved?|approval)\b", text))

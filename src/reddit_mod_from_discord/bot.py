@@ -18,7 +18,7 @@ from reddit_mod_from_discord.discord_ui.topics import check_topics
 from reddit_mod_from_discord.discord_ui.held import held_command
 from reddit_mod_from_discord.discord_ui.review import review_alerts
 from reddit_mod_from_discord.discord_ui.mail import mail_command
-from reddit_mod_from_discord.discord_ui.mail_cards import MailCards, MARKER as MAIL_MARKER
+from reddit_mod_from_discord.discord_ui.mail_cards import Decision, MailCards, MARKER as MAIL_MARKER
 from reddit_mod_from_discord.discord_ui.condense import PreviewButton, PublishDraftButton, condense_command
 from reddit_mod_from_discord.discord_ui.report_view import ReportView, build_report_message, expired_menu, MessageRef, show_reasons
 from reddit_mod_from_discord.logging_filters import install_discord_reconnect_log_compaction
@@ -562,7 +562,7 @@ class RedditModBot(discord.Client):
         self.tree.add_command(condense_command(self))
         self.tree.add_command(held_command(self))
         self.tree.add_command(mail_command(self))
-        self.add_dynamic_items(PublishDraftButton, PreviewButton)
+        self.add_dynamic_items(PublishDraftButton, PreviewButton, Decision)
         synced = await self.tree.sync()
         logger.info("Synced %s command(s)", len(synced))
 

@@ -154,3 +154,65 @@ def test_second_bot_requires_exact_id_and_bot_identity(monkeypatch):
         guild.fetch_member.return_value.bot = False
         assert not await private_inbox(channel,rt,guild,41)
     asyncio.run(check())
+
+
+def test_plan_for_appeal_uses_the_date_and_an_existing_decision():
+    from reddit_mod_from_discord.discord_ui.mail_plan import plan_for
+    thread = dict(canReply=True,messages=[
+        dict(mod=True,text="We can't unban you. Request again in 6 months.",date="2090-08-31T00:00:00Z"),
+        dict(mod=False,text="Can you clarify?")])
+    plan=plan_for(thread)
+    assert plan.close and not plan.post and "Feb 28, 2091" in plan.draft
+    thread["messages"][0]["text"]="Your appeal is pending."
+    assert not plan_for(dict(thread,subject="Example")).close
+
+
+def test_action_plan_and_stale_guard():
+    from reddit_mod_from_discord.discord_ui.mail_cards import Decision, inbox_embed, fingerprint
+    from reddit_mod_from_discord.discord_ui.mail_plan import plan_for
+    async def run():
+        item = dict(id="t3_abc",status="removed",label="Skill example",linked=False,restorable=True,
+                    excerpt="I wonder if this is worth it in my build.")
+        thread = dict(subject="Post",id="xyz",member="Guest",single=True,canReply=True,revision="a/1/abc",
+                      messages=[dict(mod=False,text="Could you check?")],context=[item])
+        history = ["2026 UTC - u/AutoModerator: removelink [modlog] ([Warning] Price Check Thread: this is worth)"]
+        cards=MailCards(Obj(store=Obj(list_modlog_entries=AsyncMock(return_value=history))))
+        cards.answered=AsyncMock()
+        cards.refresh=AsyncMock()
+        client=Obj(open_mail=AsyncMock(return_value=thread),resolve_mail=AsyncMock(return_value=dict(approved=True)))
+        runtime=Obj(setup_id="a",reddit=client)
+        from reddit_mod_from_discord.discord_ui.mail import add_history
+        await add_history(cards.bot.store,"a",thread)
+        embed,draft=inbox_embed("example",thread,None)
+        plan=plan_for(thread)
+        assert plan.post=="t3_abc" and "https://redd.it/abc" in embed.fields[0].value
+        assert "filter" in draft and "send a link" not in draft
+        tag=fingerprint("xyz","a/1/abc",draft)
+        button=cards.view(plan=plan,tag=tag).children[0]
+        restored=await Decision.from_custom_id(None,button.item,button.template.fullmatch(button.custom_id))
+        assert restored.tag==tag and restored.op=="approve"
+        row=dict(revision="a/1/abc",suggestion=draft,event="abc")
+        await cards.apply_decision(runtime,None,"xyz",row,"approve",None)
+        client.resolve_mail.assert_awaited_once_with("xyz","a/1/abc",close=False,body=None,post="t3_abc")
+        cards.refresh.assert_awaited_once()
+        client.resolve_mail.return_value=dict(approved=True,sent=True,closed=False)
+        result=await cards.apply_decision(runtime,None,"xyz",row,"restore","edited")
+        assert "unconfirmed" in result
+        client.resolve_mail.assert_awaited_with("xyz","a/1/abc",close=True,body="edited",post="t3_abc")
+        thread["revision"]="b/2/xyz"
+        await cards.apply_decision(runtime,None,"xyz",row,"restore","edited")
+        assert client.resolve_mail.await_count==2
+        history.append("2026 UTC - u/OtherMod: removelink [modlog]")
+        await add_history(cards.bot.store,"a",thread)
+        assert not plan_for(thread).post
+    asyncio.run(run())
+
+
+def test_question_with_a_tip_is_distinct_from_a_plain_question():
+    from reddit_mod_from_discord.discord_ui.mail_plan import plan_for
+    item = dict(id="t3_xyz",status="removed",filter="Short question",label="You can "+"share "*15+"?",linked=False,
+                restorable=True,excerpt="A tip for new players")
+    thread=dict(subject="Example",single=True,canReply=True,context=[item],messages=[dict(mod=False,text="Help")])
+    assert plan_for(thread).post=="t3_xyz"
+    item.update(label="Is this useful?",excerpt="")
+    assert not plan_for(thread).post

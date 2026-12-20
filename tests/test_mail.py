@@ -125,14 +125,8 @@ def test_possible_post_shortcut_and_optional_draft_are_private_and_separate():
         assert "Possible match" in i.followup.send.await_args.args[0] and all(not b.url for b in buttons.values())
         await buttons["Write reply"].callback(i)
         assert not i.response.send_modal.await_args.args[0].body.default
-        await buttons["Ask for link"].callback(i)
-        body = i.response.send_modal.await_args.args[0].body.default
-        assert "link" in body and "abc" not in body and "Example" not in body
+        assert "Ask for link" not in buttons
         r.reddit.reply_to_mail.assert_not_awaited()
-        i.user.roles = []
-        i.response.send_modal.reset_mock()
-        await buttons["Ask for link"].callback(i)
-        i.response.send_modal.assert_not_awaited()
     asyncio.run(check())
 
 
