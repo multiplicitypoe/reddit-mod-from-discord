@@ -136,3 +136,21 @@ def test_embed_mentions_and_suggestion():
     thread["messages"][0]["text"]="a"*7000
     embed, draft = inbox_embed("example",thread,datetime.now(timezone.utc))
     assert draft is None and len(embed.description)<4096
+
+
+
+def test_second_bot_requires_exact_id_and_bot_identity(monkeypatch):
+    from reddit_mod_from_discord.discord_ui.mail_cards import private_inbox
+
+    async def check():
+        guild = Obj(default_role=1, fetch_member=AsyncMock(return_value=Obj(bot=True)))
+        rt = Obj(settings=Obj(reddit_mod_accounts={42:"ExampleMod"}), allowed_role_ids={10})
+        channel = Obj(permissions_for=lambda _:Obj(view_channel=False),
+                      _overwrites=[Obj(id=65,allow=1024,is_role=lambda:False)])
+        monkeypatch.setenv("DISCORD_MAIL_BOT_VIEWERS", "6,5")
+        assert not await private_inbox(channel,rt,guild,41)
+        monkeypatch.setenv("DISCORD_MAIL_BOT_VIEWERS", "65")
+        assert await private_inbox(channel,rt,guild,41)
+        guild.fetch_member.return_value.bot = False
+        assert not await private_inbox(channel,rt,guild,41)
+    asyncio.run(check())

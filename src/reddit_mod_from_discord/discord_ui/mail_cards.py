@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 import time
 from datetime import datetime, timezone
@@ -14,7 +15,7 @@ from .mail import (ASK_LINK, Reply, add_history, dispatch, draft_for,
                    offer_link_request, plain, resolve)
 
 
-def private_inbox(channel, runtime, guild, bot_id):
+async def private_inbox(channel, runtime, guild, bot_id):
     # Check every explicit viewer, including uncached member overwrites.
     if channel.permissions_for(guild.default_role).view_channel:
         return False
@@ -31,6 +32,11 @@ def private_inbox(channel, runtime, guild, bot_id):
                 continue
         elif rule.id == bot_id or rule.id in runtime.settings.reddit_mod_accounts:
             continue
+        elif str(rule.id) in os.environ.get("DISCORD_MAIL_BOT_VIEWERS", "").split(","):
+            # Another moderation bot may have its own member overwrite.
+            # Never accept a role, a human or an absent member here.
+            if (await guild.fetch_member(rule.id)).bot:
+                continue
         return False
     return True
 
@@ -115,7 +121,7 @@ class MailCards:
         # The linked server owner authorizes the background read only. Submit
         # always checks the clicking moderator and current revision in Reddit.
         owner = guild.owner_id
-        if (owner not in cfg.reddit_mod_accounts or not private_inbox(channel, runtime, guild, self.bot.user.id)):
+        if (owner not in cfg.reddit_mod_accounts or not await private_inbox(channel, runtime, guild, self.bot.user.id)):
             return None
         member = await guild.fetch_member(owner)
         if not runtime.allowed_role_ids.intersection(r.id for r in member.roles):
