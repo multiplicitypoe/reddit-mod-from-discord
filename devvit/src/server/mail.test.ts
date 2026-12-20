@@ -28,7 +28,7 @@ function harness() {
   const run = (op:string, args={}) => handleRpc({op,args:{actingMod:'Mod_Example',id:'abc',
     subreddit:'examplesub',body:'Thanks',revision:'today/2/two',...args}}, api as unknown as RedditLike, 'examplesub',
     undefined, async key => {if(claims.has(key)) return false;claims.add(key);return true})
-  return {run,sent,thread,api,both:()=>{perms=["mail","posts"]},revoke:()=>{perms=['posts']}}
+  return {run,sent,thread,api,users:()=>{perms=['mail','access']},both:()=>{perms=["mail","posts"]},revoke:()=>{perms=['posts']}}
 }
 
 test('list and thread are scoped and leave private notes out',async()=>{
@@ -290,5 +290,77 @@ test('a notice alone, a note or a different sender cannot stand in for the parti
     await assert.rejects(run('mailOpen'))
     assert.deepEqual(await run('mailList'),{items:[]})
     assert.equal(sent.length,0)
+  }
+})
+
+function appealed() {
+  const h=harness()
+  const {api,thread}=h
+  thread.state='Appeals'
+  const user={name:thread.participant.name,banStatus:{isBanned:true,isPermanent:true},muteStatus:{isMuted:false}}
+  const ban={username:user.name,date:new Date('2025-05-01'),note:'private context'}
+  const actions:string[]=[]
+  Object.assign(api,{
+    getBannedUsers:({subredditName,username}:Record<string,string>)=>({get:async()=>{
+      assert.equal(subredditName,'examplesub')
+      assert.equal(username,user.name)
+      return user.banStatus.isBanned?[ban]:[]
+    }}),
+    unbanUser:async(name:string,sub:string)=>{
+      assert.deepEqual([name,sub],[user.name,'examplesub'])
+      user.banStatus.isBanned=false
+      actions.push('unban')
+    },
+    addModNote:async({note}:Record<string,string>)=>{actions.push(note!);return {id:'note'}}
+  })
+  Object.assign(api.modMail,{
+    getConversation:async()=>({conversation:structuredClone(thread),user}),
+    reply:async(a:{body:string;isAuthorHidden:boolean;isInternal:boolean})=>{
+      assert.equal(a.isAuthorHidden,true)
+      assert.equal(a.isInternal,false)
+      actions.push(a.body)
+      thread.numMessages++
+      Object.assign(thread.messages,{three:{id:'three',date:'3',body:a.body,author:{isMod:true}}})
+      return {conversation:thread}
+    },
+    archiveConversation:async()=>{actions.push('archive');thread.state='Archived';return {conversation:thread}}
+  })
+  const open=async()=> (await h.run('mailOpen') as {banKey:string}).banKey
+  return {...h,ban,user,actions,open}
+}
+
+test('an appeal needs mail and user permissions, an unchanged ban and a separate explicit operation',async()=>{
+  const {run,open,actions,users,ban}=appealed()
+  const args={close:true,banKey:await open(),note:'private'}
+  assert.match(args.banKey,/^[a-f0-9]{24}$/)
+  await assert.rejects(run('mailUnban',args))
+  users()
+  await assert.rejects(run('mailResolve',args))
+  for(const extra of [{post:'t3_x'},{note:'a'.repeat(221)},{close:false},{body:''},{revision:'old'}])
+    await assert.rejects(run('mailUnban',{...args,...extra}))
+  ban.date=new Date('2025-05-02')
+  await assert.rejects(run('mailUnban',args))
+  assert.deepEqual(actions,[])
+  const fresh={...args,banKey:await open()}
+  const results=await Promise.allSettled([run('mailUnban',fresh),run('mailUnban',fresh)])
+  assert.equal(results.filter(r=>r.status==='fulfilled').length,1)
+  assert.deepEqual(actions,['unban','private (u/Mod_Example)','Thanks','archive'])
+})
+
+test('do not promise an unban on an unconfirmed write, keep a failed note separate',async()=>{
+  for (const scenario of ['unchanged','failedNote','noNote','newMail','failedSend']) {
+    const {users,run,open,api,thread,actions}=appealed()
+    users()
+    const banKey=await open()
+    if (scenario==='unchanged') Object.assign(api,{unbanUser:async()=>{}})
+    if (scenario==='failedNote') Object.assign(api,{addModNote:async()=>{throw Error()}})
+    if (scenario==='newMail') Object.assign(api,{addModNote:async()=>{thread.lastUpdated='later';return {id:'note'}}})
+    if (scenario==='failedSend') Object.assign(api.modMail,{reply:async()=>{throw Error()}})
+    const outcome=await run('mailUnban',{close:true,banKey,note:scenario==='noNote'?undefined:'private'}) as Record<string,boolean>
+    assert.equal(outcome.unbanned,scenario!=='unchanged')
+    assert.equal(outcome.sent,['failedNote','noNote'].includes(scenario))
+    assert.equal(outcome.closed,outcome.sent)
+    assert.equal(outcome.noted,['newMail','failedSend'].includes(scenario))
+    if(!outcome.sent) assert.ok(!actions.includes('Thanks'))
   }
 })

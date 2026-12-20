@@ -114,6 +114,8 @@ Use `/held` in the configured mod channel with a configured moderator role. Only
 
 ## Modmail
 
+**Unban + reply + close** opens an editable message and an optional private Reddit mod note. Submit to lift the displayed member’s ban in this community. The app checks your mail and user-management permissions, the latest message and the original ban again. It verifies the unban before replying as the team, then archives only if the reply is still the latest message. The card shows each confirmed step. If a step is unconfirmed, check Reddit before trying again. A normal reply or a close never lifts a ban.
+
 In the configured mod channel, run `/modmail subreddit:examplesub`. Set `appeals` to true to check appeals. Only you see the list and messages. Pick a conversation to read recent messages without marking it read. Use the Reddit link for full context and internal notes.
 
 When the member wrote last, **Write reply** opens a form. Submitting it sends a reply to that member as the mod team and leaves the conversation open. The form can suggest asking for a link on a simple missing post question. Nothing sends on its own.

@@ -62,6 +62,9 @@ export type RedditLike = {
   getCommentById(id: `t1_${string}`): Promise<CommentLike>
   getReports(o: {type: 'all'; subreddit: string; limit?: number}): ListingLike<PostLike | CommentLike>
   submitComment(o: {id: `t1_${string}` | `t3_${string}`; text: string; runAs?: 'APP'}): Promise<CommentLike>
+  getBannedUsers(o:{subredditName:string;username:string;limit:number}): ListingLike<{username:string;date:Date;note?:string}>
+  unbanUser(username:string, subredditName:string): Promise<void>
+  addModNote(o:{subreddit:string;user:string;note:string}): Promise<{id:string}>
   banUser(o: {subredditName: string; username: string; duration?: number; reason?: string; note?: string; message?: string}): Promise<void>
   modMail: MailAPI & {createConversation(o: {subredditName: string; subject: string; body: string; to?: string | null; isAuthorHidden?: boolean}): Promise<{conversation: {id?: string | undefined}}>}
   getWikiPage(subreddit: string, page: string): Promise<{content: string}>
@@ -118,7 +121,7 @@ const secs = (d: Date) => d.getTime() / 1000
 // The Reddit mod permission each action needs.
 const NEEDS: Record<string, string> = {
   approve: 'posts', remove: 'posts', lock: 'posts', ignoreReports: 'posts', reply: 'posts', ban: 'access', modmail: 'mail',
-  feedbackRequest: 'wiki', mailList: 'mail', mailOpen: 'mail', mailReply: 'mail', mailResolve: 'mail', repostRisk: 'posts',
+  feedbackRequest: 'wiki', mailList: 'mail', mailOpen: 'mail', mailReply: 'mail', mailResolve: 'mail', mailUnban: 'mail', repostRisk: 'posts',
 }
 
 // Where the app that keeps the feedback megathread looks for requests. It answers on
@@ -213,7 +216,9 @@ export async function handleRpc(body: unknown, reddit: RedditLike, subreddit: st
     case 'mailList':
     case 'mailOpen':
     case 'mailReply':
+    case 'mailUnban':
     case 'mailResolve': {
+      if (op === 'mailUnban') await actingMod(reddit, subreddit, 'ban', a.actingMod)
       if (op === 'mailResolve' && a.post !== undefined) await actingMod(reddit, subreddit, 'approve', a.actingMod)
       ownSub(a.subreddit)
       if (!by || !a.subreddit) throw new RpcError(403, 'missing mail context')
