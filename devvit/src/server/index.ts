@@ -1,3 +1,4 @@
+import {discussionEvidence} from './evidence.ts'
 import {routineMail} from './routineMail.ts'
 import {mailSignals} from './mail.ts'
 import {topicCheck} from './topics.ts'
@@ -72,6 +73,14 @@ const server = createServer(async (req, res) => {
             return send(res, 200, await mailSignals(reddit.modMail, context.subredditName!))
           } catch {
             return send(res, 503, {error:'mail unavailable'})
+          }
+        }
+        if (op === 'discussionEvidence') {
+          const id = (body as {args?: {id?: unknown}}).args?.id
+          try {
+            return send(res, 200, await discussionEvidence(context.subredditName!, id))
+          } catch {
+            return send(res, 503, {error:'discussion unavailable'})
           }
         }
         if (op === 'topicCheck') return send(res, 200, await topicCheck(context.subredditName!))
