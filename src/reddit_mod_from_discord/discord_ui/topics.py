@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import os
 import asyncio
 import logging
 import time
@@ -10,6 +11,7 @@ from typing import Any
 import discord
 
 from .condense import preview_view
+from .topic_model import model_topic
 from reddit_mod_from_discord.store import BotStore
 from reddit_mod_from_discord.permissions import is_allowed_moderator
 
@@ -64,7 +66,7 @@ async def topic_embeds(runtime, data, heading):
 
 
 async def check_topics(runtime: Any, guild: discord.Guild, store: BotStore) -> None:
-    # The app runs at :12 UTC every six hours. Give it five minutes to finish.
+    # Preserve the existing six-hour windows across restarts.
     recipient = runtime.settings.feedback_dm_user_id
     if not recipient or recipient not in runtime.settings.reddit_mod_accounts:
         return
@@ -75,7 +77,20 @@ async def check_topics(runtime: Any, guild: discord.Guild, store: BotStore) -> N
     runtime.topic_window = window
     # A direct scan is stamped after the request starts.
     now = int(time.time())
+    key=os.getenv("MAIL_ADVICE_KEY")
+    enabled=runtime.setup_id in os.getenv("FEEDBACK_MODEL_SETUPS","").split(",")
     text = suggestion(data, runtime.settings.reddit_subreddit, now)
+    if not text and key and enabled and isinstance(data,dict) and data.get("candidates"):
+        if not await store.reserve_topic_scan(runtime.setup_id,window,now):
+            return
+        try:
+            data=await model_topic(key,data,now)
+            text=suggestion(data,runtime.settings.reddit_subreddit,now)
+            logging.getLogger("reddit_mod_from_discord").info(
+                "Feedback scan %s matches=%d",runtime.setup_id,len(data["ids"]) if text else 0)
+        except Exception as exc:
+            logging.getLogger("reddit_mod_from_discord").warning("Feedback scan unavailable (%s)",type(exc).__name__)
+            return
     if text is None:
         return
     # Verify membership and permissions now. Never fall back to a channel.

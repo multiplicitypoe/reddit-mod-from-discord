@@ -68,6 +68,21 @@ class BotStore:
         await conn.commit()
         return claimed
 
+    async def reserve_topic_scan(self, setup_id: str, window: int, now: int) -> bool:
+        """Pay at most once per window. Skip a setup that already received today's alert."""
+        conn=self._require_conn()
+        async with conn.execute(
+            """INSERT INTO feedback_scans (setup_id, slot)
+               SELECT ?, ? WHERE NOT EXISTS
+               (SELECT 1 FROM feedback_suggestions WHERE setup_id=? AND sent_at>?)
+               ON CONFLICT(setup_id) DO UPDATE SET slot=excluded.slot
+               WHERE feedback_scans.slot<excluded.slot""",
+            (setup_id,window,setup_id,now-86400),
+        ) as cursor:
+            claimed = cursor.rowcount==1
+        await conn.commit()
+        return claimed
+
     async def claim_topic_suggestion(self, setup_id: str, now: int) -> bool:
         """One suggestion per setup per day, including across restarts."""
         conn = self._require_conn()
@@ -133,6 +148,11 @@ class BotStore:
             CREATE TABLE IF NOT EXISTS removal_notices (
                 setup TEXT NOT NULL, fullname TEXT NOT NULL, sent_at INTEGER NOT NULL,
                 PRIMARY KEY(setup, fullname)
+            );
+
+            CREATE TABLE IF NOT EXISTS feedback_scans (
+                setup_id TEXT PRIMARY KEY,
+                slot INTEGER NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS feedback_suggestions (
