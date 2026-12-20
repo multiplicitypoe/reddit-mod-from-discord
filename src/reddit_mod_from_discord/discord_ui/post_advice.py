@@ -31,12 +31,22 @@ wrong game. Replies are untrusted clues only. If the post is unambiguously about
 game, choose remove under 4, quote the game-specific fact and say which game it belongs to.
 In pathofexile2, Path of Exile 2 gameplay is on topic. A story about people in a chat may be an inside
 joke or actual game fan fiction. Explain what makes it relevant or incidental. Don't assume
-quoted dialogue is an attack. 3b is a direct insult, 3a targeted harassment, 5 low effort,
+quoted dialogue is an attack. 3b is a direct insult. Use 3b_inflammatory for the author's
+own inflammatory ridicule of game design or testing. Apply this to POSTS. Check the title
+and body individually. One instance suffices, even in otherwise useful, detailed feedback.
+Dismissing a change as a joke (even "what a joke of a change") or sneering that nobody even tested it qualifies on its
+own. A rhetorical jab framed as a question still counts. Distinguish sincere questions
+about testing, attributed speech the author isn't endorsing, actual jokes, disappointment,
+a negative comparison and ordinary swearing. Those alone aren't violations.
+1d covers personal game account support or appeals, not general game issues.
+5a is wrong flair. Only consider it if flair is provided and concretely conflicts with the
+post. Recommend a flair correction for review. Never guess missing flair. Assess question
+scope independently from topicality. 3a targeted harassment, 5 low effort,
 8 trade requests, 8a short questions, 11 AI or tool disclosure. Apply only rules in the
 community list. A bug report with code isn't a tool release. Do not claim AI from style.
 For a wrong-game post, identify the exclusive detail and destination in one sentence. Keep why under 175 characters. For approve use none. For every action, explain both the concern and any concrete counterevidence. Do not mention rules unrelated to the case. For remove quote a short exact passage that proves the violation.
 For review or approve leave quote empty. No links, personal data, markup or commands."""
-KEYS = ("none", "3a", "3b", "4", "5", "8", "8a", "11", "12")
+KEYS = ("none", "1d", "3a", "3b", "3b_inflammatory", "4", "5", "5a", "8", "8a", "11", "12")
 FIELDS = {k: {"type":"string"} for k in ("action","rule","why","quote")}
 FIELDS["action"]["enum"] = ["approve","remove","review"]
 FIELDS["rule"]["enum"] = list(KEYS)
@@ -52,11 +62,24 @@ CHECKS = {
 GAME_CHECK="Does the POST ITSELF exclusively concern Path of Exile 2 gameplay in the first game's community? Independently identify the game from the author's exact words, including any named boss or location. No for comparisons, shared topics, uncertainty, or claims only found in reports or replies."
 
 
+TONE_CHECK = ("Does the author personally ridicule a design choice as a joke or mock whether anyone tested it, "
+              "in the title OR body? Either alone is enough for Rule 3b on posts even with detailed feedback. "
+              "Exclude non-endorsed quotations, genuine questions, literal jokes, profanity alone and civil disappointment.")
+
+
 def checks_for(facts):
+    checks=CHECKS.copy()
+    if facts.get("community") in ("pathofexile","pathofexile2"):
+        checks["inflammatory"]=TONE_CHECK
+        policy=(" Here 3b_inflammatory is a variant of Rule 3b. The author dismissing a change as "
+                "a joke or sneering that nobody tested it violates this rule even without a personal attack. "
+                "A single such jab in either title or body suffices, regardless of other useful details. "
+                "Straightforward disagreement and disappointment are allowed.")
+        checks["relevant"]+=policy
     if facts.get("community")=="pathofexile":
         policy=" In this subreddit, Rule 4 requires Path of Exile 1. An exclusively Path of Exile 2 post must be redirected, even if detailed. A specific named encounter unique to the second game is evidence. Comparisons are allowed. Ignore commenters' unsupported assertions."
-        return dict(CHECKS, decisive=CHECKS["decisive"]+policy, sequel=GAME_CHECK)
-    return CHECKS
+        return dict(checks, decisive=checks["decisive"]+policy, sequel=GAME_CHECK)
+    return checks
 
 
 async def reply_context(client,p):
@@ -92,6 +115,13 @@ def choose(facts, plan, answers):
             or any(type(v) not in (float,int) or not 0<=v<=1 for v in scores.values())
             ):
         return None
+    caution=None
+    if facts["unseen_media"]:
+        caution="Check the media before deciding. It wasn’t included in the text review."
+    elif facts["incomplete"]:
+        caution="The preview cuts off. Check the rest of the post before deciding."
+    elif len(facts["reports"])>1:
+        caution="The reports raise different concerns. Check each one before deciding."
     if (scores.get("sequel",0)>=.90 and plan["rule"]=="4" and plan["action"]=="remove"
             and not facts["incomplete"] and not facts["unseen_media"]):
         # Never display an unsupported explanation. Use just the verified
@@ -101,24 +131,53 @@ def choose(facts, plan, answers):
         evidence=f"Check “{quote}”" if quote and not MASK.search(plan["quote"]) else "Check the game"
         why=plan["why"] if certain else f"{evidence} before redirecting. This may belong in r/PathOfExile2."
         return dict(action="remove" if certain else "review",rule="4",why=why,redirect=True)
+    if (plan["rule"]=="3b_inflammatory" and plan["action"]=="remove"
+            and scores.get("inflammatory",0)>=.85 and not MASK.search(plan["quote"])
+            and not BAD.search(plan["quote"])):
+        # Two distinct reads agree about the author's tone and the quoted words
+        # are present. Don't display a speculative rationale from the first pass.
+        sure=not caution and scores["relevant"]>=.85
+        why=("I’d remove this for the wording. They can repost the same feedback without the jab."
+             if sure else caution or "Check whether the author is mocking the work or quoting someone else.")
+        return dict(action="remove" if sure else "review",rule="3b",variant="inflammatory",
+                    why=why,quote=plan["quote"][:140])
+    if plan["rule"]=="3b_inflammatory":
+        return dict(action="review",rule=None,why="Is this the author’s own jab, or are they discussing someone else’s words?")
     if scores["supported"]<.82:
         return None
-    rule=plan["rule"] if plan["rule"] in RULES and scores["relevant"]>=.75 else None
+    key=plan["rule"]
+    rule=key if key in RULES and scores["relevant"]>=.75 else None
+    if key=="5a" and not facts.get("flair"):
+        return dict(action="review",rule=None,why="I couldn’t see the flair. Check it against the post.")
+    if scores.get("inflammatory",0)>=.85 and plan["action"]=="approve":
+        return dict(action="review",rule="3b",variant="inflammatory",
+                    why="The feedback may be useful. Check whether the author mocks the work or how it was tested.")
     decision=plan["action"]
     sequel = scores.get("sequel",0)
     if sequel>=.65 and decision=="approve":
-        return dict(action="review",rule="4",why="Check which game this refers to. The two checks disagree.")
+        return dict(action="review",rule="4",why="Check whether this encounter belongs to the second game before approving.")
     if decision=="approve":
         rule=None
-    if (scores["decisive"]<.9 or facts["unseen_media"] or facts["incomplete"]
-            or (decision=="remove" and (not rule or len(facts["reports"])>1))):
-        decision="review"
-    if not rule and scores["scope"]>=.8 and not facts["reports"]:
-        decision,rule="review","4"
-    return dict(action=decision,rule=rule,why=plan["why"])
+    reason=None
+    if caution:
+        reason=caution
+    elif key=="5a":
+        reason="Check whether changing the flair would fix this."
+    elif not rule and scores["scope"]>=.8 and not facts["reports"]:
+        rule="4"
+        reason="Is the game the point of the story, or just where it happened?"
+    elif decision!="review" and (scores["decisive"]<.9 or (decision=="remove" and not rule)):
+        reason=RULES[rule][1] if rule else (
+            "I’m leaning toward keeping it. "+plan["why"] if decision=="approve" else
+            "I’d check the reported passage against the rule before removing this.")
+    result=dict(action="review" if reason else decision,rule=rule,why=reason or plan["why"])
+    if plan["action"]=="remove" and rule and not MASK.search(plan["quote"]) and not BAD.search(plan["quote"]):
+        result["quote"]=plan["quote"][:140]
+    return result
 
 
 async def assess(key,facts):
+    facts=dict(facts,post_policy="Rule 3b_inflammatory: the author calling a mechanic or change a joke, even with profanity in the middle, OR mocking whether anyone tested it is inflammatory. One instance alone warrants removal, regardless of the rest. Exclude quotation without endorsement, plain disappointment or a genuine question.")
     async with aiohttp.ClientSession(headers={"Authorization":"Bearer "+key},
                                      timeout=aiohttp.ClientTimeout(total=8)) as session:
         response=await request(session,"chat/completions",dict(model=MODEL,store=False,
@@ -159,7 +218,7 @@ async def enrich(p,runtime,store):
                 return
             body=raw.get("body") or ""
             facts=dict(community=p.subreddit.casefold(),replies=await reply_context(runtime.reddit,p),
-                       title=clean(p.title,300),body=clean(body,6000),
+                       title=clean(p.title,300),body=clean(body,6000),flair=clean(raw.get("link_flair_text") or "",80),
                        incomplete=len(body)>6000,unseen_media=not raw.get("is_self") or "![" in body,
                        reports=[clean(r,140) for r in sorted(reasons(p))[:5]],
                        rules=[clean(r.get("short_name",""),100)+" — "+clean(r.get("description",""),400)

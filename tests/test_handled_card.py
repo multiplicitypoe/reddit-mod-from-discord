@@ -735,3 +735,32 @@ def test_game_specific_review_checks_post_and_customizes_only_suggested_notice()
     assert not evaluate().get("redirect")
     facts.update(community="pathofexile2",unseen_media=False)
     assert not evaluate().get("redirect")
+
+
+def test_post_inflammatory_reason_uses_exact_variant_and_proof():
+    from reddit_mod_from_discord.discord_ui.post_advice import choose,checks_for
+    from reddit_mod_from_discord.discord_ui.queue_guidance import matching_reason,review_guidance
+    from reddit_mod_from_discord.removal_reasons import RemovalReason,RemovalReasonSet
+    facts=dict(community="pathofexile2",title="The gate redesign is a joke",body="The old version worked better.",reports=[],incomplete=False,unseen_media=False)
+    plan=dict(action="remove",rule="3b_inflammatory",why="The title mocks the redesign.",quote=facts["title"])
+    def check(plan=plan,**overrides):
+        return choose(facts,plan,[dict(type="predicate",name=k,probability=overrides.get(k,.97)) for k in checks_for(facts)])
+    result=check()
+    assert result["action"]=="remove" and result["rule"]=="3b"
+    assert facts["title"] in review_guidance(payload(advice=result))
+    usual=RemovalReason("3b","Be Kind Rule","General",True,True)
+    specific=RemovalReason("3b","Be kind (inflammatory)","Tone",True,True)
+    reasons=RemovalReasonSet("toolbox_wiki","","",[usual,specific])
+    assert matching_reason(reasons,"submission","3b",result)==specific
+    assert matching_reason(reasons,"comment","3b")==usual
+    assert check(inflammatory=.1)["action"]=="review"
+    facts["reports"]=["one","other"]
+    assert check()["action"]=="review"
+    approval=dict(action="approve",rule="none",why="The author likes the redesign.",quote="")
+    result=check(approval,inflammatory=.01,scope=.01)
+    assert result["action"]=="review" and "likes" not in result["why"]
+    facts["reports"]=[]
+    wrong=dict(plan,rule="5a")
+    assert not check(wrong)["rule"]
+    facts["flair"]="Guide"
+    assert check(wrong)["action"]=="review" and check(wrong)["rule"]=="5a"
