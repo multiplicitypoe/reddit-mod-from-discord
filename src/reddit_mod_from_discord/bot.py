@@ -14,6 +14,7 @@ from dotenv import load_dotenv
 
 from reddit_mod_from_discord.config import ResolvedSettings, Settings, load_settings, resolve_settings
 from reddit_mod_from_discord.devvit_alerts import parse_alert
+from reddit_mod_from_discord.discord_ui import dispute
 from reddit_mod_from_discord.discord_ui.topics import check_topics
 from reddit_mod_from_discord.discord_ui.held import held_command
 from reddit_mod_from_discord.discord_ui.review import review_alerts
@@ -824,6 +825,7 @@ class RedditModBot(discord.Client):
                         if hasattr(payload, key):
                             setattr(payload, key, value)
 
+                await dispute.enrich(payload, runtime, self.store)
                 view = ReportView(
                     payload=payload,
                     store=self.store,
@@ -1029,6 +1031,12 @@ class RedditModBot(discord.Client):
 
         changed = False
         if new_report is not None:
+            previous_busy = dispute.busy(payload)
+            payload.score = new_report.score
+            if previous_busy != dispute.busy(payload):
+                changed = True
+            if payload.title != new_report.title or payload.snippet != new_report.snippet:
+                payload.evidence = None
             if payload.removed_by_category != new_report.removed_by_category:
                 payload.removed_by_category = new_report.removed_by_category
                 changed = True
@@ -1157,6 +1165,13 @@ class RedditModBot(discord.Client):
             note = "%s - Marked Handled: %s on Reddit" % (stamp, resolved_action)
             if note not in payload.action_log:
                 payload.action_log.append(note)
+            changed = True
+
+        previous = payload.evidence
+        await dispute.enrich(payload, runtime, self.store)
+        if previous != payload.evidence:
+            if await self.store.get_view(message_id) != view_record:
+                return False
             changed = True
 
         if not changed:

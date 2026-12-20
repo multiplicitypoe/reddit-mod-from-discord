@@ -15,7 +15,8 @@ from zoneinfo import ZoneInfo
 
 import discord
 
-from .queue_guidance import review_guidance, rule_hint, matching_reason
+from . import dispute
+from .queue_guidance import review_guidance, rule_hint, matching_reason, disputed, reasons
 from reddit_mod_from_discord.discord_ui.reddit_card import render_reddit_card
 from reddit_mod_from_discord.models import ReportViewPayload
 from reddit_mod_from_discord.acting import acting_discord_user
@@ -450,10 +451,19 @@ def build_report_embed(payload: ReportViewPayload, *, has_card: bool = False) ->
     if not report_lines:
         report_lines = ["No report reason text returned by Reddit."]
     total = payload.num_reports
-    embed.add_field(name="Suggested action",value=review_guidance(payload),inline=False)
+    suggestion = dispute.guidance(payload) or review_guidance(payload)
+    if disputed(payload) and dispute.busy(payload):
+        stats = [f"{payload.score:,} points"] if payload.score is not None else []
+        if payload.num_comments is not None:
+            stats.append(f"{payload.num_comments:,} comments")
+        suggestion = " · ".join(stats) + "\n" + suggestion
+    embed.add_field(name="Suggested action", value=suggestion, inline=False)
+    heading = "Report reasons" + (f" ({total} report{'s' if total > 1 else ''})" if total > 0 else "")
+    if total > len(all_reports) > 1 and any(not _REPORT_COUNT_RE.match(r) for r in all_reports):
+        heading = f"Report reasons ({total} reports · split unavailable)"
     if not payload.review_reason or total > 0 or all_reports:
         embed.add_field(
-            name="Report reasons" + (f" ({total} report{'s' if total > 1 else ''})" if total > 0 else ""),
+            name=heading,
             value=_truncate("\n".join(report_lines), 1024),
             inline=False,
         )
@@ -825,6 +835,7 @@ class ReplyModal(discord.ui.Modal, title="Reply"):
         super().__init__(custom_id=_menu_id(self,message_ref))
         self._view=view
         self._message_ref=message_ref
+        self.check_claim = not remove and dispute.can_ask(view.payload)
         self.remove_first=remove
         self.rule=rule
         verb=f"Remove · Rule {rule}" if remove else "Reply only"
@@ -848,6 +859,10 @@ class ReplyModal(discord.ui.Modal, title="Reply"):
                 if not await self._view.reserve_notice(interaction, self._message_ref):
                     return
                 await self._view.reddit.remove_item(self._view.payload.fullname, spam=False)
+            elif self.check_claim:
+                if not await self._view.claim_still_open(self._message_ref):
+                    await self._view._notify_failure(interaction, "Discussion changed or resolved. No reply sent.")
+                    return
             reply_url = await self._view.reddit.reply(
                 fullname=self._view.payload.fullname,
                 body=body,
@@ -1064,7 +1079,7 @@ class MoreActionsSelect(discord.ui.Select):
             await interaction.response.send_modal(ModmailModal(view, ref, view.payload.author))
             return
         if selected == "reply":
-            await interaction.response.send_modal(ReplyModal(view, ref))
+            await interaction.response.send_modal(ReplyModal(view, ref, default_body=dispute.draft(view.payload)))
             return
         if selected == "removal_reason":
             await interaction.response.defer(ephemeral=True, thinking=True)
@@ -1177,10 +1192,25 @@ class ReportView(discord.ui.View):
         button=discord.ui.Button(label=f"Remove · Rule {key}" if key else "Remove + reason…",
                                  style=discord.ButtonStyle.primary if key else discord.ButtonStyle.secondary,
                                  custom_id="rmd_explain",row=0)
-        self.approve_button.style=discord.ButtonStyle.secondary if key else discord.ButtonStyle.success
+        neutral = key or disputed(self.payload) or len(reasons(self.payload)) > 1
+        self.approve_button.style=discord.ButtonStyle.secondary if neutral else discord.ButtonStyle.success
+        if dispute.can_ask(self.payload):
+            ask = discord.ui.Button(label="Ask for evidence…", style=discord.ButtonStyle.primary,
+                                    custom_id="rmd_check_claim", row=0)
+            ask.callback = self._ask
+            self.add_item(ask)
         button.callback=self._preview
         self.add_item(button)
         self._update_toggle_labels()
+
+    async def _ask(self, interaction):
+        if not await self._ensure_mod(interaction):
+            return
+        ref = self._message_ref_from_interaction(interaction)
+        if not ref or not dispute.can_ask(self.payload):
+            await interaction.response.send_message("Check the current card.", ephemeral=True)
+            return
+        await interaction.response.send_modal(ReplyModal(self, ref, default_body=dispute.draft(self.payload)))
 
     async def _preview(self, interaction):
         if not await self._ensure_mod(interaction):
@@ -1202,6 +1232,28 @@ class ReportView(discord.ui.View):
                 return
         await interaction.response.defer(ephemeral=True,thinking=True)
         await show_reasons(interaction,self,ref)
+
+    async def claim_still_open(self, ref):
+        p = self.payload
+        row = await self.store.get_view(ref.message_id)
+        if (not row or row.payload.get("handled") or row.payload.get("fullname") != p.fullname
+                or row.payload.get("setup_id") != p.setup_id or row.payload.get("reopened_at") != p.reopened_at):
+            return False
+        if self._pending or not dispute.can_ask(p):
+            return False
+        if not hasattr(self.reddit, "review_state"):
+            # The legacy client returns complete items through the reports feed.
+            fresh = next((x for x in await self.reddit.fetch_reports() if x.fullname == p.fullname), None)
+            return (fresh is not None and fresh.author == p.author and fresh.title == p.title
+                    and fresh.snippet == p.snippet and dispute.can_ask(
+                        ReportViewPayload.from_reported_item(fresh, setup_id=p.setup_id)))
+        raw = await self.reddit.review_state(p.fullname)
+        if (raw.get("approved") is not False or raw.get("removed") is not False
+                or raw.get("ignore_reports") is not False or raw.get("num_reports", 0) <= 0):
+            return False
+        fresh = ReportViewPayload.from_reported_item(self.reddit.review_item(raw), setup_id=p.setup_id)
+        return (dispute.can_ask(fresh) and fresh.author == p.author and fresh.title == p.title
+                and fresh.snippet == p.snippet and fresh.fullname == p.fullname)
 
     async def _validate_review_reply(self) -> None:
         p = self.payload

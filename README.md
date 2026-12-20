@@ -150,6 +150,10 @@ Set `held_digest` to true for a Devvit setup with a private mod channel and mode
 
 Each scheduled poll adds up to two silent review cards per setup. The bot checks the current state first and skips the historical backlog. Report thresholds for the normal feed are unchanged.
 
+Mixed reports and disputed factual claims open the full reason picker. A report about generated content needs evidence of creation in the text before the card offers its rule. **Ask for evidence…** opens an editable public reply. Submitting it leaves the post up and the reports open.
+
+For busy disputed posts, set `DISCUSSION_EVIDENCE_SETUPS` to the comma-separated Devvit setup IDs and provide `MAIL_ADVICE_KEY`. Above 500 points or 100 comments, the bot can link a public reply with relevant evidence. It sends short masked public excerpts for selection and checks the suggestion against the selected reply. Report reasons and mod logs stay local. Each setup allows eight checks per UTC day, including failed attempts. Results expire after six hours. If the checks fail, the ordinary review controls still work.
+
 ### Routine replies
 
 The optional **Reply to routine modmail** setting defaults to off. In that mode the app logs only a result label for new routed conversations. Turning it on allows up to five replies per UTC day per community. It can link a fresh Questions Thread pinned by AutoModerator or ask for a missing link when a member asks only about a removal and there are no recent items to check. Automatic replies leave the conversation open. If a write times out, check Reddit before following up. Automatic and manual replies share a 24-hour lock on the last message.
