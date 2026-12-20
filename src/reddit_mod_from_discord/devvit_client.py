@@ -13,6 +13,7 @@ import asyncio
 import html
 import json
 import logging
+import re
 import time
 import uuid
 from datetime import datetime, timezone
@@ -135,6 +136,9 @@ class DevvitRedditService:
         num_comments: int | None = None
         if kind == "submission":
             link_url, media_url, thumbnail_url = self._media(raw)
+            parent = raw.get("parent_id")
+            if isinstance(parent, str) and re.fullmatch(r"t3_[a-z0-9]{1,16}",parent):
+                link_url = "https://www.reddit.com/comments/" + parent[3:] + "/"
             num_comments = int(raw.get("num_comments") or 0)
         subreddit = str(raw.get("subreddit") or self.settings.reddit_subreddit)
         permalink = sanitize_http_url(f"https://www.reddit.com{raw.get('permalink', '')}") or f"https://www.reddit.com/r/{subreddit}/"

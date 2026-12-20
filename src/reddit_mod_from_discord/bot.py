@@ -20,7 +20,7 @@ from reddit_mod_from_discord.discord_ui.review import review_alerts
 from reddit_mod_from_discord.discord_ui.mail import mail_command
 from reddit_mod_from_discord.discord_ui.mail_cards import MailCards, MARKER as MAIL_MARKER
 from reddit_mod_from_discord.discord_ui.condense import PublishDraftButton, condense_command
-from reddit_mod_from_discord.discord_ui.report_view import ReportView, build_report_message
+from reddit_mod_from_discord.discord_ui.report_view import ReportView, build_report_message, expired_menu, MessageRef, show_reasons
 from reddit_mod_from_discord.logging_filters import install_discord_reconnect_log_compaction
 from reddit_mod_from_discord.models import ReportViewPayload, ReportedItem
 from reddit_mod_from_discord.permissions import is_allowed_moderator
@@ -174,6 +174,34 @@ class RedditModBot(discord.Client):
                 continue
             runtime.poll_task = asyncio.create_task(self._poll_loop(guild, runtime))
             runtime.warm_task = asyncio.create_task(self._warm_removal_reasons_loop(runtime))
+
+    async def on_interaction(self, interaction: discord.Interaction) -> None:
+        card = expired_menu(interaction)
+        if not card:
+            return
+        await interaction.response.defer(thinking=True, ephemeral=True)
+        unavailable = "That menu expired. Check the original card before trying again."
+        try:
+            row = await self.store.get_view(card)
+            if not row or row.guild_id != interaction.guild_id or row.channel_id != interaction.channel_id:
+                await interaction.edit_original_response(content=unavailable)
+                return
+            payload = ReportViewPayload.from_dict(row.payload)
+            runtime = self._runtimes.get(payload.setup_id or str(row.guild_id))
+            member = interaction.user if isinstance(interaction.user, discord.Member) else None
+            if (not runtime or runtime.guild_id != row.guild_id or runtime.settings.discord_mod_channel_id != row.channel_id
+                    or not is_allowed_moderator(member, runtime.allowed_role_ids)):
+                await interaction.edit_original_response(content=unavailable)
+                return
+            if payload.handled:
+                await interaction.edit_original_response(content="This card was already handled. Nothing else was sent.")
+                return
+            view = ReportView(payload, self.store, runtime.reddit, runtime.allowed_role_ids,
+                              demo_mode=self.settings.demo_mode)
+            await show_reasons(interaction, view, MessageRef(card,row.channel_id,row.guild_id), recovered=True)
+        except Exception:
+            logger.warning("Could not reopen a removal reason menu")
+            await interaction.edit_original_response(content=unavailable)
 
     async def on_message(self, message: discord.Message) -> None:
         """Turn an alert posted by the Devvit app into this bot's own card."""

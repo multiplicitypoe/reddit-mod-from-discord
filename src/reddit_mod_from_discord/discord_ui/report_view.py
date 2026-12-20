@@ -6,6 +6,8 @@ import logging
 import os
 import re
 import time
+import uuid
+import weakref
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
@@ -389,6 +391,8 @@ def build_report_embed(payload: ReportViewPayload, *, has_card: bool = False) ->
         and safe_link_url != safe_media_url
     ):
         link_line = f"**Link:** {safe_link_url}"
+        if re.fullmatch(r"https://www\.reddit\.com/comments/[a-z0-9]+/", safe_link_url):
+            link_line = f"**Crosspost** · [Read the original post]({safe_link_url})"
 
     # Status is deliberately not here: after reading what was reported, the
     # next thing worth knowing is *why* (Report reasons), not the current
@@ -640,6 +644,31 @@ class BanModal(discord.ui.Modal, title="Ban User"):
         )
 
 
+# Ephemeral pickers live only in discord.py's in-memory store. When that
+# store is gone a click still reaches on_interaction. Reopen a fresh list
+# instead of replaying an index against a potentially changed set of rules.
+_open_menus = weakref.WeakValueDictionary()
+
+
+def _menu_id(view, ref: MessageRef) -> str:
+    key = f"reasons:{ref.message_id}:{uuid.uuid4().hex}"
+    _open_menus[key] = view
+    return key
+
+
+def expired_menu(interaction: discord.Interaction) -> int | None:
+    if not interaction.data or interaction.response.is_done():
+        return None
+    key = interaction.data.get("custom_id")
+    match = re.fullmatch(r"reasons:([0-9]{1,20}):[0-9a-f]{32}", key or "")
+    if not match:
+        return None
+    view = _open_menus.get(key)
+    if view is not None and not view.is_finished():
+        return None
+    return int(match[1])
+
+
 class RemovalMessageModal(discord.ui.Modal, title="Removal Message"):
     title_text = discord.ui.TextInput(
         label="Short title (max 50 chars)",
@@ -667,7 +696,7 @@ class RemovalMessageModal(discord.ui.Modal, title="Removal Message"):
         default_mod_note: str | None = None,
         default_body: str | None = None,
     ) -> None:
-        super().__init__()
+        super().__init__(custom_id=_menu_id(self, message_ref))
         self._view = view
         self._message_ref = message_ref
         if default_title is not None:
@@ -705,7 +734,7 @@ class RemovalMessageModal(discord.ui.Modal, title="Removal Message"):
         await self._view.complete_modal_action(
             interaction,
             self._message_ref,
-            "removed + sent removal message as subreddit",
+            "removed and posted the removal notice",
             action_duration_s=action_s,
         )
 
@@ -880,6 +909,8 @@ class RemovalReasonPickerView(discord.ui.View):
         if not self.reasons:
             self.select.disabled = True
         self.add_item(self.select)
+        for component in self.children:
+            component.custom_id = _menu_id(self, message_ref)
 
         self.prev_button.disabled = self.page <= 0
         self.next_button.disabled = (self.page + 1) * self.page_size >= len(self.reasons)
@@ -944,7 +975,8 @@ class RemovalReasonPickerView(discord.ui.View):
             page_count = max(1, (len(self.reasons) + self.page_size - 1) // self.page_size)
             embed = discord.Embed(
                 title="Select a removal reason",
-                description=f"Source: {self._source_label()} • Page {self.page + 1}/{page_count}",
+                description=(_escape_discord_text(_truncate(self.report_view.payload.title,120)) +
+                             f"\nSource: {self._source_label()} • Page {self.page + 1}/{page_count}"),
                 color=discord.Color.blurple(),
             )
             return embed
@@ -983,7 +1015,7 @@ class RemovalReasonPickerView(discord.ui.View):
             description=preview or "(empty reason text)",
             color=discord.Color.blurple(),
         )
-        embed.set_footer(text=f"Source: {self._source_label()}")
+        embed.set_footer(text=_truncate(self.report_view.payload.title,120) + f" • {self._source_label()}")
         return embed
 
     async def select_index(self, interaction: discord.Interaction, idx: int) -> None:
@@ -1201,28 +1233,7 @@ class MoreActionsSelect(discord.ui.Select):
             return
         if selected == "removal_reason":
             await interaction.response.defer(ephemeral=True, thinking=True)
-            try:
-                reason_set = await view.reddit.fetch_removal_reasons(
-                    view.payload.subreddit,
-                    kind=view.payload.kind,
-                )
-            except Exception:
-                logger.exception("Failed to load removal reasons")
-                await interaction.edit_original_response(
-                    content="Failed to load removal reasons. "
-                            "Try again or use Reply / Removal Message.",
-                )
-                return
-            reasons = reason_set.applicable_reasons(view.payload.kind)
-            picker = RemovalReasonPickerView(
-                report_view=view,
-                message_ref=ref,
-                reason_set=reason_set,
-                reasons=reasons,
-            )
-            await interaction.edit_original_response(
-                embed=picker.build_embed(), view=picker
-            )
+            await show_reasons(interaction, view, ref)
             return
         if selected == "refresh":
             await interaction.response.defer(ephemeral=True, thinking=True)
@@ -1576,7 +1587,9 @@ class ReportView(discord.ui.View):
             update_s=update_s,
             refresh_failed=refresh_failed,
         )
-        await interaction.followup.send(f"Done: {action_text}", ephemeral=True)
+        target = _escape_discord_text(_truncate(self.payload.title or self.payload.fullname, 90))
+        await interaction.followup.send(f"**{target}**\nDone: {action_text}", ephemeral=True,
+                                        allowed_mentions=discord.AllowedMentions.none())
 
     async def _notify_failure(self, interaction: discord.Interaction, content: str) -> None:
         """Tell the moderator that something did not work.
@@ -1865,3 +1878,29 @@ class ReportView(discord.ui.View):
         # moderator acted there.
         _spawn(self._pull_reddit_side_actions(interaction, ref),
                "Reddit side actions for %s" % self.payload.fullname)
+
+
+async def show_reasons(interaction, view, ref, *, recovered=False):
+    try:
+        reason_set = await view.reddit.fetch_removal_reasons(
+            view.payload.subreddit,
+            kind=view.payload.kind,
+        )
+    except Exception:
+        logger.exception("Failed to load removal reasons")
+        await interaction.edit_original_response(
+            content="Failed to load removal reasons. "
+                    "Try again or use Reply / Removal Message.",
+        )
+        return
+    reasons = reason_set.applicable_reasons(view.payload.kind)
+    picker = RemovalReasonPickerView(
+        report_view=view,
+        message_ref=ref,
+        reason_set=reason_set,
+        reasons=reasons,
+    )
+    await interaction.edit_original_response(
+        content="That menu expired. Nothing was sent from this click. Choose the reason again." if recovered else None,
+        embed=picker.build_embed(), view=picker
+    )
