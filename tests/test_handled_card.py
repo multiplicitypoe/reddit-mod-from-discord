@@ -353,3 +353,52 @@ def test_short_hold_shortcut_only_previews_the_matching_reason():
             service.remove_item.assert_not_awaited()
             service.send_removal_message.assert_not_awaited()
     asyncio.run(run())
+
+
+def test_notice_receipt_stale_card_and_duplicate_submit(tmp_path):
+    from types import SimpleNamespace as Obj
+    from unittest.mock import AsyncMock
+    from reddit_mod_from_discord.discord_ui.report_view import RemovalMessageModal, MessageRef
+    from reddit_mod_from_discord.store import BotStore, ViewRecord
+
+    async def run():
+        store = BotStore(str(tmp_path / "cards.db"))
+        await store.connect()
+        try:
+            for idx, category in enumerate(("moderator", "automod_filtered", None, "stale", "timeout")):
+                p = payload(fullname=f"t3_p{idx}", setup_id="example")
+                row = ViewRecord(idx,42,55,p.to_dict(),5)
+                if category=="stale":
+                    row.payload["handled"]=True
+                await store.save_view(row)
+                service = AsyncMock()
+                service.refresh_state.return_value=dict(removed=bool(category), removed_by_category=category)
+                view=ReportView(p,store,service,{1})
+                view.ensure_mod_from_modal=AsyncMock(return_value=True)
+                view._apply_message_update=AsyncMock()
+                view._log_action_timing=lambda *a,**kw:None
+                if category=="timeout":
+                    service.send_removal_message.side_effect=TimeoutError()
+                async def submit():
+                    i=Obj(guild_id=55,channel_id=42,response=AsyncMock(),edit_original_response=AsyncMock(),user="mod")
+                    modal=RemovalMessageModal(view,MessageRef(idx,42,55))
+                    modal.body._value="Please read the rules"
+                    await modal.on_submit(i)
+                    i.response.send_message.assert_awaited_once()
+                    return i.edit_original_response.await_args.kwargs["content"]
+                results=await asyncio.gather(submit(),submit())
+                assert service.send_removal_message.await_count == (0 if category=="stale" else 1)
+                assert p.handled == (category=="moderator")
+                if category == "moderator":
+                    assert any("Removed and notice sent." in r for r in results)
+                if category in (None,"automod_filtered"):
+                    assert any("unconfirmed" in r for r in results)
+                if category == "timeout":
+                    assert any("Couldn't confirm" in r for r in results)
+            await store.close()
+            await store.connect()
+            assert not await store.claim_notice("example","t3_p4")
+            assert await store.claim_notice("other","t3_p4")
+        finally:
+            await store.close()
+    asyncio.run(run())

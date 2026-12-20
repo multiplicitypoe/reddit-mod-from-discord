@@ -129,21 +129,21 @@ def test_removal_messages_use_the_data_api_while_it_is_available():
     assert [c["op"] for c in calls] == ["remove", "reply"]
 
 
-def test_modlog_skips_only_what_the_app_itself_did():
+def test_modlog_keeps_our_decisions_but_skips_our_other_actions():
     entries, _ = run(
         lambda s: s.fetch_recent_modlog_entries("examplesub", limit=10),
         {
             "whoami": (200, {"appUser": "Example-Modqueue"}),
             "modlog": (200, {"entries": [
+                {"action": "ignorereports", "mod": "example-modqueue", "created_utc": 3010.0, "target_fullname": "t3_p1"},
                 {"action": "removelink", "mod": "example-modqueue", "created_utc": 3000.0, "target_fullname": "t3_p1"},
                 {"action": "approvecomment", "mod": "some_mod_123", "created_utc": 2000.0, "target_fullname": "t1_c1"},
                 {"action": "banuser", "mod": "some_mod_123", "created_utc": 1500.0, "target_fullname": "t2_u1"},
             ]}),
         },
     )
-    assert len(entries) == 1
-    assert entries[0][0] == "t1_c1"
-    assert "u/some_mod_123: approvecomment" in entries[0][2]
+    assert [e[0] for e in entries] == ["t3_p1","t1_c1"]
+    assert "u/some_mod_123: approvecomment" in entries[1][2]
 
 
 def test_setups_with_a_devvit_url_use_the_app():
