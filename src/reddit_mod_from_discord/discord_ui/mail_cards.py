@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 import discord
 
 from ..acting import acting_discord_user
-from .mail_plan import Plan, eligible_item, plan_for
+from .mail_plan import same_versions, Plan, eligible_item, plan_for
 from .mail_advice import recommend
 from .mail_tools import TEMPLATES, quick_replies, repeat_card, repeat_key
 from .mail import PRIVATE_SIGNAL, Reply, add_history, conversation_pages, full_thread, plain, resolve
@@ -65,7 +65,10 @@ def member_turn(messages):
     if not turns:
         return ""
     if len(turns)==1:
-        return excerpt(turns[0]["text"],480)
+        text = turns[0]["text"]
+        if len(text)>480:
+            return excerpt(text,230)+"\n…\n"+excerpt(text[-245:],250)
+        return excerpt(text,480)
     separator = "\n…\n" if len(turns)>2 else "\n\n"
     return excerpt(turns[0]["text"],270)+separator+excerpt(turns[-1]["text"],210)
 
@@ -115,7 +118,15 @@ def inbox_embed(sub, thread, created, plan=None):
         recent = ["{} {}".format("Banned" if x["action"]=="banuser" else "Unbanned",x["date"])
                   for x in account.get("history",[])[:4]]
         data.add_field(name="Appeal context",value=" · ".join(details)+("\nRecent log • "+" · ".join(recent) if recent else ""),inline=False)
-    for item in thread.get("context", [])[:2]:
+    items=thread.get("context", [])
+    if same_versions(items) and not PRIVATE_SIGNAL.search(items[0]["filter"]):
+        links = ["[" + ("Linked post" if item.get("linked") else f"Post {n}") +
+                 "](https://redd.it/"+item["id"][3:]+")" for n,item in enumerate(items,1)]
+        data.add_field(name="Same title and filter · both removed",
+                       value=excerpt(items[0]["label"],165)+"\n"+" · ".join(links)+
+                       " · "+excerpt(items[0]["filter"],85),inline=False)
+        items=[]
+    for item in items[:2]:
         how = "Linked" if item["linked"] else "Possible match"
         if item.get("differentAuthor"):
             how = "Linked post · different account"
@@ -244,6 +255,8 @@ def conditional(row):
 
 def binding(thread,plan):
     item_state = [(x["id"],x.get("filter"),x.get("history")) for x in thread.get("context",[])]
+    if same_versions(thread.get("context",[])):
+        item_state.append(("versions",[(x["label"],x.get("excerpt")) for x in thread["context"]]))
     if thread.get("accountRules"):
         item_state.append(("rules",tuple(thread["accountRules"]),thread.get("privateUpdate",False),sorted((thread.get("examples") or {}).items())))
     if thread.get("visibility"):
@@ -740,6 +753,11 @@ class MailCards:
                         continue
                     sent=thread["messages"][-1]["mod"]
                     changed=thread.get("revision")!=row["revision"]
+                    if (not changed and len(thread.get("context",[]))==2 and thread.get("canReply")
+                            and not row["answered"] and not row["duplicate_of"] and row["decision"]):
+                        await add_history(self.bot.store,setup,thread)
+                        if same_versions(thread["context"]):
+                            changed=(binding(thread,Plan("")).split("/")[1:2]!=row["decision"].split("/")[1:2])
                     if (not changed and "accountRules" in thread and thread["canReply"]
                             and not row["answered"] and not row["duplicate_of"]):
                         await add_history(self.bot.store,setup,thread)

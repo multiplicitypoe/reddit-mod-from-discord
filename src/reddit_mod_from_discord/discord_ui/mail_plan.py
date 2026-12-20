@@ -113,6 +113,47 @@ def restricted(thread):
     )
 
 
+def same_versions(items):
+    if len(items)!=2:
+        return False
+    a,b=items
+    return (a.get("label") and a.get("filter") and a["id"]!=b["id"] and
+            all(re.fullmatch(r"t3_[a-z0-9]+",x["id"]) and not x.get("differentAuthor")
+                and not x.get("edited") and x["status"]=="removed" for x in items)
+            and a["label"]==b.get("label") and a["filter"]==b.get("filter"))
+
+
+def network_case(thread):
+    """A matched removal reason from our log, never a guess from member wording."""
+    items=thread.get("context",[])
+    return (thread.get("community") in ("pathofexile","pathofexile2") and thread.get("single")
+            and not (thread.get("appealInfo") or restricted(thread))
+            and (len(items)==1 or same_versions(items))
+            and all(x["id"].startswith("t3_") and x["status"]=="removed"
+                    and not x.get("differentAuthor") and not x.get("edited")
+                    and re.fullmatch(r"(?i)\[Warning\] Network issues: .{1,40}",x.get("filter") or "")
+                    for x in items))
+
+
+def network_response(thread):
+    sequel=thread["community"]=="pathofexile2"
+    support="https://pathofexile2.com/support" if sequel else "https://www.pathofexile.com/forum/view-forum/support"
+    why=("Both posts hit the same network filter." if len(thread["context"])==2 else "AutoMod caught this under network issues.")
+    return Plan(why+" I’d point them to the Questions Thread for player advice and leave the removal in place.",
+                "Sorry you’re still running into this! We keep connection issues out of standalone posts, "
+                "but feel free to ask in the pinned Questions Thread. I’d include your gateway "
+                "and what you’ve tried so far. You can also reach GGG here: "+support,close=True)
+
+
+def next_step(thread):
+    items=thread.get("context",[])
+    if network_case(thread):
+        return Plan("AutoMod matched the network rule. Is this a connection problem or did the title trip the filter by mistake?")
+    if (thread.get("appealInfo") or {}).get("banned"):
+        return Plan("I’d compare what they’re disputing with the original ban message before changing the ban.")
+    return _plan_for(thread)
+
+
 def clear_outcome(thread):
     if not thread.get("canReply"):
         return None
@@ -292,11 +333,15 @@ def _plan_for(thread):
             return Plan("One recent post matches the author. Confirm it before taking action.",
                         "Hey, is this the post you mean? https://redd.it/"+key[3:])
         return Plan("Check the linked item and its removal history before deciding.")
+    if same_versions(items):
+        return Plan("Both versions hit the same filter. If it got this wrong, put just one version back up.")
     if items:
-        return Plan("Multiple matches. Confirm which item the member means before acting.")
+        return Plan("These are different items. Match their question to the right one before taking action.")
     draft = draft_for(thread) or (ASK_LINK if offer_link_request(thread) else None)
     if draft:
         return Plan("No matching item found. Ask for the permalink.",draft)
     if any(m["mod"] for m in thread["messages"]):
         return Plan("I couldn’t match their follow-up to a post or comment. The last team reply is above.")
-    return Plan("I couldn’t verify a reply from this message alone.")
+    if thread.get("messages"):
+        return Plan("No linked item or prior decision here. If they’re asking about a removal, get the permalink first.")
+    return Plan("No member message on this turn. I’d close it without replying.")

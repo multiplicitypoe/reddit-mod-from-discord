@@ -342,3 +342,33 @@ def test_keep_request_and_last_answer_when_there_are_many_updates():
     evidence=m.evidence(t,[])
     assert evidence["omitted_messages"]==5
     assert [m["body"] for m in evidence["messages"]]==["First question","Earlier reply"]+[f"Update {i}" for i in range(5,11)]
+
+
+def test_support_redirect_groups_two_versions_without_merging_items():
+    from reddit_mod_from_discord.discord_ui.mail_cards import inbox_embed,binding
+    t=sample()
+    t["community"]="pathofexile2"
+    t["messages"][0]["text"]="I tried the guide. "+"My connection drops. "*35+"Where can I ask other players?"
+    t["context"]=[dict(id="t3_"+key,linked=False,status="removed",label="Network problems",excerpt=key,
+                       filter="[Warning] Network issues: lag",restorable=True) for key in ["first","second"]]
+    p=dict(action="network_help",why="Both posts ask for help.",reply="Check the guide again.")
+    checks=dict(grounded=.94,reply=.98,resolve=.97,network_help=.99)
+    assert "network_help" in m.evidence(t,[])["allowed"]
+    plan=m.addressed(t,m.with_options(t,m.choose(t,p,checks)))
+    assert plan.close and not plan.post and plan.draft.startswith("Hey!")
+    assert "Questions Thread" in plan.draft and "pathofexile2.com/support" in plan.draft
+    assert "guide" not in plan.draft
+    e,_=inbox_embed("pathofexile2",t,None,plan)
+    assert "Where can I ask" in e.description and "I tried the guide" in e.description
+    assert "redd.it/first" in e.fields[0].value and "redd.it/second" in e.fields[0].value
+    assert "both removed" in e.fields[0].name
+    assert not m.choose(t,p,dict(checks,network_help=.1)).close
+    assert not m.choose(t,p,dict(checks,resolve=.1)).close
+    before=binding(t,plan)
+    t["context"][0]["label"]="Network of routes"
+    assert "network_help" not in m.evidence(t,[])["allowed"]
+    assert before!=binding(t,plan)
+    t["context"]=t["context"][:1]
+    assert m.choose(t,response(),dict(checks,network_help=.01)).post=="t3_first"
+    t["context"][0]["differentAuthor"]=True
+    assert "network_help" not in m.evidence(t,[])["allowed"]
