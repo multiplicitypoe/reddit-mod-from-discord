@@ -41,6 +41,43 @@ async function appealInfo(reddit:RedditLike|undefined, sub:string, sender:string
     history:history.sort((a,b)=>b.date.localeCompare(a.date)).slice(0,4)}}
 }
 
+// A member can start a second thread about a ban. Never infer what was in the
+// original notice from their description, or expose the text of internal notes.
+export async function findBanNotice(api: Mail, sub: string, thread: Thread, data?: ConversationUserData) {
+  const ban=data?.banStatus
+  const member=thread.participant?.name?.toLowerCase()
+  if (!member || !data?.name || data.name.toLowerCase()!==member || !ban?.isBanned) return
+  const latest=Date.parse(thread.lastUserUpdate??'')
+  const candidates=Object.values(data.recentConvos??{}).filter(row=>
+    row.id!==thread.id && /^[a-z0-9]{1,32}$/i.test(row.id??'') &&
+    /\b(?:temporarily|permanently) banned from\b/i.test(row.subject??''))
+    .sort((a,b)=>Date.parse(b.date??'')-Date.parse(a.date??''))
+  const id=candidates[0]?.id
+  if (!id || !Number.isFinite(latest)) return
+  try {
+    const {conversation}=await api.getConversation({conversationId:id,markRead:false})
+    const t=conversation as Thread|undefined
+    const owners=[t?.subreddit?.displayName,t?.owner?.displayName].filter(Boolean)
+    if (!t || t.id!==id || t.isAuto!==true || t.isInternal || t.conversationType!=='sr_user' ||
+        !owners.length || !owners.every(o=>o!.toLowerCase()===sub.toLowerCase()) ||
+        t.participant?.name?.toLowerCase()!==member || t.participant?.isDeleted) return
+    const first=Object.values(t.messages).sort((a,b)=>Date.parse(a.date??'')-Date.parse(b.date??''))[0]
+    if (!first?.author?.isMod || first.isInternal) return
+    const stamp=Date.parse(first.date??'')
+    if (!Number.isFinite(stamp) || stamp>latest || latest-stamp>30*86400_000) return
+    const body=first.bodyMarkdown || first.body || ''
+    if (!/you have been (?:permanently )?banned from participating in/i.test(body)) return
+    const days=Number(body.match(/\bfor (\d+) days?\b/i)?.[1])
+    const until=Date.parse(ban.endDate??'')
+    if (!days || !Number.isFinite(until) || ban.isPermanent || Math.abs(stamp+days*86400_000-until)>60000) return
+    const note=body.split(/note from the moderators:\s*/i)[1]?.trim()??''
+    // Only classify the heading of the sent note, never quoted member text.
+    const header=note.split(/\n/)[0]??''
+    const conduct=/\b(?:be kind and harassment|harassment and be kind|be kind|harassment) rule\b/i.test(header)
+    return {id,days,conduct,examples:conduct && /include comments like|examples of (?:your|the)/i.test(note)}
+  } catch { return }
+}
+
 export async function mailAction(api: Mail, op: string, a: Record<string, unknown>, sub: string, lookup: Lookup, claim?: Claim, risk?:(p:PostLike)=>Promise<{duplicate:boolean;frequent:boolean}>, reddit?:RedditLike) {
   if (op === 'mailList') {
     const state = a.appeals === true ? 'appeals' : 'all'
@@ -85,7 +122,8 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
     }))
     const appeal = t.state==='Appeals' || /\b(?:ban(?:ned|s)?|unban(?:ned)?|muted)\b/i.test(t.subject+' '+(last?.bodyMarkdown||last?.body||''))
     const status = appeal && a.before===undefined ? await appealInfo(reddit,sub,sender,result.user) : {}
-    return {id,subject:t.subject,member:sender,revision:current,canReply,messages,context,...status,...(start ? {before:start} : {}),
+    const notice = appeal && a.before===undefined ? await findBanNotice(api,sub,t,result.user) : undefined
+    return {id,subject:t.subject,member:sender,...(notice ? {banNotice:notice} : {}),revision:current,canReply,messages,context,...status,...(start ? {before:start} : {}),
       ...(canArchive ? {canArchive:true} : {}),lastMemberId:last?.id, archived:t.state==='Archived',
       single:all.length === 1 && t.state !== 'Appeals'}
   }

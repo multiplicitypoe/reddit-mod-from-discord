@@ -149,3 +149,16 @@ def test_one_eligible_match_keeps_approval_distinct_from_the_ordinary_reply():
         assert m.with_options(t, normal) == normal
 
     asyncio.run(run())
+
+def test_ban_reason_request_needs_verified_notice():
+    t=sample()
+    t.update(subject="Temporary ban", context=[], appealInfo=dict(banned=True,permanent=False),
+             messages=[dict(mod=False,text="Can you explain the decision? I did not see a reason.")])
+    assert m.clear_outcome(t).draft is None
+    t["banNotice"]=dict(id="abc",days=3,conduct=False,examples=False)
+    assert m.clear_outcome(t).draft is None
+    t["banNotice"].update(conduct=True, examples=True)
+    plan=m.clear_outcome(t)
+    assert "3-day" in plan.draft and "examples" in plan.draft and plan.close
+    t["messages"][0]["text"]="Can you explain and reconsider the decision?"
+    assert m.clear_outcome(t) is None

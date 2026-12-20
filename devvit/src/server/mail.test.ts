@@ -236,3 +236,23 @@ test('an edit outside the preview changes the revision',async()=>{
   post.body+='y'
   assert.notEqual(old,await read())
 })
+
+test('explanation comes from a verified outgoing notice for this ban only',async()=>{
+  const {findBanNotice}=await import('./mail.ts')
+  const notice={id:'n1',isAuto:true,conversationType:'sr_user',owner:{displayName:'ExampleSub'},
+    participant:{name:'Guest_Example'},messages:{one:{author:{isMod:true},date:'2025-05-05T04:00:00Z',
+    bodyMarkdown:'You have been banned from participating in ExampleSub for 3 days.\nNote from the moderators:\n> See the harassment rule.\n> Examples of your posts follow.'}}}
+  const data={name:'Guest_Example',banStatus:{isBanned:true,endDate:'2025-05-08T04:00:00Z'},
+    recentConvos:{n1:{id:'n1',subject:'Temporarily banned from ExampleSub'}}}
+  const thread={participant:notice.participant,lastUserUpdate:'2025-05-05T05:00:00Z'}
+  const run=(changes={})=>findBanNotice({getConversation:async({markRead}:{markRead:boolean})=>{
+    assert.equal(markRead,false)
+    return {conversation:{...notice,...changes}}
+  }} as unknown as Parameters<typeof findBanNotice>[0],'examplesub',thread as Parameters<typeof findBanNotice>[2],data as Parameters<typeof findBanNotice>[3])
+  assert.deepEqual(await run(),{id:'n1',days:3,conduct:true,examples:true})
+  for(const bad of [{isAuto:false},{owner:{displayName:'other'}},{isInternal:true},{participant:{name:'Other'}},
+        {messages:{one:{...notice.messages.one,isInternal:true}}},{messages:{one:{...notice.messages.one,author:{isMod:false}}}}])
+    assert.equal(await run(bad),undefined)
+  data.banStatus.endDate='2025-06-08T04:00:00Z'
+  assert.equal(await run(),undefined)
+})

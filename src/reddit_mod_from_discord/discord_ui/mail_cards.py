@@ -96,6 +96,9 @@ def inbox_embed(sub, thread, created, plan=None):
                 details.append(excerpt(account["reason"],150))
         else:
             details.append("No current ban shown" if account.get("banned") is False else "Ban status unavailable")
+        notice_id = (thread.get("banNotice") or {}).get("id")
+        if notice_id and re.fullmatch(r"[a-z0-9]{1,32}", notice_id):
+            details.append(f"[Original ban message](https://www.reddit.com/mail/perma/{notice_id})")
         if account.get("muted"):
             details.append("Muted")
         recent = ["{} {}".format("Banned" if x["action"]=="banuser" else "Unbanned",x["date"])

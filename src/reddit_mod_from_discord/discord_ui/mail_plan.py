@@ -100,6 +100,22 @@ def clear_outcome(thread):
     messages = thread.get("messages", [])
     last = messages[-1]["text"] if messages and not messages[-1]["mod"] else ""
     ban = thread.get("appealInfo") or {}
+    notice = thread.get("banNotice") or {}
+    if (
+        ban.get("banned") and last
+        and re.search(r"(?i)\b(?:ban(?:ned)?|suspension)\b", thread.get("subject", "") + " " + last)
+        and re.search(r"(?i)\b(?:why|what (?:did|was|caused|triggered|led|rule|is|for)|reason|explanation|explain|no notice|what happened)\b", last)
+        and not re.search(r"(?i)\b(?:appeal|unban|lift|reconsider|disagree|mistake|unfair|reverse)\b", last)
+    ):
+        if notice.get("conduct") and not ban.get("permanent") and type(notice.get("days")) is int and notice["days"]>0:
+            days = notice["days"]
+            draft = f"Hey, the {days}-day ban was for personal attacks under our be kind rule."
+            if notice.get("examples"):
+                draft += " We included examples in the original ban message."
+            return Plan("The original ban message explains the conduct rule. They’re asking why, so point them to it.",
+                        draft, close=True)
+        return Plan("Check the original ban message before answering. We couldn't verify the reason from the member's message.")
+
     if (
         ban.get("banned")
         and not ban.get("permanent")

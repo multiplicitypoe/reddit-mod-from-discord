@@ -46,6 +46,8 @@ promises, dates, actions or identities. For restore the reply will ONLY be sent 
 so write it as just restored. For other cases never claim to have taken action. Don't include URLs,
 placeholders, contact details, mentions or signatures. For review leave the reply empty unless a concrete,
 safe clarification will help. For a previous decision address the latest concern directly.
+An appeal can be separate from the original notice. Never assert that a notice lacked an explanation
+based on a member's claim or absent context. Never promise to investigate or follow up.
 When a member follows up after a team reply, answer the new message. For a simple update or thanks
 with no outstanding request, choose answer and offer a brief optional acknowledgment. Explain to the
 moderator when closing without a reply is reasonable. Never assume a report is resolved just because
