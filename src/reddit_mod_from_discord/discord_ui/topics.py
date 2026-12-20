@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import re
+import logging
+import time
 from typing import Any
 
 import discord
@@ -33,16 +35,18 @@ def suggestion(data: object, subreddit: str, now: int) -> str | None:
             "Worth a feedback thread? `/condense` previews today's feedback without publishing anything.")
 
 
-async def check_topics(runtime: Any, guild: discord.Guild, store: BotStore, now: int) -> None:
+async def check_topics(runtime: Any, guild: discord.Guild, store: BotStore) -> None:
     # The app runs at :12 UTC every six hours. Give it five minutes to finish.
     recipient = runtime.settings.feedback_dm_user_id
     if not recipient or recipient not in runtime.settings.reddit_mod_accounts:
         return
-    window = (now - 17 * 60) // SIX_HOURS
+    window = (int(time.time()) - 17 * 60) // SIX_HOURS
     if runtime.topic_window == window:
         return
     data = await runtime.reddit.feedback_topics()
     runtime.topic_window = window
+    # A direct scan is stamped after the request starts.
+    now = int(time.time())
     text = suggestion(data, runtime.settings.reddit_subreddit, now)
     if text is None:
         return
@@ -54,3 +58,4 @@ async def check_topics(runtime: Any, guild: discord.Guild, store: BotStore, now:
         return
     # Claim first. If Discord times out, a repeat alert is worse than a missed suggestion.
     await member.send(text, allowed_mentions=discord.AllowedMentions.none(), silent=True, suppress_embeds=True)
+    logging.getLogger("reddit_mod_from_discord").info("Discord accepted a private topic suggestion for %s", runtime.setup_id)
