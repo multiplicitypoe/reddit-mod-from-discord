@@ -2,6 +2,7 @@
 import re
 
 RULES = {
+    "1d": ("Path of Exile account issues", "Check whether this is a personal account issue for support."),
     "3b": ("Be Kind Rule", "Check for a personal attack. Leave criticism of the game up."),
     "3a": ("Harassment", "Check the surrounding replies for targeted harassment."),
     "7": ("Duplicate topics", "Check the earlier thread. Keep posts that add new information."),
@@ -78,12 +79,14 @@ def rule_hint(p):
     return None
 
 
-def matching_reason(reason_set,kind,key):
+def matching_reason(reason_set,kind,key,advice=None):
     if key not in RULES or reason_set.source!="toolbox_wiki":
         return None
     def matches(title):
         title=title.strip().casefold()
         expected=RULES[key][0].casefold()
+        if key=="3b" and (advice or {}).get("variant")=="inflammatory":
+            return title=="be kind (inflammatory)"
         if key=="8a":
             return expected in title
         if key=="4":
@@ -111,7 +114,10 @@ def review_guidance(p):
             label="Suggest approving"
         else:
             label=f"Check Rule {key}" if key else "Review needed"
-        return label + " · " + p.advice["why"]
+        from discord.utils import escape_markdown
+        quote=p.advice.get("quote")
+        detail="\n> "+escape_markdown(quote,ignore_links=False) if quote else ""
+        return label + " · " + p.advice["why"] + detail
     if len(reasons(p)) > 1:
         return "Reports cite different issues. Check the content against each reason before deciding. No rule preselected."
     key = rule_hint(p)

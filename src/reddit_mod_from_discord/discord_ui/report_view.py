@@ -1231,7 +1231,7 @@ class ReportView(discord.ui.View):
             try:
                 reason_set=await asyncio.wait_for(self.reddit.fetch_removal_reasons(
                     self.payload.subreddit,kind=self.payload.kind),timeout=1.4)
-                reason=matching_reason(reason_set,self.payload.kind,key)
+                reason=matching_reason(reason_set,self.payload.kind,key,self.payload.advice)
             except Exception:
                 reason=None
             if reason:
@@ -1878,7 +1878,7 @@ async def show_reasons(interaction, view, ref, *, recovered=False):
         )
         return
     reasons = reason_set.applicable_reasons(view.payload.kind)
-    match=matching_reason(reason_set,view.payload.kind,rule_hint(view.payload))
+    match=matching_reason(reason_set,view.payload.kind,rule_hint(view.payload),view.payload.advice)
     selected=reasons.index(match) if match else None
     picker = RemovalReasonPickerView(
         report_view=view,

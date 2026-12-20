@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {type CommentLike, handleRpc, type PostLike, type RedditLike, RpcError} from './rpc.ts'
+import {type CommentLike, handleRpc, rawPost, type PostLike, type RedditLike, RpcError} from './rpc.ts'
 
 const mods = [
   {username: 'Erin_Example', moderatorInfo: {modPermissions: ['all']}},
@@ -170,4 +170,10 @@ test('crossposts retain their parent without reading another community',async()=
   posts.t3_p1!.crosspostParentId='t3_parent'
   const {item}=await rpc('state',{id:'t3_p1'}) as {item:{parent_id:string}}
   assert.equal(item.parent_id,'t3_parent')
+})
+
+test('post review includes the visible flair only when available', () => {
+  const p = fakes().posts.t3_p1!
+  assert.equal('link_flair_text' in rawPost(p), false)
+  assert.equal(rawPost({...p, flair:{text:'Guide'}}).link_flair_text, 'Guide')
 })
