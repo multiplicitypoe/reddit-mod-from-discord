@@ -121,6 +121,8 @@ def inbox_embed(sub, thread, created, plan=None):
     plan = plan or plan_for(thread)
     if plan.why:
         data.add_field(name="Mod note", value=plan.why, inline=False)
+    if plan.other_reply:
+        data.add_field(name="Reply without approval", value=plan.other_reply, inline=False)
     if plan.draft:
         data.add_field(name="Optional reply" if plan.archive_first else "Reply if you approve" if plan.manual else "Reply after approval" if plan.post else "Suggested reply", value=plan.draft, inline=False)
     if not thread["canReply"]:
@@ -197,6 +199,13 @@ def receipt(sub, thread, label, body=None, when=None, *, original=None):
 def recipient(message):
     embeds=getattr(message,"embeds",[])
     return (embeds[0].author.name or "").split("•")[-1].strip() if embeds else "member"
+
+
+def alternative(message):
+    # Only called for a bot-authored, current card. Never use the restoration text here.
+    embeds = getattr(message, "embeds", [])
+    if embeds:
+        return next((f.value for f in embeds[0].fields if f.name=="Reply without approval"),None)
 
 
 def conditional(row):
@@ -285,7 +294,9 @@ class MailCards:
                     decision("approve",1)
             elif actions and plan.close:
                 decision("explain",0,True)
-            label = "Reply" if draft and not post else "Custom reply"
+            if actions and plan.other_reply:
+                decision("explain",1)
+            label = "Reply" if (draft and not post) or (plan and plan.other_reply) else "Custom reply"
             add(label,"reply",self.compose,row=1 if post else 0,
                 style=discord.ButtonStyle.secondary if plan and (plan.archive_first or plan.close or (post and not plan.manual)) else discord.ButtonStyle.primary)
             if actions and not plan.archive_first:
@@ -318,7 +329,8 @@ class MailCards:
         draft = row["suggestion"]
         action = (row["decision"] or "").split("/")[0]
         plan = Plan("",draft,post=action if conditional(row) else None,close=action=="close", archive_first=action=="ack",
-                    manual=any(f.name=="Reply if you approve" for f in embed.fields))
+                    manual=any(f.name=="Reply if you approve" for f in embed.fields),
+                    other_reply=next((f.value for f in embed.fields if f.name=="Reply without approval"),None))
         tag = fingerprint(cid,row["revision"],draft,row["decision"])
         return self.view(draft=bool(draft),plan=plan,tag=tag,page=page,count=count)
 
@@ -343,7 +355,7 @@ class MailCards:
                         fingerprint(cid,row["revision"],row["suggestion"],row["decision"]) != tag):
                     continue
                 if modal:
-                    draft = None if conditional(row) and op!="restore" else row["suggestion"]
+                    draft = alternative(interaction.message) if conditional(row) and op!="restore" else row["suggestion"]
                     await interaction.response.send_modal(DecisionReply(
                         self,owner,mid,op,tag,draft,recipient(interaction.message),cfg.reddit_subreddit))
                     return
@@ -449,7 +461,7 @@ class MailCards:
                 row = await self.bot.store.mail_card(runtime.setup_id, cid)
                 if not row or row["card"] != message.id or row["answered"] or not row["revision"]:
                     break
-                draft = None if conditional(row) else row["suggestion"]
+                draft = alternative(message) if conditional(row) else row["suggestion"]
                 if interaction.data.get("custom_id")=="inbox:templates":
                     key=interaction.data["values"][0]
                     draft=TEMPLATES[key][1]
