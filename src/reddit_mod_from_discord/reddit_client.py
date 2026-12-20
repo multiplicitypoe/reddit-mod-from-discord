@@ -715,7 +715,7 @@ class RedditService:
             toolbox_raw = None
 
         if toolbox_raw:
-            parsed = parse_toolbox_wiki_payload(toolbox_raw, kind=kind)
+            parsed = parse_toolbox_wiki_payload(toolbox_raw, kind=kind, subreddit=normalized)
             if parsed is not None:
                 self._removal_reasons_cache[cache_key] = (now + ttl_ok_s, parsed)
                 return parsed
