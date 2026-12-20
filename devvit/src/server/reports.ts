@@ -8,6 +8,7 @@ export type Deps = {
     del(key: string): Promise<unknown>
     expire(key: string, seconds: number): Promise<unknown>
   }
+  indexPost?(id:string): Promise<void>
   webhookUrl(): Promise<string | undefined>
   // Reports an item needs before it's sent, the same numbers the Discord bot uses to make a card.
   thresholds(): Promise<{post: number; comment: number}>
@@ -27,7 +28,14 @@ const asCount = (v: unknown, fallback: number) => {
   return Number.isFinite(n) && n >= 1 ? n : fallback
 }
 
+export const postSignals = 'reported-post-signals-v1'
 const realDeps: Deps = {
+  async indexPost(id) {
+    const now=Date.now()
+    await realRedis.zAdd(postSignals,{member:id,score:now})
+    await realRedis.zRemRangeByScore(postSignals,0,now-86400000)
+    await realRedis.expire(postSignals, 90000)
+  },
   redis: realRedis as unknown as Deps['redis'],
   webhookUrl: () => settings.get<string>('discordWebhook'),
   async thresholds() {
@@ -72,6 +80,9 @@ const realDeps: Deps = {
 export async function alertOnce(r: Reported, deps: Deps = realDeps): Promise<'sent' | 'duplicate' | 'no-webhook' | 'failed' | 'below-threshold'> {
   // Reddit gives apps each report reason but not how many times it was used, so the app counts
   // them. A first report starts a new count (approving an item clears its reports).
+  if (r.kind==='post' && deps.indexPost) {
+    try {await deps.indexPost(r.fullname)} catch {console.warn('Post signal unavailable')}
+  }
   const reasons = reasonsKey(r.fullname)
   if ((r.totalReports || 0) <= 1) await deps.redis.del(reasons)
   if (r.reportReason) await deps.redis.hIncrBy(reasons, r.reportReason, 1)

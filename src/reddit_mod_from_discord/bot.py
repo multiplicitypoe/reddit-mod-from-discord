@@ -13,10 +13,12 @@ from discord import app_commands
 from dotenv import load_dotenv
 
 from reddit_mod_from_discord.config import ResolvedSettings, Settings, load_settings, resolve_settings
+from reddit_mod_from_discord import report_preview
 from reddit_mod_from_discord.devvit_alerts import parse_alert
 from reddit_mod_from_discord.discord_ui import dispute, post_advice
 from reddit_mod_from_discord.discord_ui.topics import check_topics
 from reddit_mod_from_discord.discord_ui.held import held_command
+from reddit_mod_from_discord.discord_ui.report_list import reports_command
 from reddit_mod_from_discord.discord_ui.review import review_alerts
 from reddit_mod_from_discord.discord_ui.mail import mail_command
 from reddit_mod_from_discord.discord_ui.mail_cards import Decision, MailCards, MARKER as MAIL_MARKER
@@ -562,6 +564,7 @@ class RedditModBot(discord.Client):
         )
         self.tree.add_command(condense_command(self))
         self.tree.add_command(held_command(self))
+        self.tree.add_command(reports_command(self))
         self.tree.add_command(mail_command(self))
         self.add_dynamic_items(PublishDraftButton, PreviewButton, Decision)
         synced = await self.tree.sync()
@@ -747,7 +750,7 @@ class RedditModBot(discord.Client):
         except Exception:
             logger.exception("Could not check feedback suggestions for %s", runtime.setup_id)
 
-    async def _poll_once(self, guild: discord.Guild, runtime: SetupRuntime, *, scheduled: bool = False) -> int:
+    async def _poll_once(self, guild: discord.Guild, runtime: SetupRuntime, *, scheduled: bool = False, requested: str | None = None) -> int:
         async with runtime.poll_lock:
             channel = await self._resolve_mod_channel(guild, runtime.settings)
             if channel is None:
@@ -771,6 +774,7 @@ class RedditModBot(discord.Client):
                     and isinstance(runtime.reddit, DevvitRedditService) and runtime.allowed_role_ids
                     and not channel.permissions_for(guild.default_role).view_channel):
                 try:
+                    report_preview.start(runtime,self.store)
                     reviews = await review_alerts(runtime, self.store, int(time.time()), reports)
                 except Exception:
                     logger.exception("Could not check post holds for %s", runtime.setup_id)
@@ -781,6 +785,13 @@ class RedditModBot(discord.Client):
             # and the same poll lock also cover webhook races and later reports.
             by_id = {r.fullname: r for r in reports}
             by_id.update({key: value[0] for key, value in reviews.items()})
+            if requested:
+                raw = await runtime.reddit.review_state(requested)
+                if (not raw.get("num_reports") or raw.get("removed") or raw.get("ignore_reports")
+                        or raw.get("kind")!="submission" or time.time()-raw.get("created_utc",0)>14*86400):
+                    return 0
+                by_id = {requested:runtime.reddit.review_item(raw)}
+                reviews = {requested:(by_id[requested],"A moderator opened this post from the reported posts list.")}
             for report in by_id.values():
                 payload = ReportViewPayload.from_reported_item(report, setup_id=runtime.setup_id)
                 if report.fullname in reviews:
@@ -867,6 +878,8 @@ class RedditModBot(discord.Client):
                 )
                 posted += 1
 
+            if requested:
+                return posted
             # Also refresh known unhandled alerts to catch external changes.
             await self._refresh_unhandled_alerts(guild, runtime, skip_fullnames=seen_fullnames)
             await self._recheck_recently_handled(guild, runtime)

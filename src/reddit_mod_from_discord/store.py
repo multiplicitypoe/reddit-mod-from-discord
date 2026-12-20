@@ -29,7 +29,9 @@ class BotStore:
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self._conn = await aiosqlite.connect(self.db_path)
         self._conn.row_factory = aiosqlite.Row
+        from .report_preview import SCHEMA
         await self._ensure_schema()
+        await self._conn.executescript(SCHEMA)
         await self._ensure_handled_at()
 
     async def close(self) -> None:

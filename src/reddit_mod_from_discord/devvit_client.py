@@ -217,6 +217,7 @@ class DevvitRedditService:
 
     async def fetch_reports(self) -> list[ReportedItem]:
         data = await self._call("reports", limit=min(self.settings.max_reports_per_poll, 100))
+        self.report_sample = {r["name"]: r for r in data.get("items", []) if isinstance(r,dict) and r.get("kind")=="submission" and r.get("name")}
         items = [self.review_item(raw) for raw in data.get("items", []) if isinstance(raw, dict) and raw.get("name")]
         items.sort(key=lambda item: item.created_utc)
         return items
