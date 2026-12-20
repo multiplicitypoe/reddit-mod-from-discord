@@ -105,7 +105,7 @@ def inspect_removal(thread):
 
 
 def restricted(thread):
-    return any(
+    return bool(thread.get("visibility")) or any(
         PRIVATE_SIGNAL.search(str(item.get(field) or ""))
         for item in thread.get("context", [])
         for field in ("filter", "previous_filter")
@@ -123,11 +123,32 @@ def clear_outcome(thread):
             if re.fullmatch(r"[a-zA-Z0-9_-]{3,20}", member)
             else "Review recent conduct. "
         )
-        return Plan(
-            profile + "Check the active restriction. "
-            "If the team clears it, ask them to retry. Keep the reason private.",
-            "Hey, could you try again and let us know if it's still happening?",
-        )
+        pattern=thread.get("visibility")
+        if pattern:
+            hits=len(pattern["ids"])
+            total=pattern["total"]
+            prior=" ".join(m["text"] for m in thread.get("messages",[]) if m["mod"])
+            blamed_site=re.search(r"(?i)reddit (?:is|was|has been) (?:removing|filtering)",prior)
+            suggested_alt=re.search(r"(?i)another account|established account|use (?:that|it) instead",prior)
+            why=(f"AutoMod applied a local account restriction to {hits} of {total} recent items. "
+                 "Check the original record before changing it. A log entry doesn't prove the underlying allegation. ")
+            if pattern.get("evasion"):
+                why=why.replace("local account restriction","local ban-evasion rule")
+            draft=("I checked your recent activity. We removed those items here. "
+                   if hits>=2 else "I checked your recent activity and found a removal on our end. ")
+            if hits>=2 and all(i.startswith("t1_") for i in pattern["ids"]):
+                draft="I checked your recent comments and you're right, they were removed on our end. "
+            if blamed_site:
+                why+="Correct our earlier explanation. "
+                draft+="Sorry we pointed you at Reddit. "
+            if suggested_alt:
+                why+="Take back the advice to switch accounts. "
+                draft+="Please stick with this account. We shouldn't have suggested switching. "
+            draft+="We need to check why that restriction was put in place."
+            return Plan(why+profile,draft)
+        return Plan(profile + "Check whether the local restriction still applies before suggesting a retry. "
+                    "Keep the reason private.",
+                    "We need to check the restriction here before asking you to try anything else.")
     messages = thread.get("messages", [])
     last = messages[-1]["text"] if messages and not messages[-1]["mod"] else ""
     ban = thread.get("appealInfo") or {}

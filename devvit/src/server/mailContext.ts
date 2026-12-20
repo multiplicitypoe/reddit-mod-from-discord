@@ -118,3 +118,22 @@ export function canRestoreComment(item:CommentLike) {
     !item.userReportReasons.length && !item.modReports.length && age>=0 && age<7*86400000 &&
     !!item.body.trim() && item.body.length<=300 && !/^\[(removed|deleted)\]$/i.test(item.body.trim())
 }
+
+// Separate from linked items. The sample can explain a pattern but must
+// never supply a target for an approve, unban or reply action.
+export function visibilitySample(sub:string,sender:string,request:string,user?:ConversationUserData) {
+  if (!user?.name || user.name.toLowerCase()!==sender.toLowerCase()) return []
+  if (!/\b(?:comments?|posts?|replies|posting)\b/i.test(request) ||
+      !/\b(?:delet\w*|shadow\w*|hidden|disappear\w*|remov\w*|filters?|filtered|visible|visibility|show\w*|repl\w*|see|seeing)\b/i.test(request)) return []
+  const items=new Map<string,string>()
+  for (const [listing,prefix] of [[user.recentComments,'t1_'],[user.recentPosts,'t3_']] as const) {
+    for (const row of Object.values(listing??{})) {
+      const id=row.permalink && fromLink(row.permalink,sub)
+      if (row.permalink && id?.startsWith(prefix) && id.length<=19) {
+        const path=new URL(row.permalink,'https://www.reddit.com').pathname
+        if (/^\/r\/\w+\/comments\/[a-z0-9_/-]+$/i.test(path)) items.set(id,path)
+      }
+    }
+  }
+  return [...items].slice(0,20).map(([id,path])=>({id,path}))
+}

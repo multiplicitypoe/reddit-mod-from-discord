@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {mailContext, type Lookup} from './mailContext.ts'
+import {mailContext,visibilitySample, type Lookup} from './mailContext.ts'
 import type {CommentLike, PostLike} from './rpc.ts'
 
 const user = {name:'ExampleGuest',recentConvos:{},recentComments:{},recentPosts:{
@@ -73,4 +73,16 @@ test('another author only supplies context for a directly linked local post', as
   assert.equal(result[0]?.restorable,undefined)
   assert.deepEqual(await check('I did not include a link',other),[])
   assert.deepEqual(await check('https://www.reddit.com/r/examplesub/comments/abc/example/def/',other),[])
+})
+
+test('earlier visibility requests get local activity, separate from approval targets',()=>{
+  const sender={...user,recentComments:{
+    a:{permalink:'/r/examplesub/comments/abc/demo/aaa/'},
+    b:{permalink:'/r/examplesub/comments/abc/demo/aaa/'},
+    c:{permalink:'/r/elsewhere/comments/abc/demo/bbb/'}
+  }}
+  const request="My comments are disappearing.\nI don't get it."
+  assert.deepEqual(visibilitySample('examplesub','exampleguest',request,sender).map(x=>x.id),['t1_aaa','t3_xyz'])
+  assert.deepEqual(visibilitySample('examplesub','wrong',request,sender),[])
+  assert.deepEqual(visibilitySample('examplesub','exampleguest','Help with my settings',sender),[])
 })
