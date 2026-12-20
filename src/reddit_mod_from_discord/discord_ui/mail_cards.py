@@ -125,13 +125,15 @@ def inbox_embed(sub, thread, created, plan=None):
         data.add_field(name=f'{how} • {item["status"]}', value=(label+item.get("history","")+reason+preview)[:1024], inline=False)
     plan = plan or plan_for(thread)
     if plan.why:
-        data.add_field(name="Mod note", value=plan.why, inline=False)
+        data.add_field(name="Why unban" if plan.overturn else "Mod note", value=plan.why, inline=False)
     if plan.other_reply:
         data.add_field(name="Reply without approval", value=plan.other_reply, inline=False)
     if plan.draft:
-        data.add_field(name="Optional reply" if plan.archive_first else "Reply if you approve" if plan.manual else "Reply after approval" if plan.post else "Suggested reply", value=plan.draft, inline=False)
+        data.add_field(name="Reply after unban" if plan.overturn else "Optional reply" if plan.archive_first else "Reply if you approve" if plan.manual else "Reply after approval" if plan.post else "Suggested reply", value=plan.draft, inline=False)
     if not thread["canReply"]:
         data.set_footer(text="Read only")
+    elif plan.overturn:
+        data.set_footer(text="Edit reply and optional private note before submitting")
     elif plan.post and not plan.manual:
         data.set_footer(text="Approval alone leaves mail open")
     return data, plan.draft
@@ -213,16 +215,27 @@ def alternative(message):
         return next((f.value for f in embeds[0].fields if f.name=="Reply without approval"),None)
 
 
+LIFT_COPY = "Hey! We took another look and lifted your ban. You can post and comment again."
+
+
+def verified_ban(thread):
+    key = thread.get("banKey")
+    if (thread.get("canReply") and (thread.get("appealInfo") or {}).get("banned") is True
+            and re.fullmatch("[a-f0-9]{24}", key or "")):
+        return key
+
+
 def conditional(row):
     action = (row["decision"] or "").split("/")[0]
-    return action.startswith(("t3_","t1_")) or (not action and "/t3_" in (row["revision"] or "") and
+    return action=="lift" or action.startswith(("t3_","t1_")) or (not action and "/t3_" in (row["revision"] or "") and
                                         ":removed:" in (row["revision"] or ""))
 
 
 def binding(thread,plan):
     item_state = [(x["id"],x.get("filter"),x.get("history")) for x in thread.get("context",[])]
-    action = plan.post or ("ack" if plan.archive_first else "close" if plan.close else "reply")
-    return action + "/" + hashlib.sha256(repr(item_state).encode()).hexdigest()[:20]
+    action = "lift" if plan.overturn else plan.post or ("ack" if plan.archive_first else "close" if plan.close else "reply")
+    key = verified_ban(thread) if not plan.post else None
+    return action + "/" + hashlib.sha256(repr(item_state).encode()).hexdigest()[:20] + ("/"+key if key else "")
 
 
 def fingerprint(cid, revision, draft, decision=None):
@@ -232,11 +245,11 @@ def fingerprint(cid, revision, draft, decision=None):
 
 
 class Decision(discord.ui.DynamicItem[discord.ui.Button],
-               template=r"case:(?P<op>close|approve|explain|restore|archive):(?P<tag>[0-9a-f]{20})"):
+               template=r"case:(?P<op>close|approve|explain|restore|archive|unban):(?P<tag>[0-9a-f]{20})"):
     def __init__(self, op, tag, row=0):
-        label = {"archive":"Close only", "close":"Close only", "approve":"Approve only", "explain":"Reply + close",
+        label = {"unban":"Unban + reply + close","archive":"Close only", "close":"Close only", "approve":"Approve only", "explain":"Reply + close",
                  "restore":"Approve + reply + close"}[op]
-        style = discord.ButtonStyle.success if op in ("approve","restore") else discord.ButtonStyle.primary
+        style = discord.ButtonStyle.success if op in ("approve","restore","unban") else discord.ButtonStyle.primary
         super().__init__(discord.ui.Button(label=label,style=style,custom_id=f"case:{op}:{tag}",row=row))
         self.op, self.tag = op, tag
 
@@ -250,20 +263,25 @@ class Decision(discord.ui.DynamicItem[discord.ui.Button],
 
 class DecisionReply(discord.ui.Modal):
     def __init__(self, cards, owner, mid, op, tag, draft, member, sub):
-        verb = {"restore":"Approve, reply & close","explain":"Reply & close"}[op]
+        verb = {"unban":"Unban, reply & close","restore":"Approve, reply & close","explain":"Reply & close"}[op]
         super().__init__(title=f"{verb} · {member}"[:45], timeout=300)
         self.cards, self.owner, self.mid, self.op, self.tag = cards, owner, mid, op, tag
         label=f"Send as r/{sub} and archive"
         self.body = discord.ui.TextInput(label=label[:45], max_length=1800,
                                          style=discord.TextStyle.paragraph,default=draft)
         self.add_item(self.body)
+        self.note = None
+        if op=="unban":
+            self.note=discord.ui.TextInput(label="Private Reddit mod note (optional)", required=False,
+                placeholder="Why you overturned the ban", max_length=220, style=discord.TextStyle.paragraph)
+            self.add_item(self.note)
 
     async def on_submit(self, interaction):
         if interaction.user.id != self.owner or not self.body.value.strip():
             await interaction.response.send_message("Reopen the latest card.",ephemeral=True)
             return
         await self.cards.decide(interaction,self.op,self.tag,mid=self.mid,
-                                body=self.body.value.strip())
+                                body=self.body.value.strip(), **({"note": self.note.value.strip()} if self.note is not None else {}))
 
 
 logger = logging.getLogger("reddit_mod_from_discord")
@@ -276,7 +294,7 @@ class MailCards:
         self.lock = asyncio.Lock()
         self.offset = {}
 
-    def view(self, *, reply=True, draft=False, plan=None, tag=None, page=None, count=0, register=False):
+    def view(self, *, reply=True, draft=False, plan=None, tag=None, page=None, count=0, register=False, unban=False):
         view = discord.ui.View(timeout=None)
         actions = reply and plan and tag
         def add(label, key, callback, row=0, style=discord.ButtonStyle.secondary):
@@ -290,7 +308,9 @@ class MailCards:
                 if not primary:
                     button.item.style=discord.ButtonStyle.secondary
                 view.add_item(button)
-            if actions and plan.archive_first:
+            if actions and unban and plan.overturn:
+                decision("unban",0,True)
+            elif actions and plan.archive_first:
                 decision("close",0,True)
                 decision("explain",0)
             elif actions and post:
@@ -301,11 +321,13 @@ class MailCards:
                 decision("explain",0,True)
             if actions and plan.other_reply:
                 decision("explain",1)
-            label = "Reply" if (draft and not post) or (plan and plan.other_reply) else "Custom reply"
+            if actions and unban and not plan.overturn:
+                decision("unban",1)
+            label = "Custom reply" if plan and plan.overturn else "Reply" if (draft and not post) or (plan and plan.other_reply) else "Custom reply"
             add(label,"reply",self.compose,row=1 if post else 0,
-                style=discord.ButtonStyle.secondary if plan and (plan.archive_first or plan.close or (post and not plan.manual)) else discord.ButtonStyle.primary)
+                style=discord.ButtonStyle.secondary if plan and (plan.overturn or plan.archive_first or plan.close or (post and not plan.manual)) else discord.ButtonStyle.primary)
             if actions and not plan.archive_first:
-                if not post and not plan.close:
+                if not post and not plan.close and not plan.overturn:
                     decision("explain",0)
                 decision("close",2 if post else 1)
         if page is None:
@@ -333,15 +355,16 @@ class MailCards:
             return self.view(reply=False,page=page,count=count)
         draft = row["suggestion"]
         action = (row["decision"] or "").split("/")[0]
-        plan = Plan("",draft,post=action if conditional(row) else None,close=action=="close", archive_first=action=="ack",
+        plan = Plan("",draft,overturn=action=="lift",post=action if action.startswith(("t3_","t1_")) else None,close=action=="close", archive_first=action=="ack",
                     manual=any(f.name=="Reply if you approve" for f in embed.fields),
                     other_reply=next((f.value for f in embed.fields if f.name=="Reply without approval"),None))
         tag = fingerprint(cid,row["revision"],draft,row["decision"])
-        return self.view(draft=bool(draft),plan=plan,tag=tag,page=page,count=count)
+        return self.view(draft=bool(draft),plan=plan,tag=tag,page=page,count=count,
+                         unban=len((row["decision"] or "").split("/"))==3)
 
-    async def decide(self, interaction, op, tag, *, mid=None, body=None):
+    async def decide(self, interaction, op, tag, *, mid=None, body=None, note=None):
         owner = interaction.user.id
-        modal = op in ("explain","restore") and mid is None
+        modal = op in ("explain","restore","unban") and mid is None
         if not modal:
             await interaction.response.defer()
         if mid is None and interaction.message and interaction.message.author.id==self.bot.user.id:
@@ -359,14 +382,20 @@ class MailCards:
                         or (op=="archive" and (row["closed"] or row["decision"]!="after")) or not row["revision"] or
                         fingerprint(cid,row["revision"],row["suggestion"],row["decision"]) != tag):
                     continue
+                parts=(row["decision"] or "").split("/")
+                if op=="unban" and len(parts)!=3:
+                    continue
                 if modal:
-                    draft = alternative(interaction.message) if conditional(row) and op!="restore" else row["suggestion"]
+                    if op=="unban":
+                        draft=row["suggestion"] if parts[0]=="lift" else LIFT_COPY
+                    else:
+                        draft = alternative(interaction.message) if conditional(row) and op!="restore" else row["suggestion"]
                     await interaction.response.send_modal(DecisionReply(
                         self,owner,mid,op,tag,draft,recipient(interaction.message),cfg.reddit_subreddit))
                     return
                 token = acting_discord_user.set(owner)
                 try:
-                    message = await self.apply_decision(r,interaction.guild,cid,row,op,body)
+                    message = await self.apply_decision(r,interaction.guild,cid,row,op,body,**({"note":note} if op=="unban" else {}))
                 finally:
                     acting_discord_user.reset(token)
                 break
@@ -378,7 +407,7 @@ class MailCards:
         send = interaction.response.send_message if modal else interaction.followup.send
         await send(message,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
 
-    async def apply_decision(self, runtime, guild, cid, row, op, body):
+    async def apply_decision(self, runtime, guild, cid, row, op, body, *, note=None):
         if body and PRIVATE_SIGNAL.search(body):
             return "Remove private account signals from the reply. Nothing sent."
         thread = await runtime.reddit.open_mail(cid)
@@ -399,19 +428,32 @@ class MailCards:
         decision = row["decision"]
         if decision:
             action = decision.split("/")[0]
-            current = binding(thread,Plan("",post=action if action.startswith(("t3_","t1_")) else None,close=action=="close",archive_first=action=="ack"))
+            current = binding(thread,Plan("",overturn=action=="lift",post=action if action.startswith(("t3_","t1_")) else None,close=action=="close",archive_first=action=="ack"))
+            if op!="unban" and len(decision.split("/"))==2:
+                # Older cards have no ban control. Keep their ordinary actions working.
+                current="/".join(current.split("/")[:2])
             valid = decision==current and (not approve or (post and action==post))
         else:
             # Cards already on Discord used only the stored revision and draft.
             valid = bool(post and row["suggestion"] and row["suggestion"].endswith("https://redd.it/"+post[3:])) if approve else plan_for(thread).close
         if (not thread["canReply"] or thread["revision"] != row["revision"] or
                 not valid or
-                bool(body) != (op in ("restore","explain"))):
+                bool(body) != (op in ("restore","explain","unban"))):
             return "The conversation or post changed. No action taken."
-        result = await runtime.reddit.resolve_mail(cid, row["revision"], close=op!="approve",
-                                                   body=body,post=post)
-        done = [label for key,label in [("approved","Approved"),("sent","Replied"),("closed","Closed")]
+        if op=="unban":
+            if (not decision or not verified_ban(thread) or decision.split("/")[-1]!=thread["banKey"]
+                    or thread.get("lastMemberId")!=row["event"]):
+                return "Ban or conversation changed. Nothing sent."
+            result=await runtime.reddit.lift_ban(cid,row["revision"],thread["banKey"],body,note)
+            if not result.get("unbanned"):
+                return "Couldn’t verify the unban. No reply sent. Check Reddit before retrying."
+        else:
+            result = await runtime.reddit.resolve_mail(cid, row["revision"], close=op!="approve",
+                                                       body=body,post=post)
+        done = [label for key,label in [("unbanned","Unbanned"),("approved","Approved"),("sent","Replied"),("closed","Closed")]
                 if result.get(key)]
+        if op=="unban" and note:
+            done.append("Note saved" if result.get("noted") else "Note not confirmed")
         if not done:
             return "No action confirmed. Check the conversation before retrying."
         label = " · ".join(done)
@@ -424,6 +466,9 @@ class MailCards:
                 if not updated:
                     return label+". The card changed. Check the conversation before trying again."
                 return None
+            elif result.get("unbanned"):
+                await self.refresh(runtime,guild,cid,row,approved=False)
+                return label+". Reply unconfirmed. Check the conversation before sending again."
             elif result.get("approved"):
                 await self.refresh(runtime,guild,cid,row)
                 if body:
@@ -523,13 +568,13 @@ class MailCards:
                 fresh = await runtime.reddit.open_mail(cid)
             finally:
                 acting_discord_user.reset(token)
-            if not fresh["canReply"] or fresh["revision"]!=thread["revision"]:
+            if not fresh["canReply"] or fresh["revision"]!=thread["revision"] or verified_ban(fresh)!=verified_ban(thread):
                 return None
         embed, draft = inbox_embed(cfg.reddit_subreddit, thread, created, plan)
         decision = binding(thread,plan)
         revision = thread["revision"] if thread["canReply"] else None
         return embed, self.view(reply=bool(revision), draft=bool(draft), plan=plan,
-                                tag=fingerprint(cid,revision,draft,decision)), revision, draft, decision
+                                tag=fingerprint(cid,revision,draft,decision),unban=bool(verified_ban(thread) and not plan.post)), revision, draft, decision
 
     async def open(self, interaction):
         message = interaction.message

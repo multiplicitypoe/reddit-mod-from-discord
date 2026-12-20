@@ -600,3 +600,50 @@ def test_notices_and_latest_member_intent(monkeypatch):
         assert "/ghi/" in card.fields[0].value and "/def/" in card.fields[0].value
 
     asyncio.run(run())
+
+
+def test_overturn_appeal_only_from_verified_card_with_edited_reply():
+    from reddit_mod_from_discord.discord_ui.mail_cards import Plan, binding, fingerprint, inbox_embed, LIFT_COPY
+    async def run():
+        t=dict(id="abc",subject="Ban question",lastMemberId="msg",member="Guest",
+               messages=[dict(mod=False,text="Please review")],canReply=True,revision="t/1/msg",
+               banKey="a"*24,appealInfo=dict(banned=True))
+        plan=Plan("Reconsider", "We lifted your ban.", overturn=True)
+        store=Obj(mail_for_card=AsyncMock(return_value="abc"),mail_card=AsyncMock())
+        client=Obj(inbox=AsyncMock(),open_mail=AsyncMock(return_value=t),resolve_mail=AsyncMock(),
+                   lift_ban=AsyncMock(return_value=dict(unbanned=True,sent=True,closed=True,noted=True)))
+        cfg=Obj(discord_mail_channel_id=22,discord_mod_channel_id=11,reddit_subreddit="examplesub",
+                reddit_mod_accounts={42:"ExampleMod"})
+        rt=Obj(setup_id="s",settings=cfg,reddit=client,allowed_role_ids={10})
+        bot=Obj(user=Obj(id=41),store=store,_get_runtimes_for_guild=lambda _:[rt])
+        cards=MailCards(bot)
+        cards.answered=AsyncMock(return_value=True)
+        i=Obj(guild_id=5,guild=Obj(),channel_id=22,message=Obj(id=22,author=bot.user),
+              user=Mock(spec=discord.Member,id=42,roles=[Obj(id=10)]),response=AsyncMock(),followup=AsyncMock())
+        for choice in [Plan("Review", "An ordinary answer."),plan]:
+            row=dict(event="msg",revision=t["revision"],decision=binding(t,choice),answered=False,card=22,suggestion=choice.draft)
+            store.mail_card.return_value=row
+            embed,draft=inbox_embed("examplesub",t,None,choice)
+            i.message.embeds=[embed]
+            tag=fingerprint("abc",t["revision"],draft,row["decision"])
+            assert "case:unban:"+tag in [x.custom_id for x in cards.stored_view("abc",row,embed).children]
+            await cards.decide(i,"unban",tag)
+            modal=i.response.send_modal.await_args.args[0]
+            assert modal.body.default==(plan.draft if choice.overturn else LIFT_COPY)
+            assert not modal.note.required
+            assert modal.note.default is None
+            client.lift_ban.assert_not_awaited()
+        modal.body._value="Edited reply"
+        modal.note._value="Private reason"
+        await modal.on_submit(i)
+        client.lift_ban.assert_awaited_once_with("abc",t["revision"],"a"*24,"Edited reply","Private reason")
+        assert cards.answered.await_args.kwargs["body"]=="Edited reply"
+        assert "Note saved" in cards.answered.await_args.args[-1]
+        i.followup.send.assert_not_awaited()
+        client.lift_ban.reset_mock()
+        t["banKey"]="b"*24
+        await modal.on_submit(i)
+        client.lift_ban.assert_not_awaited()
+        client.resolve_mail.assert_not_awaited()
+        assert "No action" in i.followup.send.await_args.args[0]
+    asyncio.run(run())

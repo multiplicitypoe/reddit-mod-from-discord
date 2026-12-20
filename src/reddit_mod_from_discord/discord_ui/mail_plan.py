@@ -18,6 +18,7 @@ class Plan:
     manual: bool = False
     archive_first: bool = False
     other_reply: str | None = None
+    overturn: bool = False
 
 
 def first_reply(thread):

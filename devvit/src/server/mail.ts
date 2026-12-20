@@ -88,6 +88,27 @@ export async function findBanNotice(api: Mail, sub: string, thread: Thread, data
   } catch { return }
 }
 
+// Bind the control to a particular ban, even if a replacement ban has the
+// same duration. Keep the ban note and the lookup target inside Reddit.
+async function activeBan(reddit: RedditLike, sub:string, sender:string) {
+  const rows=await reddit.getBannedUsers({subredditName:sub,username:sender,limit:2}).get(2)
+  if (!rows.length) return
+  const row=rows[0]!
+  if (rows.length!==1 || row.username.toLowerCase()!==sender.toLowerCase() ||
+      !Number.isFinite(row.date?.getTime())) throw new MailError('cannot verify ban')
+  return row
+}
+
+async function banKey(reddit:RedditLike,sub:string,sender:string,user?:ConversationUserData) {
+  const ban=user?.banStatus
+  if (user?.name?.toLowerCase()!==sender.toLowerCase() || !ban?.isBanned ||
+      user.muteStatus?.isMuted!==false) return
+  const row=await activeBan(reddit,sub,sender)
+  if (!row) return
+  return createHash('sha256').update(JSON.stringify([sub.toLowerCase(),sender.toLowerCase(),
+    row.date.toISOString(),row.note,ban.isPermanent,ban.endDate,ban.reason])).digest('hex').slice(0,24)
+}
+
 export async function mailAction(api: Mail, op: string, a: Record<string, unknown>, sub: string, lookup: Lookup, claim?: Claim, risk?:(p:PostLike)=>Promise<{duplicate:boolean;frequent:boolean}>, reddit?:RedditLike) {
   if (op === 'mailList') {
     const state = a.appeals === true ? 'appeals' : 'all'
@@ -99,8 +120,8 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
   }
   const id = a.id
   if (typeof id !== 'string' || !/^[a-z0-9]{1,32}$/i.test(id)) throw new MailError()
-  const result = await api.getConversation({conversationId:id, markRead:false})
-  const t: Thread | undefined = result.conversation
+  const {conversation,user:initialUser} = await api.getConversation({conversationId:id, markRead:false})
+  const t:Thread|undefined=conversation
   if (!t || t.id !== id) throw new MailError('thread not found')
   // participantSubreddit can be an empty protobuf wrapper on member threads.
   // Check the conversation type and the owning subreddit on the thread itself.
@@ -108,7 +129,7 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
   const all = Object.values(t.messages).sort((a,b) => (a.date ?? '').localeCompare(b.date ?? ''))
   const latest = all.at(-1)
   const revision = [t.lastUpdated, t.numMessages, latest?.id].join('/')
-  const canReply = t.state!=='Archived' && !result.user?.muteStatus?.isMuted && t.isRepliable === true && !!t.lastUpdated && !!latest?.id &&
+  const canReply = t.state!=='Archived' && !initialUser?.muteStatus?.isMuted && t.isRepliable === true && !!t.lastUpdated && !!latest?.id &&
     !!t.numMessages && all.length === t.numMessages && !latest.isInternal &&
     !latest.author?.isMod && latest.author?.name?.toLowerCase() === t.participant?.name?.toLowerCase()
   const sender = t.participant!.name!
@@ -117,11 +138,12 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
   const canArchive = t.state!=='Archived' && !!t.lastUpdated && !!latest?.id && !!last?.id &&
     latest.author?.isMod===true && !latest.isInternal && t.numMessages===all.length
   const context = last && !t.isAuto && t.state !== 'Appeals'
-      ? await mailContext(lookup, sub, sender, t.subject ?? '', last.bodyMarkdown || last.body || '', result.user, reddit)
+      ? await mailContext(lookup, sub, sender, t.subject ?? '', last.bodyMarkdown || last.body || '', initialUser, reddit)
       : []
   const checked = context.map(item => item.id + ':' + item.status + ':' +
     createHash('sha256').update(JSON.stringify(item)).digest('hex').slice(0,20))
   const current = checked.length ? revision + '/' + checked.join(',') : revision
+  const appeal = t.state==='Appeals' || initialUser?.banStatus?.isBanned===true || /\b(?:ban(?:ned|s)?|unban(?:ned)?|muted)\b/i.test(t.subject+' '+(last?.bodyMarkdown||last?.body||''))
   if (op === 'mailOpen') {
     const visible = all.filter(m => !m.isInternal)
     const end = a.before ?? visible.length
@@ -130,16 +152,25 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
     const messages = visible.slice(start,end).map(m => ({
       mod: !!m.author?.isMod, date:m.date, text:m.bodyMarkdown || m.body || ''
     }))
-    const appeal = t.state==='Appeals' || /\b(?:ban(?:ned|s)?|unban(?:ned)?|muted)\b/i.test(t.subject+' '+(last?.bodyMarkdown||last?.body||''))
-    const status = appeal && a.before===undefined ? await appealInfo(reddit,sub,sender,result.user) : {}
-    const notice = appeal && a.before===undefined ? await findBanNotice(api,sub,t,result.user) : undefined
-    return {id,subject:t.subject,member:sender,...(notice ? {banNotice:notice} : {}),revision:current,canReply,messages,context,...status,...(start ? {before:start} : {}),
+    const status = appeal && a.before===undefined ? await appealInfo(reddit,sub,sender,initialUser) : {}
+    const notice = appeal && a.before===undefined ? await findBanNotice(api,sub,t,initialUser) : undefined
+    let key
+    if (appeal && reddit && canReply && a.before===undefined) {
+      try { key=await banKey(reddit,sub,sender,initialUser) }
+      catch { /* A failed lookup must not block ordinary replies. */ }
+    }
+    return {id,subject:t.subject,member:sender,...(key ? {banKey:key} : {}),...(notice ? {banNotice:notice} : {}),revision:current,canReply,messages,context,...status,...(start ? {before:start} : {}),
       ...(canArchive ? {canArchive:true} : {}),lastMemberId:last?.id, archived:t.state==='Archived',
       single:all.length === 1 && t.state !== 'Appeals'}
   }
   if (typeof a.body==='string' && /\b(?:ban[ -]?eva(?:sion|d\w*)|evad\w* (?:a |the |your )?ban|shadow[ -]?ban\w*|linked accounts?|device (?:id|fingerprint)|high[ -]confidence (?:match|flag))\b/i.test(a.body))
     throw new MailError('remove private account signals from the reply')
-  if (op === 'mailResolve') {
+  const lift=op==='mailUnban'
+  if (lift || op === 'mailResolve') {
+    if (lift && (!canReply || !appeal || !reddit || !a.close || a.post!==undefined ||
+        typeof a.body!=='string' || !a.banKey || (a.note!==undefined &&
+          (typeof a.note!=='string' || a.note.length>220)))) throw new MailError()
+    if (!lift && (a.banKey!==undefined || a.note!==undefined)) throw new MailError()
     const archiveAfterReply = canArchive && a.close===true && a.body===undefined && a.post===undefined
     if ((!canReply && !archiveAfterReply) || current !== a.revision || !claim || typeof a.close !== 'boolean' ||
         (a.body !== undefined && (typeof a.body!=='string' || !a.body.trim() || a.body.length>1800)) ||
@@ -167,6 +198,8 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
       }
       post=item
     }
+    if (lift && (await banKey(reddit!,sub,sender,initialUser))!==a.banKey)
+      throw new MailError('ban changed')
     const key='mail-reply:'+id+':'+latest.id
     if (!await claim(a.close ? key : 'mail-approve:'+id+':'+latest.id)) throw new MailError()
     if (post) {
@@ -182,17 +215,40 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
       const updated=await lookup(post.id)
       if (!updated.approved || updated.removed || updated.spam) return {approved:false,sent:false,closed:false}
     }
-    const result={approved:!!post,sent:false,closed:false}
+    const result={approved:!!post,sent:false,closed:false, ...(lift ? {unbanned:false,noted:false} : {})}
     if (!a.close) return result
-    const read = async () => (await api.getConversation({conversationId:id,markRead:false})).conversation as Thread|undefined
-    let live=await read()
+    const read = () => api.getConversation({conversationId:id,markRead:false})
+    const check=await read()
+    let live=check.conversation as Thread|undefined
     if (!live || live.id!==id || !allowed(live,sub) || live.lastUpdated!==t.lastUpdated || live.numMessages!==t.numMessages ||
         live.lastUserUpdate!==t.lastUserUpdate) return result
+    if (lift) {
+      if (!live.isRepliable || live.participant?.name!==sender || !await claim('mail-unban:'+a.banKey)) return result
+      // Recheck the same ban after claiming both the conversation and ban.
+      const active=await banKey(reddit!,sub,sender,check.user)
+      if (active!==a.banKey) return result
+      await reddit!.unbanUser(sender,sub)
+      if (await activeBan(reddit!,sub,sender)) return result
+      result.unbanned=true
+      const note=typeof a.note==='string' ? a.note.trim() : ''
+      if (note) {
+        try {
+          const saved=await reddit!.addModNote({subreddit:sub,user:sender,note:note+' (u/'+String(a.actingMod).trim().replace(/^\/?u\//i,'')+')'})
+          result.noted=!!saved.id
+        } catch { /* Report separately. Never retry an unban to save a note. */ }
+      }
+      try {live=(await read()).conversation} catch {return result}
+      if (!live || live.id!==id || live.participant?.name!==sender || !allowed(live,sub) ||
+          live.lastUpdated!==t.lastUpdated || live.numMessages!==all.length ||
+          live.lastUserUpdate!==t.lastUserUpdate || !live.isRepliable) return result
+    }
     if (typeof a.body==='string') {
       const sent=await api.reply({conversationId:id,body:a.body.trim(),isAuthorHidden:true,isInternal:false})
-      if (sent.conversation?.id!==id) throw new Error('Unconfirmed reply')
+        .catch(err=>{if (lift) return undefined; throw err})
+      if (lift && sent?.conversation?.id!==id) return result
+      if (sent?.conversation?.id!==id) throw new Error('Unconfirmed reply')
       result.sent=true
-      try {live=await read()} catch {return result}
+      try {live=(await read()).conversation} catch {return result}
       if (!live || live.id!==id || !allowed(live,sub) || live.lastUserUpdate!==t.lastUserUpdate ||
           live.numMessages!==all.length+1) return result
       const tail=Object.values(live.messages??{}).sort((a,b)=>(a.date??'').localeCompare(b.date??'')).at(-1)

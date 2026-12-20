@@ -82,13 +82,13 @@ class DevvitRedditService:
         return name
 
     async def _call(self, op: str, **args: Any) -> dict[str, Any]:
-        if op in {"mailList", "mailOpen", "mailReply", "mailResolve"} or (op in ACTING_OPS and self.settings.reddit_mod_accounts):
+        if op in {"mailList", "mailOpen", "mailReply", "mailResolve", "mailUnban"} or (op in ACTING_OPS and self.settings.reddit_mod_accounts):
             args["actingMod"] = self._acting_mod()
         try:
             return await self._call_once(op, args)
         except DevvitApiError as err:
             # 429 means the call never ran, so even an action is safe to repeat.
-            if op in {"mailReply","mailResolve"} or (err.status != 429 and (op not in RETRYABLE_OPS or err.status < 500)):
+            if op in {"mailReply","mailResolve","mailUnban"} or (err.status != 429 and (op not in RETRYABLE_OPS or err.status < 500)):
                 raise
         except aiohttp.ClientError:
             if op not in RETRYABLE_OPS:
@@ -309,6 +309,11 @@ class DevvitRedditService:
         return await self._call("mailResolve", subreddit=self.settings.reddit_subreddit,
                                 id=cid, revision=revision, close=close,
                                 **({"body": body} if body else {}), **({"post": post} if post else {}))
+
+    async def lift_ban(self, cid, revision, ban_key, body, note):
+        return await self._call("mailUnban", subreddit=self.settings.reddit_subreddit,
+                                id=cid, revision=revision, close=True, body=body, banKey=ban_key,
+                                **({"note":note} if note else {}))
 
     async def reply_to_mail(self, conversation: str, revision: str, body: str) -> bool:
         result = await self._call("mailReply", subreddit=self.settings.reddit_subreddit,
