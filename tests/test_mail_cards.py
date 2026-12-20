@@ -89,8 +89,10 @@ def test_incoming_card_lifecycle(tmp_path):
             fresh.embeds=partial.edit.await_args.kwargs["embeds"]
             await deliver(9,"again")
             successor=fresh.edit.await_args.kwargs
-            assert successor["view"].children[0].url.endswith("/5/22/66")
-            assert successor["embeds"][0].fields[0].value=="Our reply"
+            assert successor["view"] is None
+            summary=successor["embeds"][0]
+            assert "/5/22/66" in summary.description
+            assert not summary.footer.text and "Open" not in summary.description
             assert await store.mail_for_card("s",66) == "abc"
         finally:
             await store.close()
@@ -351,7 +353,7 @@ def test_repeat_requires_exact_message_and_member_in_same_setup(tmp_path):
             assert not repeat_key(dict(data,single=False))
             await store.save_mail_card("s","a","event",100,77)
             await store.remember_digest("s","a","event",digest)
-            assert await store.find_repeat("s","b",digest,100+(11000<<22))==77
+            assert await store.find_repeat("s","b",digest,100+(11000<<22))==("a",77)
             assert not await store.find_repeat("s","b",digest,100+(121000<<22))
             assert not await store.find_repeat("other","b",digest,100)
             assert not await store.find_repeat("s","a",digest,100)
@@ -409,3 +411,46 @@ def test_unmatched_followup_explains_why_no_draft():
                           dict(mod=False, text="The flowers are blue.")])
     plan=plan_for(thread)
     assert plan.why and not plan.draft and not plan.close and not plan.post
+
+
+def test_closed_followup_keeps_earlier_reply_in_order():
+    from reddit_mod_from_discord.discord_ui.mail_cards import receipt
+    thread=dict(member="Guest",subject="Gardening",archived=True,messages=[
+        dict(mod=False,text="Where can I plant?"),
+        dict(mod=True,text="Try the greenhouse."),
+        dict(mod=False,text="I'll try that.")])
+    card=receipt("examplesub",thread,"Closed")
+    assert card.description.index("plant") < card.description.index("greenhouse") < card.description.index("try that")
+    assert "Member follow-up" in card.description and "No further reply" in card.footer.text
+    assert not card.fields
+    thread["messages"].append(dict(mod=True,text="Good luck!"))
+    card=receipt("examplesub",thread,"Replied")
+    assert card.fields[0].value=="Good luck!" and "greenhouse" in card.description
+
+
+def test_archived_duplicate_links_to_current_original_in_same_setup(tmp_path):
+    async def run():
+        store=BotStore(str(tmp_path/"copies.db"))
+        await store.connect()
+        try:
+            await store.save_mail_card("s","first","a",1,21)
+            await store.save_mail_card("s","copy","b",2,22,duplicate_of="first")
+            await store.save_mail_card("other","first","c",3,88)
+            await store.save_mail_card("s","first","d",4,23)
+            card=Obj(edit=AsyncMock())
+            ch=Obj(id=11,permissions_for=lambda _:Obj(view_channel=False),get_partial_message=lambda i:card)
+            guild=Obj(id=5,get_channel=lambda _:ch,default_role=1)
+            authorize(guild,ch)
+            rt=Obj(setup_id="s",allowed_role_ids={10},settings=Obj(
+                discord_mail_channel_id=11,reddit_mod_accounts={42:"Mod"},reddit_subreddit="examplesub"))
+            cards=MailCards(Obj(user=Obj(id=41),store=store))
+            thread=dict(id="copy",member="Guest",subject="Hello",lastMemberId="b",messages=[dict(text="Question",mod=False)])
+            assert await cards.answered(rt,guild,"copy","b","Closed",thread=thread)
+            data=card.edit.await_args.kwargs["embeds"][0]
+            assert "Duplicate closed" in data.description and "/5/11/23" in data.description
+            assert "Question" not in data.description and not data.fields
+            await store.save_mail_card("s","copy","new",5,24)
+            assert (await store.mail_card("s","copy"))["duplicate_of"] is None
+        finally:
+            await store.close()
+    asyncio.run(run())
