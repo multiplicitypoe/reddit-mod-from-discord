@@ -22,7 +22,9 @@ export async function mailContext(
 ): Promise<Item[]> {
   const text = subject + '\n' + message
   if (!/\b(?:posts?|comments?|removed?|removal|hidden|approved?|approval|filter(?:ed)?|disappeared|visible|showing)\b/i.test(text)
-    || /\b(?:ban(?:ned|s)?|appeal|muted?|report(?:ing|ed)?|harass\w*|threat\w*|scam\w*|dox\w*)\b/i.test(text)) return []
+    || /\b(?:ban(?:ned|s)?|muted?|reporting|harass\w*|threat\w*|scam\w*|dox\w*)\b/i.test(text)) return []
+  if (/\b(?:appeal|report(?:s|ed)?)\b/i.test(text) &&
+      !/\b(?:removed?|removal|filtered|hidden|disappeared|wrongly reported|falsely reported)\b/i.test(text)) return []
   const links = text.match(/https?:\/\/[^\s<>\])]+/gi) ?? []
   const ids = new Set<string>()
   for (const link of links) {
@@ -33,14 +35,19 @@ export async function mailContext(
   // Keep a guess labelled as such. Unknown links must never be substituted.
   if (!links.length && user?.name?.toLowerCase() === sender.toLowerCase()) {
     const comments = /\bcomments?\b/i.test(text)
-    const recent = Object.values(comments ? user.recentComments ?? {} : user.recentPosts ?? {})
-    for (const item of recent.sort((a,b) => (b.date ?? '').localeCompare(a.date ?? ''))) {
-      const id = item.permalink && fromLink(item.permalink, sub)
-      if (id && id.startsWith(comments ? 't1_' : 't3_')) ids.add(id)
-    }
+    const posts = /\bposts?\b/i.test(text)
+    const newest = (items: {date?:string|undefined;permalink?:string|undefined}[], prefix:string) =>
+      items.sort((a,b)=>(b.date??'').localeCompare(a.date??''))
+        .map(item=>item.permalink && fromLink(item.permalink,sub))
+        .filter((id):id is string=>!!id && id.startsWith(prefix))
+    const linksByKind = [newest(Object.values(user.recentPosts??{}),'t3_'),newest(Object.values(user.recentComments??{}),'t1_')]
+    if (comments && !posts) linksByKind.shift()
+    if (posts && !comments) linksByKind.pop()
+    for (let i=0;i<3;i++) for (const group of linksByKind) if (group[i]) ids.add(group[i]!)
   }
   const results: Item[] = []
-  for (const id of Array.from(ids).slice(0,2)) {
+  for (const id of Array.from(ids).slice(0,linked ? 2 : 6)) {
+    if (results.length===2) break
     try {
       const item = await lookup(id)
       if (item.id !== id || item.subredditName.toLowerCase() !== sub.toLowerCase() ||
@@ -52,7 +59,8 @@ export async function mailContext(
       const detail:Item = {id,linked,label:('title' in item ? item.title : item.body).slice(0,300),status}
       if (item.permalink && /^\/r\/\w+\/comments\/[a-z0-9]+\/[a-z0-9_/-]*$/i.test(item.permalink)) detail.path=item.permalink
       if ('title' in item && item.body) detail.excerpt=item.body.slice(0,1300)
-      if ('title' in item && canRestore(item)) detail.restorable=true
+      if (links.length<=1 && ('title' in item ? canRestore(item) :
+          linked && canRestoreComment(item) && detail.path)) detail.restorable=true
       results.push(detail)
     } catch {
       // Missing content must never block reading the conversation.
@@ -66,4 +74,12 @@ export function canRestore(item:PostLike) {
     !item.locked && !item.ignoringReports && item.numberOfReports<=0 && !item.userReportReasons.length &&
     !item.modReports.length && !item.crosspostParentId && !item.archived && !item.nsfw && !item.edited &&
     Date.now()-item.createdAt.getTime()<7*86400000
+}
+
+export function canRestoreComment(item:CommentLike) {
+  const age = Date.now()-item.createdAt.getTime()
+  return item.id.startsWith('t1_') && item.removed && !item.approved && !item.spam &&
+    !item.locked && !item.ignoringReports && item.edited===false && item.numReports===0 &&
+    !item.userReportReasons.length && !item.modReports.length && age>=0 && age<7*86400000 &&
+    !!item.body.trim() && item.body.length<=300 && !/^\[(removed|deleted)\]$/i.test(item.body.trim())
 }

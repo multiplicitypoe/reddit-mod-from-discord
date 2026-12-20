@@ -45,6 +45,7 @@ export type PostLike = {
   addRemovalNote(o: {reasonId: string; modNote?: string}): Promise<void>
 }
 export type CommentLike = {
+  edited?: boolean
   id: string; subredditName: string; authorName: string; permalink: string; body: string; createdAt: Date
   numReports: number; userReportReasons: string[]; modReports: Report[]; parentId: string; postId: string
   locked: boolean; ignoringReports: boolean; removed: boolean; spam: boolean; approved: boolean
@@ -66,8 +67,8 @@ export type RedditLike = {
   createWikiPage(o: {subredditName: string; page: string; content: string; reason?: string}): Promise<unknown>
   updateWikiPageSettings(o: {subredditName: string; page: string; listed: boolean; permLevel: number}): Promise<unknown>
   getRules(subreddit: string): Promise<Array<{shortName: string; description: string}>>
-  getModerationLog(o: {subredditName: string; limit?: number; pageSize?: number}): ListingLike<{
-    type: string; moderatorName: string; createdAt: Date; details?: string | undefined; target?: {id: string} | undefined
+  getModerationLog(o: {subredditName: string; type?:'banuser'|'unbanuser'; limit?: number; pageSize?: number}): ListingLike<{
+    type: string; moderatorName: string; createdAt: Date; details?: string | undefined; target?: {id: string; author?:string | undefined} | undefined
   }>
   getAppUser(): Promise<{username: string} | undefined>
   getModerators(o: {subredditName: string; username?: string}): ListingLike<{username: string; moderatorInfo?: {modPermissions: string[]}}>
@@ -211,7 +212,7 @@ export async function handleRpc(body: unknown, reddit: RedditLike, subreddit: st
       ownSub(a.subreddit)
       if (!by || !a.subreddit) throw new RpcError(403, 'missing mail context')
       try {
-        return await mailAction(reddit.modMail, op, a, subreddit, thing, claim, async p=>repostRisk(reddit,p))
+        return await mailAction(reddit.modMail, op, a, subreddit, thing, claim, async p=>repostRisk(reddit,p), reddit)
       } catch (err) {
         if (err instanceof MailError) throw new RpcError(409, err.message || 'reopen this thread in Reddit')
         throw new RpcError(503, 'mail request unconfirmed')

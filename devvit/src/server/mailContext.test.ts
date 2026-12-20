@@ -30,3 +30,12 @@ test('limit reads and keep multi-link requests ambiguous',async()=>{
   const links='https://redd.it/a https://redd.it/b https://redd.it/c'
   assert.equal((await check(links)).length,2)
 })
+
+test('removal appeals and mixed wording keep both kinds of match visible',async()=>{
+  const account={...user,recentComments:{t1_abc:{permalink:'/r/examplesub/comments/post/demo/abc/'}}}
+  const read=(text:string)=>mailContext(own,'examplesub','ExampleGuest','Help',text,account)
+  assert.deepEqual((await read('I appeal my removed post. The bot left a comment.')).map(x=>x.id),['t3_xyz','t1_abc'])
+  assert.deepEqual((await read('My post was falsely reported and removed.')).map(x=>x.id),['t3_xyz'])
+  assert.deepEqual((await read('My comment was removed')).map(x=>x.id),['t1_abc'])
+  assert.deepEqual(await read('Please reconsider the ban on my removed post'),[])
+})
