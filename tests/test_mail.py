@@ -158,3 +158,19 @@ def test_conversation_earlier_and_later_stay_in_discord():
         assert buttons["Later"].disabled
         assert all(not b.url for b in view.children)
     asyncio.run(check())
+
+
+def test_later_reason_prevents_approval_based_on_a_stale_filter():
+    from reddit_mod_from_discord.discord_ui.mail import add_history
+    from reddit_mod_from_discord.discord_ui.mail_plan import eligible_item
+    item = dict(id="t3_x", status="removed", linked=True, restorable=True)
+    thread = dict(context=[item], canReply=True)
+    rows = ["2026 UTC - u/AutoModerator: removelink [modlog] (Possible sale)"]
+    store = SimpleNamespace(list_modlog_entries=AsyncMock(return_value=rows))
+    asyncio.run(add_history(store, "sample", thread))
+    assert eligible_item(thread) == item["id"]
+    rows.append("2026 UTC - u/ExampleMod: addremovalreason [modlog] (12345)")
+    asyncio.run(add_history(store, "sample", thread))
+    assert eligible_item(thread) is None
+    assert not item.get("filter") and not item.get("previous_filter")
+    assert "12345" not in item["history"] and "ExampleMod" not in item["history"]

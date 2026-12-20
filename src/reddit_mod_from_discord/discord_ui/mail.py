@@ -49,6 +49,13 @@ async def add_history(store, setup: str, thread: dict) -> None:
             if not match:
                 continue
             actor, action, reason = match.groups()
+            if action == "addremovalreason" and actor.casefold() not in ("automoderator","reddit"):
+                # The numeric reason is not an explanation. A later decision
+                # supersedes the filter even when its removal log is missing.
+                item.pop("filter", None)
+                item.pop("previous_filter", None)
+                decisions.append("removal reason added")
+                continue
             if action in ("lock","unlock"):
                 if action=="lock" and actor.casefold() in os.getenv("MAIL_AUTOMATIC_LOCK_ACCOUNTS","").casefold().split(","):
                     item["auto_lock"]=True
