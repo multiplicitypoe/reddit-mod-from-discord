@@ -108,7 +108,8 @@ def evidence(thread, rules):
     allowed = ["clarify","review","answer"]
     if eligible_item(thread):
         allowed.append("restore")
-    if (prior and prior.close) or (len(items)==1 and items[0]["status"]=="removed" and items[0]["filter"]):
+    if (prior and prior.close) or (len(items)==1 and not items[0]["different_author"]
+            and items[0]["status"]=="removed" and items[0]["filter"]):
         allowed.append("uphold")
     return dict(today=datetime.now(timezone.utc).date().isoformat(),allowed=allowed,
                 subject=clean(thread["subject"],200),items=items,
@@ -146,6 +147,18 @@ def check_proposal(plan, allowed):
     return plan
 
 
+def instructions_for(facts):
+    if not any(i.get("different_author") for i in facts.get("items",[])):
+        return INSTRUCTIONS
+    return INSTRUCTIONS + """
+The supplied link is usable for advice about the content only. Separate what edits the public rules
+require from whether to approve. If a member asks for approval OR what changes to make, answer the
+editable part now. If the post is missing a specific required explanation, choose clarify and draft
+a short request to add that explanation to the post. Mention what they already covered. Approval
+remains undecided. Don't withhold a useful draft just because you can't decide the removal or verify
+account ownership. If no safe answer or concrete clarification is possible, choose review."""
+
+
 async def assess(key, facts):
     data=json.dumps(facts,ensure_ascii=False)
     if len(data)>26000:
@@ -153,7 +166,7 @@ async def assess(key, facts):
     async with aiohttp.ClientSession(headers={"Authorization":"Bearer "+key},
                                     timeout=aiohttp.ClientTimeout(total=12)) as session:
         response=await request(session,"chat/completions",dict(model=MODEL,store=False,reasoning_effort="none",
-            messages=[dict(role="system",content=INSTRUCTIONS),dict(role="user",content=data)],
+            messages=[dict(role="system",content=instructions_for(facts)),dict(role="user",content=data)],
             max_completion_tokens=480,response_format=dict(type="json_schema",json_schema=dict(
                 name="inbox_plan",strict=True,schema=SCHEMA))))
         choice=response["choices"][0]

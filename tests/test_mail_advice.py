@@ -196,3 +196,14 @@ def test_link_from_other_account_is_context_not_authority():
     assert "restore" not in facts["allowed"]
     assert not m.eligible_item(t)
     assert not m.plan_for(t).draft
+
+
+def test_other_author_can_receive_edit_guidance_without_deciding_removal():
+    t=sample()
+    t["context"][0].update(differentAuthor=True)
+    facts=m.evidence(t,[])
+    assert set(facts["allowed"])=={"answer","clarify","review"}
+    assert m.instructions_for(facts)!=m.instructions_for(m.evidence(sample(),[]))
+    p=dict(action="clarify",why="The guide needs a planting date.",reply="Could you add when to plant it?")
+    plan=m.choose(t,p,dict(grounded=.98,reply=.99,resolve=.01))
+    assert plan.draft==p["reply"] and not plan.close and not plan.post
