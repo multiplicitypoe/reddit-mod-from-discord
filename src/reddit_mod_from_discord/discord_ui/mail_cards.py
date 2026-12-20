@@ -322,7 +322,8 @@ class MailCards:
                 decision("unban",0,True)
             elif actions and plan.archive_first:
                 decision("close",0,True)
-                decision("explain",0)
+                if draft:
+                    decision("explain",0)
             elif actions and post:
                 decision("restore",0,not plan.manual)
                 if not plan.manual:
@@ -348,7 +349,7 @@ class MailCards:
             if register or page<count-1:
                 add("Later","newer",self.open,row=2)
             add("Hide history","collapse",self.open,row=2)
-        if reply and (register or (plan and not draft)):
+        if reply and (register or (plan and not draft and not plan.archive_first)):
             view.add_item(quick_replies(self.compose))
         return view
 

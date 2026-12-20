@@ -45,7 +45,8 @@ async def add_history(store, setup: str, thread: dict) -> None:
               if isinstance(x,dict) and x.get("id") and x.get("path")}
     checked=[]
     evasion=False
-    for name in sample:
+    # Reddit returns recent items as a map. Order can change on every read.
+    for name in sorted(sample, key=lambda n:(len(n), n), reverse=True):
         if not re.fullmatch(r"t[13]_[a-z0-9]{1,16}",name):
             continue
         try:

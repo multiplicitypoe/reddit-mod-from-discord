@@ -114,7 +114,7 @@ def test_local_only_account_check_and_independent_restoration(monkeypatch):
     store = AsyncMock()
     result = asyncio.run(m.recommend(Obj(setup_id="s"), store, thread))
     store.reserve_advice.assert_not_awaited()
-    assert not result.post and not result.close and "try again" not in result.draft
+    assert not result.post and result.archive_first and result.draft is None
     with pytest.raises(ValueError):
         m.evidence(thread, [])
     with pytest.raises(ValueError):
@@ -270,10 +270,25 @@ def test_a_followup_about_local_visibility_checks_recent_history_without_exposin
     asyncio.run(add_history(store,"s",t))
     result=asyncio.run(m.recommend(Obj(setup_id="s"),store,t))
     assert "2 of 2" in result.why and "ban-evasion" in result.why
-    assert "switching" in result.draft and "our end" in result.draft
-    assert not m.PRIVATE_SIGNAL.search(result.draft)
+    assert result.draft is None and result.archive_first
+    from reddit_mod_from_discord.discord_ui.mail_cards import binding, MailCards
+    tag=binding(t,result)
+    t['visibilitySample'].reverse()
+    asyncio.run(add_history(store,"s",t))
+    assert binding(t,result)==tag
+    async def controls():
+        view=MailCards(Obj()).view(plan=result,tag="a"*20)
+        return [getattr(c,"item",c).label for c in view.children]
+    assert asyncio.run(controls())==["Close only","Custom reply","Conversation"]
     assert not result.post and not result.close
     store.reserve_advice.assert_not_awaited()
     history.append("2026 UTC - u/ExampleMod: approvecomment [modlog]")
     asyncio.run(add_history(store,"s",t))
     assert not m.restricted(t)
+
+@pytest.mark.parametrize("text", ["We need to investigate this.", "We'll check the source.", "I’ll look into it."])
+def test_unresolved_work_is_not_a_reply(text):
+    with pytest.raises(ValueError):
+        m.check_proposal(dict(action="answer",why="Details missing",reply=text), ["answer"])
+    specific=dict(action="clarify",why="The date is missing.",reply="Could you share the date?")
+    assert m.check_proposal(specific, ["clarify"])==specific
