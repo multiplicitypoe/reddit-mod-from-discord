@@ -112,9 +112,9 @@ def draft_for(thread: dict) -> str | None:
         if len(re.findall(r"(?i)https?://", subject + " " + body)) != 1:
             return None
         if item["status"] == "approved" and item["id"].startswith("t3_"):
-            return "Hey, I checked the post you linked. It’s marked approved now. Can you let us know if you’re still having trouble seeing it?"
+            return "Hey! That post’s approved now. Let us know if you still can’t see it."
         if item["status"] == "filtered" and item["id"].startswith("t3_"):
-            return "Hey, the post you linked was caught by a filter and is waiting for review."
+            return "Hey! A filter caught that post. It’s still in our queue."
     if context or "http" in subject.lower():
         return None
     return suggestion(body)

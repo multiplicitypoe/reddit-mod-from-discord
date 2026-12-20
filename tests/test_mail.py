@@ -91,8 +91,9 @@ def test_drafts_use_only_verified_single_member_links():
     from reddit_mod_from_discord.discord_ui.mail import draft_for
     item = dict(linked=True, id="t3_x", status="approved")
     thread = dict(single=True, subject="My post", context=[item], messages=[{"text":"https://redd.it/x"}])
-    assert "approved" in draft_for(thread)
-    assert "review" in draft_for(dict(thread, context=[dict(item, status="filtered")]))
+    approved = draft_for(thread)
+    filtered = draft_for(dict(thread, context=[dict(item, status="filtered")]))
+    assert approved and filtered and filtered != approved and "approved" not in filtered
     for override in [{"context":[dict(item, linked=False)]}, {"subject":"Ban appeal"}, {"single":False},
                      {"messages":[{"text":"https://redd.it/x https://redd.it/y"}]}, {"context":[item,item]}]:
         assert draft_for(dict(thread, **override)) is None

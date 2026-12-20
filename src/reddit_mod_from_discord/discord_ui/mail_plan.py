@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import calendar
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from .mail import PRIVATE_SIGNAL, ASK_LINK, draft_for, offer_link_request
@@ -18,6 +18,36 @@ class Plan:
     manual: bool = False
     archive_first: bool = False
     other_reply: str | None = None
+
+
+def first_reply(thread):
+    # The opening notice in an appeal isn't a response to the member.
+    member = False
+    for m in thread.get("messages", []):
+        if not m["mod"]:
+            member = True
+        elif member:
+            return False
+    return not thread.get("before")
+
+
+def member_copy(text, first):
+    if not text:
+        return text
+    body = text.strip()
+    opener = re.match(r"(?i)^(?:hey|hi|hello)(?: there)?(?:[!,.]+|\s)\s*", body)
+    if opener:
+        body = body[opener.end():]
+    if not body:
+        return text
+    body = body[0].upper() + body[1:]
+    return ("Hey! " if first else "") + body
+
+
+def addressed(thread, plan):
+    first = first_reply(thread)
+    return replace(plan, draft=member_copy(plan.draft, first),
+                   other_reply=member_copy(plan.other_reply, first))
 
 
 def appeal(thread):
@@ -40,8 +70,8 @@ def appeal(thread):
         return Plan("The six months from the last decision have passed. Review the appeal again.")
     return Plan(f"The team declined the appeal on {stamp} and invited another in six months. "
                 "If nothing new needs review, clarify the date and close. The ban won’t change.",
-                f"Hey, sorry for the confusion. The mod team reviewed your appeal on {stamp}. "
-                f"The ban still stands. You can ask us to review it again on {next_date}.", close=True)
+                f"Sorry for the confusion. We reviewed your appeal on {stamp} and decided to keep the ban. "
+                f"You can appeal again on {next_date}.", close=True)
 
 
 def item_url(item):
@@ -69,7 +99,7 @@ def inspect_removal(thread):
         return None
     kind="comment" if post.startswith("t1_") else "post"
     return Plan(f"Check the matched rule against this {kind}. Approve only if the filter got it wrong.",
-                f"Hi! We've approved your {kind}. "
+                f"Hey! Your {kind} is back up! "
                 +item_url(thread["context"][0]),post,manual=True)
 
 
@@ -192,7 +222,7 @@ def clear_outcome(thread):
         if "reddit removed" in log:
             return Plan(
                 "Reddit removed it. It's approved now. The log doesn't explain why Reddit flagged it.",
-                f"Sorry, looks like Reddit itself removed your {kind}. Not sure why, but it's approved now! {link}",
+                f"Hey! Sorry, looks like Reddit itself removed your {kind}. Not sure why, but it's approved now! {link}",
                 close=True,
             )
         if "automoderator removed" in log:
@@ -210,6 +240,10 @@ def clear_outcome(thread):
 
 
 def plan_for(thread):
+    return addressed(thread, _plan_for(thread))
+
+
+def _plan_for(thread):
     if not thread["canReply"]:
         return Plan("This conversation is read only.")
     if known:=clear_outcome(thread):

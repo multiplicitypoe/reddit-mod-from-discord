@@ -5,9 +5,9 @@ import discord
 TEMPLATES={
     "link": ("Ask for a link","Hey, could you send the link to the post or comment you mean? We’ll check what happened."),
     "appeal": ("Appeal details","Hey, what would you like us to reconsider, and what’s changed since the ban?"),
-    "details": ("Ask for context","Could you share a bit more detail about what happened and when? That’ll help us look into it."),
-    "support": ("Game account help","Hey, we only moderate the subreddit. For help with your game account, please contact the game's support team directly."),
-    "thanks": ("Acknowledge a report","Thanks for flagging this. We appreciate the heads-up."),
+    "details": ("Ask for context","Hey! Could you tell us what happened and roughly when?"),
+    "support": ("Game account help","Hey! We only run the subreddit, so we can’t see your game account. You’ll need to reach out to game support for that."),
+    "thanks": ("Acknowledge a report","Hey! Thanks for the heads up!"),
 }
 
 
