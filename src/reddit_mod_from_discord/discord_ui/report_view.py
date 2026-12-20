@@ -1337,7 +1337,25 @@ class ReportView(discord.ui.View):
         more = MoreActionsSelect()
         more.row = 1
         self.add_item(more)
+        # A crosspost can have zero local text and still need its source read.
+        # Offer a shortcut, never infer a removal from the length alone.
+        if (self.payload.kind == "submission" and self.payload.review_reason and self.payload.held_by
+                and len(self.payload.snippet) < 200 and (self.payload.num_comments or 0) < 5):
+            preview = discord.ui.Button(label="Short question?", style=discord.ButtonStyle.secondary,
+                                        custom_id="rmd_question_preview", row=2)
+            preview.callback = self._question_preview
+            self.add_item(preview)
         self._update_toggle_labels()
+
+    async def _question_preview(self, interaction: discord.Interaction) -> None:
+        if not await self._ensure_mod(interaction):
+            return
+        ref = self._message_ref_from_interaction(interaction)
+        if self.payload.handled or ref is None:
+            await interaction.response.send_message("Reopen the current card to check its status.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        await show_reasons(interaction, self, ref, question=True)
 
     async def _safe_defer(self, interaction: discord.Interaction) -> None:
         """Acknowledge the press, but don't let an already-expired interaction
@@ -1880,7 +1898,7 @@ class ReportView(discord.ui.View):
                "Reddit side actions for %s" % self.payload.fullname)
 
 
-async def show_reasons(interaction, view, ref, *, recovered=False):
+async def show_reasons(interaction, view, ref, *, recovered=False, question=False):
     try:
         reason_set = await view.reddit.fetch_removal_reasons(
             view.payload.subreddit,
@@ -1894,11 +1912,19 @@ async def show_reasons(interaction, view, ref, *, recovered=False):
         )
         return
     reasons = reason_set.applicable_reasons(view.payload.kind)
+    selected = None
+    if question and reason_set.source == "toolbox_wiki":
+        matches = [i for i, reason in enumerate(reasons)
+                   if reason.key.casefold() == "8a" and "short question" in reason.title.casefold()]
+        if len(matches) == 1:
+            selected = matches[0]
     picker = RemovalReasonPickerView(
         report_view=view,
         message_ref=ref,
         reason_set=reason_set,
         reasons=reasons,
+        selected_index=selected,
+        page=(selected or 0) // 25,
     )
     await interaction.edit_original_response(
         content="That menu expired. Nothing was sent from this click. Choose the reason again." if recovered else None,
