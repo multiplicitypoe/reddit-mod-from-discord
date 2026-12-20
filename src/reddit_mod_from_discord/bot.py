@@ -14,7 +14,7 @@ from dotenv import load_dotenv
 
 from reddit_mod_from_discord.config import ResolvedSettings, Settings, load_settings, resolve_settings
 from reddit_mod_from_discord.devvit_alerts import parse_alert
-from reddit_mod_from_discord.discord_ui import dispute
+from reddit_mod_from_discord.discord_ui import dispute, post_advice
 from reddit_mod_from_discord.discord_ui.topics import check_topics
 from reddit_mod_from_discord.discord_ui.held import held_command
 from reddit_mod_from_discord.discord_ui.review import review_alerts
@@ -826,6 +826,7 @@ class RedditModBot(discord.Client):
                             setattr(payload, key, value)
 
                 await dispute.enrich(payload, runtime, self.store)
+                await post_advice.enrich(payload, runtime, self.store)
                 view = ReportView(
                     payload=payload,
                     store=self.store,
@@ -1031,6 +1032,14 @@ class RedditModBot(discord.Client):
 
         changed = False
         if new_report is not None:
+            if payload.advice and (payload.title, payload.snippet, payload.author, payload.link_url,
+                    payload.media_url, payload.user_reports, payload.mod_reports, payload.num_reports,
+                    payload.approved, payload.removed_by_category) != (
+                    new_report.title, new_report.snippet, new_report.author, new_report.link_url,
+                    new_report.media_url, new_report.user_reports, new_report.mod_reports, new_report.num_reports,
+                    new_report.approved, new_report.removed_by_category):
+                payload.advice = {"action":"review", "rule":None, "why":"The post or reports changed. Recheck before deciding."}
+                changed = True
             previous_busy = dispute.busy(payload)
             payload.score = new_report.score
             if previous_busy != dispute.busy(payload):

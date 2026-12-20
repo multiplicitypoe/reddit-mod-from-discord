@@ -681,3 +681,31 @@ def test_only_grounded_replies_are_offered(monkeypatch):
         assert dispute.selected(p)["id"] == "t1_def"
 
     asyncio.run(run())
+
+
+def test_checked_post_advice_and_neutral_preview():
+    from reddit_mod_from_discord.discord_ui.queue_guidance import review_guidance, rule_hint
+    from reddit_mod_from_discord.discord_ui.post_advice import choose
+    facts=dict(title="A joke from a chat room",body="You had to be there",reports=[],unseen_media=False,incomplete=False)
+    plan=dict(action="remove",rule="4",why="The post only repeats a private joke.",quote="private joke")
+    checks=[dict(name=name,probability=.96,type="predicate") for name in ("scope","supported","relevant","decisive")]
+    import pytest
+    with pytest.raises(ValueError):
+        choose(facts,plan,checks)
+    plan["quote"]="You had to be there"
+    result=choose(facts,plan,checks)
+    assert "Remove · Rule 4" in labels(view_for(advice=result))
+    for k in ("unseen_media","incomplete"):
+        assert choose(dict(facts,**{k:True}),plan,checks)["action"]=="review"
+    checks[-1]["probability"]=.4
+    view=view_for(advice=choose(facts,plan,checks))
+    assert "Preview Rule 4" in labels(view)
+    assert view.approve_button.style==discord.ButtonStyle.secondary
+    again=ReportViewPayload.from_dict(view.payload.to_dict())
+    assert rule_hint(again)=="4" and "Check Rule 4" in review_guidance(again)
+    assert choose(facts,dict(plan,action="approve",rule="none",quote=""),checks)["rule"]=="4"
+    checks[1]["probability"]=.2
+    assert choose(facts,plan,checks) is None
+    no=view_for(advice={"action":"review","rule":None,"why":""},user_reports=["Content must feature game"])
+    assert "Remove + reason…" in labels(no)
+    assert "No verified" in review_guidance(no.payload)

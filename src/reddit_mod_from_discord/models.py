@@ -76,6 +76,7 @@ class ReportViewPayload:
 
     score: int | None = None
     removed_by_category: str | None = None
+    advice: dict | None = None
     evidence: dict | None = None
     review_reason: str | None = None
     reopened_at: float | None = None
@@ -136,6 +137,7 @@ class ReportViewPayload:
             "removed_by_category": self.removed_by_category,
             "review_reason": self.review_reason,
             "score": self.score,
+            "advice": self.advice,
             "evidence": self.evidence,
             "reopened_at": self.reopened_at,
             "approved": self.approved,
@@ -212,6 +214,7 @@ class ReportViewPayload:
             removed_by_category=payload.get("removed_by_category"),
             review_reason=payload.get("review_reason"),
             score=payload.get("score"),
+            advice=payload.get("advice"),
             evidence=payload.get("evidence"),
             reopened_at=payload.get("reopened_at"),
             approved=bool(payload.get("approved", False)),
