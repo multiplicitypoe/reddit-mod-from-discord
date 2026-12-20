@@ -105,7 +105,7 @@ def inspect_removal(thread):
 
 
 def restricted(thread):
-    return bool(thread.get("visibility")) or any(
+    return bool(thread.get("visibility") or thread.get("accountRules")) or any(
         PRIVATE_SIGNAL.search(str(item.get(field) or ""))
         for item in thread.get("context", [])
         for field in ("filter", "previous_filter")
@@ -124,15 +124,21 @@ def clear_outcome(thread):
             else "Review recent conduct. "
         )
         pattern=thread.get("visibility")
-        why="A local account rule matched. "
+        rules=thread.get("accountRules")
+        kinds={"conduct":"repeated rule violations", "evasion":"ban-evasion match", "other":"another account rule"}
+        why="A previous removal matched an account rule. "
+        if rules:
+            why="Active local filter for " + ", ".join(kinds[k] for k in rules) + ". "
+        elif rules==[]:
+            why="Past account removal. No current match in the checked lists. "
+        elif pattern and pattern.get("evasion"):
+            why="Past ban-evasion match. Current list unavailable. "
         if pattern:
-            hits=len(pattern["ids"])
-            kind="ban-evasion" if pattern.get("evasion") else "account"
-            why=f"AutoMod applied a local {kind} rule to {hits} of {pattern['total']} recent items. "
+            why+=f"AutoMod caught {len(pattern['ids'])} of {pattern['total']} recent items. "
         return Plan(why + profile +
-                    "If abuse continues, leave it in place and close silently. If recent conduct is good, "
-                    "consider lifting the local filter first. Only invite a retry once the change is verified. "
-                    "Keep the match private.", archive_first=True)
+                    "Keep the match private. If abuse continues, keep the filter and close silently. "
+                    "A test comment alone is inconclusive. If conduct improved, consider lifting the filter before inviting a retry.",
+                    archive_first=True)
     messages = thread.get("messages", [])
     last = messages[-1]["text"] if messages and not messages[-1]["mod"] else ""
     ban = thread.get("appealInfo") or {}

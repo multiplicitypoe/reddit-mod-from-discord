@@ -13,7 +13,7 @@ TEMPLATES={
 
 def quick_replies(callback):
     menu=discord.ui.Select(custom_id="inbox:templates",placeholder="Quick reply · edit before sending",
-        row=3,options=[discord.SelectOption(label=label,value=key) for key,(label,_) in TEMPLATES.items()])
+        row=4,options=[discord.SelectOption(label=label,value=key) for key,(label,_) in TEMPLATES.items()])
     menu.callback=callback
     return menu
 

@@ -85,14 +85,17 @@ def inbox_embed(sub, thread, created, plan=None):
     if len(revision)>1 and revision[1].isdigit() and int(revision[1])>len(messages)+(thread.get("before") or 0):
         data.description += "\n**Some messages are hidden. Tap the subject to check Reddit for notes.**"
         data.colour=discord.Colour.orange()
+    if thread.get("privateUpdate"):
+        data.add_field(name="Private note saved", value="Mods only. No reply sent. Tap the subject to read it.",inline=False)
     if pattern:=thread.get("visibility"):
         links=[]
         for name in pattern["ids"][:3]:
             path=pattern["paths"][name]
             if re.fullmatch(r"/r/\w+/comments/[a-zA-Z0-9_/-]+",path):
                 label="Comment" if name.startswith("t1_") else "Post"
-                links.append(f"[{label} {len(links)+1}](https://www.reddit.com{path})")
-        data.add_field(name="Local restriction · AutoModerator", value=" · ".join(links) or "Check the latest actions.",inline=False)
+                preview=excerpt((thread.get("examples") or {}).get(name,""),125)
+                links.append(f"[{label} {len(links)+1}](https://www.reddit.com{path})"+(" · "+preview if preview else ""))
+        data.add_field(name="Local restriction · AutoModerator", value="\n".join(links)[:1024] or "Check the latest actions.",inline=False)
     account=thread.get("appealInfo")
     if account:
         details=[]
@@ -228,7 +231,7 @@ LIFT_COPY = "Hey! We took another look and lifted your ban. You can post and com
 
 def verified_ban(thread):
     key = thread.get("banKey")
-    if (thread.get("canReply") and (thread.get("appealInfo") or {}).get("banned") is True
+    if (not thread.get("accountRules") and not thread.get("visibility") and thread.get("canReply") and (thread.get("appealInfo") or {}).get("banned") is True
             and re.fullmatch("[a-f0-9]{24}", key or "")):
         return key
 
@@ -241,6 +244,8 @@ def conditional(row):
 
 def binding(thread,plan):
     item_state = [(x["id"],x.get("filter"),x.get("history")) for x in thread.get("context",[])]
+    if thread.get("accountRules"):
+        item_state.append(("rules",tuple(thread["accountRules"])))
     if thread.get("visibility"):
         item_state.append(("visibility",tuple(thread["visibility"]["ids"]),thread["visibility"]["total"]))
     action = "lift" if plan.overturn else plan.post or ("ack" if plan.archive_first else "close" if plan.close else "reply")
@@ -255,9 +260,9 @@ def fingerprint(cid, revision, draft, decision=None):
 
 
 class Decision(discord.ui.DynamicItem[discord.ui.Button],
-               template=r"case:(?P<op>close|approve|explain|restore|archive|unban):(?P<tag>[0-9a-f]{20})"):
+               template=r"case:(?P<op>close|approve|explain|restore|archive|unban|note|noteclose):(?P<tag>[0-9a-f]{20})"):
     def __init__(self, op, tag, row=0):
-        label = {"unban":"Unban + reply + close","archive":"Close only", "close":"Close only", "approve":"Approve only", "explain":"Reply + close",
+        label = {"note":"Private note","noteclose":"Note + close","unban":"Unban + reply + close","archive":"Close only", "close":"Close only", "approve":"Approve only", "explain":"Reply + close",
                  "restore":"Approve + reply + close"}[op]
         style = discord.ButtonStyle.success if op in ("approve","restore","unban") else discord.ButtonStyle.primary
         super().__init__(discord.ui.Button(label=label,style=style,custom_id=f"case:{op}:{tag}",row=row))
@@ -273,11 +278,14 @@ class Decision(discord.ui.DynamicItem[discord.ui.Button],
 
 class DecisionReply(discord.ui.Modal):
     def __init__(self, cards, owner, mid, op, tag, draft, member, sub):
-        verb = {"unban":"Unban, reply & close","restore":"Approve, reply & close","explain":"Reply & close"}[op]
+        verb = {"note":"Private note","noteclose":"Private note + close","unban":"Unban, reply & close","restore":"Approve, reply & close","explain":"Reply & close"}[op]
         super().__init__(title=f"{verb} · {member}"[:45], timeout=300)
         self.cards, self.owner, self.mid, self.op, self.tag = cards, owner, mid, op, tag
         label=f"Send as r/{sub} and archive"
-        self.body = discord.ui.TextInput(label=label[:45], max_length=1800,
+        private = op in ("note","noteclose")
+        if private:
+            label="Mods only · no reply to member"
+        self.body = discord.ui.TextInput(label=label[:45], max_length=1500 if private else 1800,
                                          style=discord.TextStyle.paragraph,default=draft)
         self.add_item(self.body)
         self.note = None
@@ -341,6 +349,9 @@ class MailCards:
                 if not post and not plan.close and not plan.overturn:
                     decision("explain",0)
                 decision("close",2 if post else 1)
+            if actions:
+                decision("note",3)
+                decision("noteclose",3)
         if page is None:
             add("Conversation","open",self.open,row=2 if actions and plan.post else 1 if actions else 0)
         if register or page is not None:
@@ -375,7 +386,7 @@ class MailCards:
 
     async def decide(self, interaction, op, tag, *, mid=None, body=None, note=None):
         owner = interaction.user.id
-        modal = op in ("explain","restore","unban") and mid is None
+        modal = op in ("explain","restore","unban","note","noteclose") and mid is None
         if not modal:
             await interaction.response.defer()
         if mid is None and interaction.message and interaction.message.author.id==self.bot.user.id:
@@ -396,8 +407,13 @@ class MailCards:
                 parts=(row["decision"] or "").split("/")
                 if op=="unban" and len(parts)!=3:
                     continue
+                if op in ("note","noteclose") and not await private_inbox(interaction.channel,r,interaction.guild,self.bot.user.id):
+                    continue
                 if modal:
-                    if op=="unban":
+                    if op in ("note","noteclose"):
+                        embed=interaction.message.embeds[0]
+                        draft=next((f.value for f in embed.fields if f.name in ("Mod note","Why unban")),None)
+                    elif op=="unban":
                         draft=row["suggestion"] if parts[0]=="lift" else LIFT_COPY
                     else:
                         draft = alternative(interaction.message) if conditional(row) and op!="restore" else row["suggestion"]
@@ -419,7 +435,8 @@ class MailCards:
         await send(message,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
 
     async def apply_decision(self, runtime, guild, cid, row, op, body, *, note=None):
-        if body and PRIVATE_SIGNAL.search(body):
+        private=op in ("note","noteclose")
+        if body and not private and PRIVATE_SIGNAL.search(body):
             return "Remove private account signals from the reply. Nothing sent."
         thread = await runtime.reddit.open_mail(cid)
         if op=="archive":
@@ -449,8 +466,20 @@ class MailCards:
             valid = bool(post and row["suggestion"] and row["suggestion"].endswith("https://redd.it/"+post[3:])) if approve else plan_for(thread).close
         if (not thread["canReply"] or thread["revision"] != row["revision"] or
                 not valid or
-                bool(body) != (op in ("restore","explain","unban"))):
+                bool(body) != (private or op in ("restore","explain","unban"))):
             return "The conversation or post changed. No action taken."
+        if private:
+            if (not decision or not body.strip() or len(body)>1500 or
+                    thread.get("lastMemberId")!=row["event"] or row["answered"]):
+                return "The conversation changed. No note added."
+            result=await runtime.reddit.private_mail_note(cid,row["revision"],body,close=op=="noteclose")
+            if not result.get("noted"):
+                return "Check the private notes before retrying. No member reply sent."
+            if result.get("closed"):
+                updated=await self.answered(runtime,guild,cid,row["event"],"Private note saved · Closed",thread=thread)
+                return None if updated else "Note saved and closed. Card refresh failed."
+            await self.refresh(runtime,guild,cid,row,approved=False)
+            return None if op=="note" else "Private note saved. Archive unconfirmed. No member reply sent."
         if op=="unban":
             if (not decision or not verified_ban(thread) or decision.split("/")[-1]!=thread["banKey"]
                     or thread.get("lastMemberId")!=row["event"]):
@@ -571,7 +600,9 @@ class MailCards:
                 thread["before"] = previous.get("before")
             finally:
                 acting_discord_user.reset(token)
-        plan = plan_for(thread) if approved else await recommend(runtime,self.bot.store,thread)
+        plan = plan_for(thread) if approved or thread.get("privateUpdate") else await recommend(runtime,self.bot.store,thread)
+        if thread.get("privateUpdate") and thread["canReply"]:
+            plan=Plan(plan.why,archive_first=True)
         if (plan.draft or plan.post) and thread["canReply"]:
             # An automatic answer or a human reply may have arrived during assessment.
             token = acting_discord_user.set(owner)
@@ -694,7 +725,11 @@ class MailCards:
                     if thread.get("lastMemberId")!=row["event"] or not thread.get("messages"):
                         continue
                     sent=thread["messages"][-1]["mod"]
-                    if not thread.get("archived") and thread.get("revision")!=row["revision"]:
+                    changed=thread.get("revision")!=row["revision"]
+                    if not changed and thread.get("accountRules") and thread["canReply"] and not row["answered"]:
+                        await add_history(self.bot.store,setup,thread)
+                        changed=binding(thread,plan_for(thread))!=row["decision"]
+                    if not thread.get("archived") and changed:
                         if (sent and row["answered"] and thread.get("canArchive")):
                             await self.answered(runtime,guild,cid,row["event"],thread=thread)
                             continue
