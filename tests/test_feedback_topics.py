@@ -3,7 +3,7 @@ import asyncio
 import os
 import sys
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
@@ -13,6 +13,15 @@ from reddit_mod_from_discord.store import BotStore
 
 NOW = 1800000000
 DATA = dict(at=NOW, topic="Lag when opening doors", ids=["t3_abc", "t3_def", "t3_ghi", "t3_jkl", "t3_mno"])
+
+
+async def scan(runtime, guild, store, now):
+    from unittest.mock import patch
+    # The scan finishes in the second after the request. Use a local clock
+    # so event loop timers and the view store are unaffected.
+    clock = Mock(time=Mock(side_effect=[now-1,now]))
+    with patch("reddit_mod_from_discord.discord_ui.topics.time",clock):
+        await check_topics(runtime,guild,store)
 
 
 def test_only_links_reddit_posts_and_never_mentions_anyone():
@@ -35,8 +44,8 @@ def test_one_silent_suggestion_per_setup_even_after_restart(tmp_path):
         store = BotStore(str(tmp_path / "local.db"))
         await store.connect()
         try:
-            await check_topics(runtime, guild, store, NOW)
-            await check_topics(runtime, guild, store, NOW + 120)
+            await scan(runtime, guild, store, NOW)
+            await scan(runtime, guild, store, NOW + 120)
             guild.fetch_member.assert_awaited_once_with(123)
             service.feedback_topics.assert_awaited_once()
             member.send.assert_awaited_once()
@@ -48,7 +57,7 @@ def test_one_silent_suggestion_per_setup_even_after_restart(tmp_path):
             await store.close()
             await store.connect()
             runtime.topic_window = -1
-            await check_topics(runtime, guild, store, NOW + 240)
+            await scan(runtime, guild, store, NOW + 240)
             member.send.assert_awaited_once()
             assert await store.claim_topic_suggestion("second", NOW)
             assert await store.claim_topic_suggestion("test", NOW + 86400)
@@ -67,7 +76,7 @@ def test_no_recipient_or_lost_permissions_never_sends():
         store = AsyncMock()
         for recipient in (None, 456, 123):
             runtime.settings.feedback_dm_user_id = recipient
-            await check_topics(runtime, guild, store, NOW)
+            await scan(runtime, guild, store, NOW)
         guild.fetch_member.assert_awaited_once_with(123)
         member.send.assert_not_awaited()
         store.claim_topic_suggestion.assert_not_awaited()
