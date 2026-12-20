@@ -1,3 +1,4 @@
+import {topicCheck} from './topics.ts'
 import {recordDiscussion, reviewQueue, type Event} from './discussion.ts'
 import type {IncomingMessage, ServerResponse} from 'node:http'
 import {context, createServer, getServerPort, reddit, redis} from '@devvit/web/server'
@@ -45,6 +46,7 @@ const server = createServer(async (req, res) => {
       case '/external/rpc': {
         const body = await readJson(req)
         const op = (body as {op?: unknown})?.op
+        if (op === 'topicCheck') return send(res, 200, await topicCheck(context.subredditName!))
         if (op === 'reviewQueue') return send(res, 200, await reviewQueue(context.subredditName!))
         try {
           const result = await handleRpc(body, reddit as unknown as RedditLike, context.subredditName!, id => redis.hGetAll(reasonsKey(id)),
