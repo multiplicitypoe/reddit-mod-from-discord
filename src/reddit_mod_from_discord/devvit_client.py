@@ -40,7 +40,7 @@ logger = logging.getLogger("reddit_mod_from_discord")
 REQUEST_TIMEOUT_S = 35  # Devvit server calls are cut off at 30s.
 # About 1% of calls fail on Reddit's side with a 5xx ("app invocation failed", "token validation
 # failed"). These ops are safe to repeat, so they get one retry; replies, bans and modmail don't.
-RETRYABLE_OPS = {"whoami", "reports", "state", "commentExtras", "wiki", "rules", "modlog", "approve", "remove", "lock", "ignoreReports"}
+RETRYABLE_OPS = {"topicCheck", "whoami", "reports", "state", "commentExtras", "wiki", "rules", "modlog", "approve", "remove", "lock", "ignoreReports"}
 RETRY_DELAY_S = 1.0
 # Calls that act on Reddit. Setups with reddit_mod_accounts send the acting mod with these.
 ACTING_OPS = {"approve", "remove", "lock", "ignoreReports", "reply", "ban", "modmail", "feedbackRequest"}
@@ -191,7 +191,7 @@ class DevvitRedditService:
         return await self._call("reviewQueue")
 
     async def feedback_topics(self) -> dict[str, Any] | None:
-        return await self._feedback_page("feedback_topics")
+        return await self._call("topicCheck")
 
     async def _feedback_page(self, page: str) -> dict[str, Any] | None:
         content = (await self._call("wiki", page=page)).get("content")
