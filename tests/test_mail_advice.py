@@ -279,7 +279,7 @@ def test_a_followup_about_local_visibility_checks_recent_history_without_exposin
     async def controls():
         view=MailCards(Obj()).view(plan=result,tag="a"*20)
         return [getattr(c,"item",c).label for c in view.children]
-    assert asyncio.run(controls())==["Close only","Custom reply","Conversation"]
+    assert asyncio.run(controls())==["Close only","Custom reply","Private note","Note + close","Conversation"]
     assert not result.post and not result.close
     store.reserve_advice.assert_not_awaited()
     history.append("2026 UTC - u/ExampleMod: approvecomment [modlog]")

@@ -119,12 +119,33 @@ export function canRestoreComment(item:CommentLike) {
     !!item.body.trim() && item.body.length<=300 && !/^\[(removed|deleted)\]$/i.test(item.body.trim())
 }
 
+export function accountQuestion(text:string) {
+  return /\bshadow[ -]?ban\w*\b/i.test(text) ||
+    (/\b(?:comments?|posts?|replies|posting)\b/i.test(text) &&
+     /\b(?:delet\w*|hidden|disappear\w*|remov\w*|filters?|filtered|visible|visibility|show\w*|repl\w*|see|seeing)\b/i.test(text))
+}
+
+// Only exact names in unconditional removal lists. Never return the wiki or other names.
+export function accountRules(content:string, member:string) {
+  const kinds = new Set<string>()
+  for (const section of content.split(/^---\s*$/m)) {
+    if (!/^#\s*(?:AITOMOD-SHADOWBANS:|Shadowbanned users\b)/im.test(section)) continue
+    const lines=section.split('\n').map(x=>x.trim()).filter(x=>x && !x.startsWith('#'))
+    if (!lines.every(x=>/^(?:priority|author|action|action_reason):/i.test(x)) ||
+        !lines.some(x=>/^action:\s*remove$/i.test(x))) continue
+    const list=lines.find(x=>/^author:/i.test(x))?.match(/^author:\s*\[([^\]]*)\]$/i)?.[1]
+    if (!list?.split(',').some(x=>x.trim().replace(/^['"]|['"]$/g,'').toLowerCase()===member.toLowerCase())) continue
+    kinds.add(/^#\s*AITOMOD-SHADOWBANS:/im.test(section) ? 'conduct' :
+      /ban[ -]?evasion/i.test(section) ? 'evasion' : 'other')
+  }
+  return [...kinds].sort()
+}
+
 // Separate from linked items. The sample can explain a pattern but must
 // never supply a target for an approve, unban or reply action.
 export function visibilitySample(sub:string,sender:string,request:string,user?:ConversationUserData) {
   if (!user?.name || user.name.toLowerCase()!==sender.toLowerCase()) return []
-  if (!/\b(?:comments?|posts?|replies|posting)\b/i.test(request) ||
-      !/\b(?:delet\w*|shadow\w*|hidden|disappear\w*|remov\w*|filters?|filtered|visible|visibility|show\w*|repl\w*|see|seeing)\b/i.test(request)) return []
+  if (!accountQuestion(request)) return []
   const items=new Map<string,string>()
   for (const [listing,prefix] of [[user.recentComments,'t1_'],[user.recentPosts,'t3_']] as const) {
     for (const row of Object.values(listing??{})) {

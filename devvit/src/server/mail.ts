@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto'
 import type {PostLike,CommentLike,RedditLike} from './rpc.ts'
-import {postDigest, canRestore, canRestoreComment, mailContext, visibilitySample, type Lookup} from './mailContext.ts'
+import {accountQuestion,accountRules,postDigest, canRestore, canRestoreComment, mailContext, visibilitySample, type Lookup} from './mailContext.ts'
 import type {ConversationData, ConversationUserData, RedditClient} from '@devvit/reddit'
 
 type Mail = Pick<RedditClient['modMail'], 'getConversations' | 'getConversation' | 'reply' | 'archiveConversation'>
@@ -128,10 +128,12 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
   if (!allowed(t, sub, op==='mailOpen')) throw new MailError('unavailable thread')
   const all = Object.values(t.messages).sort((a,b) => (a.date ?? '').localeCompare(b.date ?? ''))
   const latest = all.at(-1)
-  const revision = [t.lastUpdated, t.numMessages, latest?.id].join('/')
+  // A private note changes the revision but never answers the participant.
+  const visibleTail=all.findLast(m=>!m.isInternal)
+  const revision = [t.lastUpdated, t.numMessages, visibleTail?.id, ...(latest?.isInternal ? ['note:'+latest.id] : [])].join('/')
   const canReply = t.state!=='Archived' && !initialUser?.muteStatus?.isMuted && t.isRepliable === true && !!t.lastUpdated && !!latest?.id &&
-    !!t.numMessages && all.length === t.numMessages && !latest.isInternal &&
-    !latest.author?.isMod && latest.author?.name?.toLowerCase() === t.participant?.name?.toLowerCase()
+    !!t.numMessages && all.length === t.numMessages && !!visibleTail?.id &&
+    !visibleTail.author?.isMod && visibleTail.author?.name?.toLowerCase() === t.participant?.name?.toLowerCase()
   const sender = t.participant!.name!
   const last = all.findLast(m => !m.isInternal && !m.author?.isMod &&
       m.author?.name?.toLowerCase() === sender.toLowerCase())
@@ -150,6 +152,25 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
       .map(m=>m.bodyMarkdown || m.body || '').join('\n')
     const sample=a.before===undefined && !t.isAuto
       ? visibilitySample(sub,sender,(t.subject??'')+'\n'+request,initialUser) : []
+    let filters:string[]|undefined
+    if (a.before===undefined && !t.isAuto && reddit && accountQuestion((t.subject??'')+' '+request)) {
+      try {
+        const wiki=await reddit.getWikiPage(sub,'config/automoderator')
+        if (wiki.content) filters=accountRules(wiki.content,sender)
+      } catch { /* Leave the check unknown, never infer a clear. */ }
+    }
+    const examples:Record<string,string>={}
+    if (filters?.length) {
+      const recent=sample.filter(x=>x.id.startsWith('t1_')).sort((x,y)=>y.id.length-x.id.length || y.id.localeCompare(x.id)).slice(0,3)
+      await Promise.all(recent.map(async x=>{
+        try {
+          const c=await lookup(x.id)
+          if (c.id===x.id && c.subredditName.toLowerCase()===sub.toLowerCase() &&
+              c.authorName.toLowerCase()===sender.toLowerCase() && c.body)
+            examples[x.id]=c.body.slice(0,160)
+        } catch { /* Link only. */ }
+      }))
+    }
     const end = a.before ?? visible.length
     if (typeof end !== 'number' || !Number.isInteger(end) || end < 0 || end > visible.length) throw new MailError()
     const start = Math.max(0, end-6)
@@ -163,9 +184,38 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
       try { key=await banKey(reddit,sub,sender,initialUser) }
       catch { /* A failed lookup must not block ordinary replies. */ }
     }
-    return {id,subject:t.subject,member:sender,...(sample.length?{visibilitySample:sample}:{}),...(key ? {banKey:key} : {}),...(notice ? {banNotice:notice} : {}),revision:current,canReply,messages,context,...status,...(start ? {before:start} : {}),
+    return {id,subject:t.subject,member:sender,...(latest?.isInternal?{privateUpdate:true}:{}),
+      ...(filters ? {accountRules:filters} : {}), ...(Object.keys(examples).length ? {examples} : {}),...(sample.length?{visibilitySample:sample}:{}),...(key ? {banKey:key} : {}),...(notice ? {banNotice:notice} : {}),revision:current,canReply,messages,context,...status,...(start ? {before:start} : {}),
       ...(canArchive ? {canArchive:true} : {}),lastMemberId:last?.id, archived:t.state==='Archived',
       single:all.length === 1 && t.state !== 'Appeals'}
+  }
+  if (op==='mailNote') {
+    if (!canReply || !claim || a.revision!==current || typeof a.close!=='boolean' ||
+        a.body!==undefined || a.post!==undefined || a.banKey!==undefined ||
+        typeof a.note!=='string' || !a.note.trim() || a.note.length>1500) throw new MailError()
+    if (!await claim('mail-reply:'+id+':'+latest.id)) throw new MailError()
+    const note=a.note.trim()
+    const memberUpdate=t.lastUserUpdate
+    const read=async()=> (await api.getConversation({conversationId:id,markRead:false})).conversation as Thread|undefined
+    const before=await read()
+    if (!before || before.id!==id || !allowed(before,sub) || before.lastUpdated!==t.lastUpdated ||
+        before.numMessages!==all.length || before.lastUserUpdate!==t.lastUserUpdate) throw new MailError()
+    // This operation has no path to a member-visible reply or account note.
+    const saved=await api.reply({conversationId:id,body:note,isAuthorHidden:false,isInternal:true})
+    const after=await read()
+    if (saved.conversation?.id!==id || !after || after.id!==id || !allowed(after,sub,true))
+      throw new MailError('check private note')
+    const added=Object.values(after.messages).filter(m=>m.id && !all.some(old=>old.id===m.id))
+    const ours=added.find(m=>m.isInternal && (m.bodyMarkdown||m.body||'').trim()===note)
+    if (!ours) throw new MailError('private note unconfirmed')
+    const result={noted:true,closed:false}
+    if (!a.close || added.length!==1 || after.lastUserUpdate!==memberUpdate ||
+        after.numMessages!==all.length+1 || after.state==='Archived') return result
+    try {
+      const archived=await api.archiveConversation(id)
+      result.closed=archived.conversation?.id===id && archived.conversation.state==='Archived'
+    } catch { /* Never resend a saved note. */ }
+    return result
   }
   if (typeof a.body==='string' && /\b(?:ban[ -]?eva(?:sion|d\w*)|evad\w* (?:a |the |your )?ban|shadow[ -]?ban\w*|linked accounts?|device (?:id|fingerprint)|high[ -]confidence (?:match|flag))\b/i.test(a.body))
     throw new MailError('remove private account signals from the reply')

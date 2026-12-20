@@ -86,3 +86,15 @@ test('earlier visibility requests get local activity, separate from approval tar
   assert.deepEqual(visibilitySample('examplesub','wrong',request,sender),[])
   assert.deepEqual(visibilitySample('examplesub','exampleguest','Help with my settings',sender),[])
 })
+
+test('visibility follow-ups distinguish unconditional account rules without returning names',async()=>{
+  const {accountQuestion,accountRules}=await import('./mailContext.ts')
+  assert.ok(accountQuestion("Still shadowbanned?"))
+  const managed="# AITOMOD-SHADOWBANS: managed\nauthor: ['Example','Someone']\naction: remove"
+  const manual="# Shadowbanned users for ban evasion\n    author: ['example']\n    action: remove"
+  assert.deepEqual(accountRules(managed,'examPLE'),['conduct'])
+  assert.deepEqual(accountRules(manual,'Example'),['evasion'])
+  assert.deepEqual(accountRules(managed+'\n---\n'+manual,'Example'),['conduct','evasion'])
+  assert.deepEqual(accountRules(managed+'\nbody: foo','Example'),[])
+  assert.deepEqual(accountRules(manual,'exam'),[])
+})

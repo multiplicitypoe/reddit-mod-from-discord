@@ -364,3 +364,37 @@ test('do not promise an unban on an unconfirmed write, keep a failed note separa
     if(!outcome.sent) assert.ok(!actions.includes('Thanks'))
   }
 })
+
+test('a private note never enters a public reply, archive only after a confirmed note and no new mail',async()=>{
+  for (const scenario of ['open','close','changed','unconfirmed','revoked','stale']) {
+    const {api,thread,run,sent,revoke}=harness()
+    let archives=0
+    Object.assign(api.modMail,{
+      reply:async(args:{body:string,isInternal:boolean})=>{
+        sent.push(args)
+        Object.assign(thread.messages,{three:{id:'three',date:'3',author:{isMod:true},bodyMarkdown:args.body,isInternal:scenario!=='unconfirmed'}})
+        thread.numMessages=3
+        thread.lastUpdated='later'
+        if (scenario==='changed') thread.lastUserUpdate='new'
+        return {conversation:thread}
+      },
+      archiveConversation:async()=>{archives++;return {conversation:{...thread,state:'Archived'}}}
+    })
+    const args={body:undefined,close:scenario!=='open',note:'Private assessment'}
+    await assert.rejects(run('mailNote',{...args,body:'public text'}))
+    if(scenario==='revoked') revoke()
+    if(scenario==='stale') thread.lastUpdated='later'
+    if(['stale','revoked','unconfirmed'].includes(scenario)) await assert.rejects(run('mailNote',args))
+    else {
+      assert.deepEqual(await run('mailNote',args),{noted:true,closed:scenario==='close'})
+      const next=await run('mailOpen') as {revision:string,privateUpdate:boolean,canReply:boolean}
+      assert.equal(next.privateUpdate,true)
+      assert.equal(next.canReply,true)
+      assert.equal(next.revision,'later/3/two/note:three')
+      assert.ok(!JSON.stringify(next).includes('Private assessment'))
+      await assert.rejects(run('mailNote',args))
+    }
+    assert.equal(archives,scenario==='close'?1:0)
+    assert.deepEqual(sent,['revoked','stale'].includes(scenario)?[]:[{conversationId:'abc',body:'Private assessment',isAuthorHidden:false,isInternal:true}])
+  }
+})

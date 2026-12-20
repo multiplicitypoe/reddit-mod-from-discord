@@ -55,7 +55,7 @@ def test_incoming_card_lifecycle(tmp_path):
             card=channel.send.await_args.kwargs
             assert card["silent"] and card["view"].is_persistent()
             assert "private example" in card["embed"].description
-            assert [getattr(b,"item",b).label for b in card["view"].children if not isinstance(b,discord.ui.Select)] == ["Custom reply","Reply + close","Close only","Conversation"]
+            assert [getattr(b,"item",b).label for b in card["view"].children if not isinstance(b,discord.ui.Select)] == ["Custom reply","Reply + close","Close only","Private note","Note + close","Conversation"]
             client.open_mail.assert_awaited_once_with("abc")
             assert await store.mail_for_card("other",65) is None
             assert await store.mail_for_card("s",65) == "abc"
@@ -646,4 +646,32 @@ def test_overturn_appeal_only_from_verified_card_with_edited_reply():
         client.lift_ban.assert_not_awaited()
         client.resolve_mail.assert_not_awaited()
         assert "No action" in i.followup.send.await_args.args[0]
+    asyncio.run(run())
+
+
+def test_internal_note_is_edited_separately_and_never_passed_to_a_reply():
+    from reddit_mod_from_discord.discord_ui.mail_cards import DecisionReply,binding,Plan
+    async def run():
+        cards=MailCards(Obj(store=Obj()))
+        cards.answered=AsyncMock(return_value=True)
+        cards.refresh=AsyncMock()
+        t=dict(id="abc",canReply=True,revision="v",lastMemberId="e",context=[],accountRules=["conduct"])
+        api=Obj(open_mail=AsyncMock(return_value=t),private_mail_note=AsyncMock(),resolve_mail=AsyncMock(),reply_to_mail=AsyncMock())
+        runtime=Obj(setup_id="s",reddit=api)
+        row=dict(event="e",answered=False,revision="v",decision=binding(t,Plan("",archive_first=True)))
+        for action in ["note","noteclose"]:
+            close=action=="noteclose"
+            modal=DecisionReply(cards,42,99,action,"a"*20,"Private draft","member","community")
+            assert "Mods only" in modal.body.label and modal.body.default=="Private draft"
+            api.private_mail_note.return_value=dict(noted=True,closed=close)
+            assert await cards.apply_decision(runtime,None,"abc",row,action,"Edited internal note") is None
+            api.private_mail_note.assert_called_with("abc","v","Edited internal note",close=close)
+        cards.answered.assert_awaited_once()
+        cards.refresh.assert_awaited_once()
+        t["accountRules"]=["evasion"]
+        assert "changed" in await cards.apply_decision(runtime,None,"abc",row,"noteclose","Edited internal note")
+        assert api.private_mail_note.await_count==2
+        api.resolve_mail.assert_not_awaited()
+        api.reply_to_mail.assert_not_awaited()
+        cards.view(plan=Plan("","text",post="t3_a"),tag="a"*20,page=1,count=3)
     asyncio.run(run())
