@@ -467,3 +467,28 @@ def test_mobile_rule_preview_and_compact_receipt():
         embeds,file=build_report_message(p)
         assert not file and p.title in embeds[0].description
     asyncio.run(run())
+
+
+def test_report_shortcuts_check_the_saved_reason_and_item_type():
+    from reddit_mod_from_discord.discord_ui.queue_guidance import rule_hint, matching_reason, review_guidance
+    from reddit_mod_from_discord.removal_reasons import RemovalReason, RemovalReasonSet
+    rows = [("Content must feature the game","4","Content must feature the game"),
+            ("Misinformation or misleading content","6","Misinformation or misleading content"),
+            ("Do not offer, trade, sell, or request items/services","8","Do not trade, sell, or request items/services"),
+            ("Item showcases","10","Crafting Showcases"),
+            ("AI-generated content and tools must show human effort","11","AI-generated content and tools"),
+            ("Explicit content","12","Explicit content")]
+    old = RemovalReason("11","NSFW posts","Old rule",True,True)
+    for reason, key, title in rows:
+        post = payload(user_reports=[reason])
+        assert rule_hint(post)==key
+        assert "Rule "+key in review_guidance(post)
+        correct = RemovalReason(key,title,"A reason",True,False)
+        for choices, result in [([old], None),([correct],correct),([correct,correct],None)]:
+            reasons = RemovalReasonSet("toolbox_wiki","","",choices)
+            assert matching_reason(reasons,"submission",key)==result
+        if key!="12":
+            assert not rule_hint(payload(kind="comment", user_reports=[reason]))
+    assert not rule_hint(payload(title="I tried an AI build",user_reports=["AI?"]))
+    assert "criticism" in review_guidance(payload(removed_by_category="automod_filtered",
+                action_log=["Possible moderation feedback"]))

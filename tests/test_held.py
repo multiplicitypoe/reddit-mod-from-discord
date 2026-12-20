@@ -60,3 +60,24 @@ def test_permissions_and_private_result():
         assert interaction.response.defer.await_args.kwargs["ephemeral"]
         assert interaction.followup.send.await_args.kwargs["ephemeral"]
     asyncio.run(check())
+
+
+def test_native_removal_is_not_a_hold_without_a_queue_match():
+    async def check():
+        store = AsyncMock()
+        store.recent_post_actions.return_value = [
+            row("t3_hidden", "reddit", why="Reputation Filter"),
+            row("t3_current", "reddit", why="Crowd Control")]
+        store.get_alert_message.return_value = (11, 12, False)
+        service = AsyncMock()
+        service.review_attention.return_value = dict(held=[{"id":"t3_current"}],full=True)
+        service.review_state.return_value = dict(removed_by_category="reddit",title="Where to start?")
+        runtime = SimpleNamespace(setup_id="a",guild_id=8,reddit=service,
+                  settings=SimpleNamespace(discord_mod_channel_id=11,reddit_subreddit="examplesub"))
+        text = await digest(runtime,store,NOW)
+        service.review_state.assert_awaited_once_with("t3_current")
+        assert "Crowd Control" in text and "discord.com/channels/8/11/12" in text
+        assert "hidden" not in text and "limited" in text
+        service.review_attention.side_effect = TimeoutError()
+        assert "No holds confirmed" in await digest(runtime,store,NOW)
+    asyncio.run(check())
