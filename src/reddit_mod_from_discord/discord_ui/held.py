@@ -29,12 +29,12 @@ def candidates(rows: list[tuple[str, float, str]]) -> list[tuple[str, int, str]]
         if action != "removelink":
             continue
         reason = details or ""
-        if account.lower() == "reddit" and reason in ("Crowd Control", "Reputation Filter"):
+        if account.lower() == "reddit" and reason in ("Crowd Control", "Reputation Filter", "Harassment Filter", "Mature Content Filter"):
             label = "Reddit filter"
         elif account.lower() == "automoderator":
             if "shadowban" in reason.lower() or reason.startswith("[Blocklist] Clickbait"):
                 continue
-            if not reason.startswith(("[Blocklist]", "[User]", "[Warning] Received ", "[Filter]", "Rule 1d")):
+            if not reason.startswith(("[Blocklist]", "[User]", "[Warning]", "[Filter]", "Rule 1d")):
                 continue
             label = "Reported" if reason.startswith("[Warning] Received ") else "AutoMod"
         else:

@@ -16,6 +16,7 @@ from reddit_mod_from_discord.config import ResolvedSettings, Settings, load_sett
 from reddit_mod_from_discord.devvit_alerts import parse_alert
 from reddit_mod_from_discord.discord_ui.topics import check_topics
 from reddit_mod_from_discord.discord_ui.held import held_command
+from reddit_mod_from_discord.discord_ui.review import update_review
 from reddit_mod_from_discord.discord_ui.mail import mail_command
 from reddit_mod_from_discord.discord_ui.mail_cards import MailCards, MARKER as MAIL_MARKER
 from reddit_mod_from_discord.discord_ui.condense import PublishDraftButton, condense_command
@@ -698,6 +699,17 @@ class RedditModBot(discord.Client):
                     )
                 if runtime.settings.feedback_requests and isinstance(runtime.reddit, DevvitRedditService):
                     await self._check_topics(guild, runtime)
+                if runtime.settings.held_digest and not self.settings.demo_mode:
+                    group = sorted(
+                        (r for r in self._get_runtimes_for_guild(guild.id)
+                         if r.settings.held_digest and isinstance(r.reddit, DevvitRedditService)
+                         and r.settings.discord_mod_channel_id == runtime.settings.discord_mod_channel_id),
+                        key=lambda r: r.setup_id,
+                    )
+                    if group and group[0] is runtime:
+                        channel = await self._resolve_mod_channel(guild, runtime.settings)
+                        if channel is not None:
+                            await update_review(channel, group, self.store, int(time.time()))
             except Exception:
                 logger.exception("Poll cycle failed for guild %s", guild.id)
             await asyncio.sleep(runtime.settings.poll_interval_minutes * 60)

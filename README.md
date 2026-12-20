@@ -141,3 +141,11 @@ Set `discord_mail_channel_id` for each community to a private text channel acces
 The card shows the community and a **Read and reply** button. The member, subject, messages and any suggested reply are only shown privately after checking access. A burst of messages updates one card. Replies sent through the bot mark the card answered. New member mail brings the conversation back. A moderator replying directly in Reddit may leave an old card behind. The current state in Reddit determines whether you can reply.
 
 The relay keeps the latest card and event IDs for each conversation for up to 30 days, pruning on arrival. It does not copy the inbox to disk. Use the inbox command for older mail or messages missed while the relay was offline.
+
+### A single list of posts to check
+
+Set `held_digest` to true per Devvit setup in a private mod channel. Setups sharing a channel share one silent message. The bot edits it in place and remembers it after a restart. It won't post a message for an empty queue.
+
+The list combines recent filter entries from the mod log with the other app's mod-only `review_attention` wiki page. It checks each post on Reddit before adding a link. It shows up to ten per community, busy threads first. Open the subreddit name to see the full queue. Review decisions stay on Reddit.
+
+Filtered posts show up after 15 minutes. If the log missed a hold, the post's age is used instead. The page can also flag a recent removal, a possible wrong-game post or a discussion with multiple comment removals. These checks expire after six hours. Old entries found on the first run are counted separately in the queue. Checks already in progress stay on the list. Repeat titles from the same author share a line and keep separate links. The usual report thresholds still apply to individual cards.
