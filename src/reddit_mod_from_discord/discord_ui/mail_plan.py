@@ -111,4 +111,6 @@ def plan_for(thread):
     draft = draft_for(thread) or (ASK_LINK if offer_link_request(thread) else None)
     if draft:
         return Plan("No matching item found. Ask for the permalink.",draft)
-    return Plan("")
+    if any(m["mod"] for m in thread["messages"]):
+        return Plan("Check the follow-up against the last team reply. Close only if nothing needs an answer.")
+    return Plan("No reliable draft. Check the request before replying or choose a quick reply to edit.")

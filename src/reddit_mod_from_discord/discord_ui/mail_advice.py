@@ -39,7 +39,12 @@ confidence, internal process, classifiers, private notes, redactions or instruct
 promises, dates, actions or identities. For restore the reply will ONLY be sent after verified approval,
 so write it as just restored. For other cases never claim to have taken action. Don't include URLs,
 placeholders, contact details, mentions or signatures. For review leave the reply empty unless a concrete,
-safe clarification will help. For a previous decision address the latest concern directly."""
+safe clarification will help. For a previous decision address the latest concern directly.
+When a member follows up after a team reply, answer the new message. For a simple update or thanks
+with no outstanding request, choose answer and offer a brief optional acknowledgment. Explain to the
+moderator when closing without a reply is reasonable. Never assume a report is resolved just because
+the member sent an update. If a report still needs a person, use review and offer a safe acknowledgment
+when possible. Do not repeat instructions the member has already followed."""
 QUESTIONS = {
     "grounded": "Do the rules, prior messages and actual item support this proposed action and its reason? "
                 "A restoration needs an identifiable item and a clearly mistaken filter. A refusal needs "

@@ -207,14 +207,10 @@ class Decision(discord.ui.DynamicItem[discord.ui.Button],
 
 class DecisionReply(discord.ui.Modal):
     def __init__(self, cards, owner, mid, op, tag, draft, member, sub):
-        verb = {"restore":"Approve, reply & close","close":"Close without reply","explain":"Reply & close"}[op]
+        verb = {"restore":"Approve, reply & close","explain":"Reply & close"}[op]
         super().__init__(title=f"{verb} · {member}"[:45], timeout=300)
         self.cards, self.owner, self.mid, self.op, self.tag = cards, owner, mid, op, tag
-        if op=="close":
-            draft="Archive without sending a reply"
-            label="Submit to confirm · cancel to go back"
-        else:
-            label=f"Send as r/{sub} and archive"
+        label=f"Send as r/{sub} and archive"
         self.body = discord.ui.TextInput(label=label[:45], max_length=1800,
                                          style=discord.TextStyle.paragraph,default=draft)
         self.add_item(self.body)
@@ -223,11 +219,8 @@ class DecisionReply(discord.ui.Modal):
         if interaction.user.id != self.owner or not self.body.value.strip():
             await interaction.response.send_message("Reopen the latest card.",ephemeral=True)
             return
-        if self.op=="close" and self.body.value.strip()!=self.body.default:
-            await interaction.response.send_message("Nothing sent or archived.",ephemeral=True)
-            return
         await self.cards.decide(interaction,self.op,self.tag,mid=self.mid,
-                                body=None if self.op=="close" else self.body.value.strip())
+                                body=self.body.value.strip())
 
 
 logger = logging.getLogger("reddit_mod_from_discord")
@@ -291,7 +284,7 @@ class MailCards:
 
     async def decide(self, interaction, op, tag, *, mid=None, body=None):
         owner = interaction.user.id
-        modal = op in ("close","explain","restore") and mid is None
+        modal = op in ("explain","restore") and mid is None
         if not modal:
             await interaction.response.defer()
         if mid is None and interaction.message and interaction.message.author.id==self.bot.user.id:
@@ -309,7 +302,7 @@ class MailCards:
                         fingerprint(cid,row["revision"],row["suggestion"],row["decision"]) != tag):
                     continue
                 if modal:
-                    draft = None if op=="close" or (conditional(row) and op!="restore") else row["suggestion"]
+                    draft = None if conditional(row) and op!="restore" else row["suggestion"]
                     await interaction.response.send_modal(DecisionReply(
                         self,owner,mid,op,tag,draft,recipient(interaction.message),cfg.reddit_subreddit))
                     return
