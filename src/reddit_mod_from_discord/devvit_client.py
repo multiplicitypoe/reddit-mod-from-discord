@@ -393,7 +393,11 @@ class DevvitRedditService:
             if min_created_utc is not None and created_utc and created_utc < min_created_utc:
                 break
             mod_name = str(raw.get("mod") or "unknown")
-            if mod_name.lower() == own:
+            # The state read immediately after a decision can still be stale.
+            # Keep our final decisions so the next poll can reconcile the card.
+            if mod_name.lower() == own and raw.get("action") not in (
+                "removelink", "approvelink", "removecomment", "approvecomment"
+            ):
                 continue
             target = raw.get("target_fullname")
             if not isinstance(target, str) or not target.startswith(("t1_", "t3_")):

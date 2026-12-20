@@ -709,15 +709,31 @@ class RemovalMessageModal(discord.ui.Modal, title="Removal Message"):
     async def on_submit(self, interaction: discord.Interaction) -> None:
         if not await self._view.ensure_mod_from_modal(interaction):
             return
-        await interaction.response.defer(ephemeral=True, thinking=True)
-
+        payload = self._view.payload
+        target = _escape_discord_text(_truncate(payload.title or payload.fullname, 90))
+        # If Discord never confirms the acknowledgement, do not act.
+        await interaction.response.send_message(
+            f"**{target}**\nChecking the card before sending…", ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
         body = str(self.body.value or "").strip()
         if not body:
-            await interaction.followup.send("Message body is required.", ephemeral=True)
+            await interaction.edit_original_response(content="Message body is required.")
             return
 
         action_start = time.monotonic()
         try:
+            row = await self._view.store.get_view(self._message_ref.message_id)
+            if (not row or row.guild_id != interaction.guild_id or row.channel_id != interaction.channel_id
+                    or row.payload.get("fullname") != payload.fullname or row.payload.get("setup_id") != payload.setup_id
+                    or row.payload.get("reopened_at") != payload.reopened_at or row.payload.get("handled")
+                    or payload.handled):
+                await interaction.edit_original_response(content="The card changed or closed. Nothing sent from this form.")
+                return
+            if not await self._view.store.claim_notice(payload.setup_id or str(row.guild_id), payload.fullname):
+                await interaction.edit_original_response(
+                    content="Someone already submitted a notice in the last day. Check the post. No second notice sent.")
+                return
             await self._view.reddit.send_removal_message(
                 fullname=self._view.payload.fullname,
                 message_body=body,
@@ -725,16 +741,24 @@ class RemovalMessageModal(discord.ui.Modal, title="Removal Message"):
                 mod_note=str(self.mod_note.value or "").strip(),
                 public_as_subreddit=True,
             )
-        except Exception as exc:
+        except Exception:
             logger.exception("Removal message action failed")
-            await interaction.followup.send(f"Removal message failed: {exc}", ephemeral=True)
+            await interaction.edit_original_response(
+                content="Couldn't confirm the removal and notice. Check Reddit before retrying. Duplicate notices are blocked for a day.")
             return
         action_s = time.monotonic() - action_start
 
+        try:
+            await interaction.edit_original_response(
+                content=f"**{target}**\nNotice sent. Checking the removal on Reddit.",
+                allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
+            logger.warning("Failed to update removal confirmation")
         await self._view.complete_modal_action(
             interaction,
             self._message_ref,
-            "removed and posted the removal notice",
+            "sent the removal notice",
+            notice=True,
             action_duration_s=action_s,
         )
 
@@ -1579,6 +1603,7 @@ class ReportView(discord.ui.View):
         action_text: str,
         *,
         action_duration_s: float | None = None,
+        notice: bool = False,
     ) -> None:
         total_start = time.monotonic()
         self._append_action(interaction, action_text)
@@ -1586,12 +1611,18 @@ class ReportView(discord.ui.View):
         refresh_failed = False
         try:
             await self._refresh_state()
+            if notice and self.payload.removed and not self.payload.held_by and not self.payload.approved:
+                self.payload.handled = True
+                self._collapse_to_handled()
         except Exception:
             refresh_failed = True
             logger.exception("Failed to refresh Reddit state after modal action")
         refresh_s = time.monotonic() - refresh_start
         update_start = time.monotonic()
-        await self._apply_message_update(interaction, ref)
+        try:
+            await self._apply_message_update(interaction, ref)
+        except Exception:
+            logger.exception("Failed to refresh card after modal action")
         update_s = time.monotonic() - update_start
         total_s = time.monotonic() - total_start
         if action_duration_s is not None:
@@ -1606,6 +1637,12 @@ class ReportView(discord.ui.View):
             refresh_failed=refresh_failed,
         )
         target = _escape_discord_text(_truncate(self.payload.title or self.payload.fullname, 90))
+        if notice:
+            status = ("Removed and notice sent." if self.payload.handled and not refresh_failed
+                      else "Notice sent. Removal still unconfirmed. Check Reddit before taking another action.")
+            await interaction.edit_original_response(content=f"**{target}**\n{status}",
+                                                     allowed_mentions=discord.AllowedMentions.none())
+            return
         await interaction.followup.send(f"**{target}**\nDone: {action_text}", ephemeral=True,
                                         allowed_mentions=discord.AllowedMentions.none())
 

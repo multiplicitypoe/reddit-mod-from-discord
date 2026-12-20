@@ -42,6 +42,18 @@ class BotStore:
             raise RuntimeError("BotStore is not connected")
         return self._conn
 
+    async def claim_notice(self, setup: str, fullname: str) -> bool:
+        """One public notice per item, even across concurrent modals and restarts."""
+        conn = self._require_conn()
+        now = int(time.time())
+        await conn.execute("DELETE FROM removal_notices WHERE sent_at <= ?", (now - 86400,))
+        async with conn.execute(
+            "INSERT OR IGNORE INTO removal_notices VALUES (?, ?, ?)", (setup, fullname, now)
+        ) as cursor:
+            claimed = cursor.rowcount == 1
+        await conn.commit()
+        return claimed
+
     async def claim_topic_suggestion(self, setup_id: str, now: int) -> bool:
         """One suggestion per setup per day, including across restarts."""
         conn = self._require_conn()
@@ -99,6 +111,11 @@ class BotStore:
                 answered INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(setup, cid)
             );
             CREATE UNIQUE INDEX IF NOT EXISTS mail_card_lookup ON mail_cards(setup, card);
+
+            CREATE TABLE IF NOT EXISTS removal_notices (
+                setup TEXT NOT NULL, fullname TEXT NOT NULL, sent_at INTEGER NOT NULL,
+                PRIMARY KEY(setup, fullname)
+            );
 
             CREATE TABLE IF NOT EXISTS feedback_suggestions (
                 setup_id TEXT PRIMARY KEY,
