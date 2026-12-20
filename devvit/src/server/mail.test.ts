@@ -398,3 +398,26 @@ test('a private note never enters a public reply, archive only after a confirmed
     assert.deepEqual(sent,['revoked','stale'].includes(scenario)?[]:[{conversationId:'abc',body:'Private assessment',isAuthorHidden:false,isInternal:true}])
   }
 })
+
+test('moderator discussion stays internal after a reply and keeps close available',async()=>{
+  const {run,thread,api,sent}=harness()
+  Object.assign(thread.messages,{three:{id:'three',date:'3',author:{isMod:true},body:'Done'}})
+  thread.numMessages++
+  api.modMail.reply=async(input:unknown)=>{
+    sent.push(input)
+    Object.assign(thread.messages,{four:{id:'four',date:'4',author:{isMod:true},body:'Discuss',isInternal:true}})
+    thread.numMessages++
+    return {conversation:thread}
+  }
+  const args={body:undefined,note:'Discuss',revision:'today/3/three',close:false}
+  await assert.rejects(run('mailNote',{...args,close:true}))
+  assert.deepEqual(await run('mailNote',args),{noted:true,closed:false})
+  const latest=await run('mailOpen') as {revision:string,canReply:boolean,canArchive:boolean}
+  assert.equal(latest.canReply,false)
+  assert.equal(latest.canArchive,true)
+  assert.ok(!JSON.stringify(latest).includes('Discuss'))
+  await assert.rejects(run('mailReply',{revision:latest.revision}))
+  thread.state='Archived'
+  await assert.rejects(run('mailNote',{...args,revision:latest.revision}))
+  assert.deepEqual(sent,[{conversationId:'abc',body:'Discuss',isAuthorHidden:false,isInternal:true}])
+})
