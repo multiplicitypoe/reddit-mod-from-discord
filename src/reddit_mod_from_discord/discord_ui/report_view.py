@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 
 import discord
 
-from .queue_guidance import RULES, rule_hint, matching_reason
+from .queue_guidance import review_guidance, rule_hint, matching_reason
 from reddit_mod_from_discord.discord_ui.reddit_card import render_reddit_card
 from reddit_mod_from_discord.models import ReportViewPayload
 from reddit_mod_from_discord.acting import acting_discord_user
@@ -450,18 +450,7 @@ def build_report_embed(payload: ReportViewPayload, *, has_card: bool = False) ->
     if not report_lines:
         report_lines = ["No report reason text returned by Reddit."]
     total = payload.num_reports
-    key=rule_hint(payload)
-    if key:
-        guidance=f"Rule {key} · {RULES[key][1]}"
-        if payload.kind=="comment" and payload.review_reason and "Other comments" in payload.review_reason:
-            guidance="Other replies here were removed. "+guidance
-    elif payload.review_reason and "Check the filter in the audit log" not in payload.review_reason:
-        guidance=payload.review_reason
-    elif payload.held_by:
-        guidance="Check the hold below. Approve if the filter caught a legitimate contribution."
-    else:
-        guidance="Review the reported text in context. Approve if the report doesn’t apply."
-    embed.add_field(name="Suggested action",value=guidance,inline=False)
+    embed.add_field(name="Suggested action",value=review_guidance(payload),inline=False)
     if not payload.review_reason or total > 0 or all_reports:
         embed.add_field(
             name="Report reasons" + (f" ({total} report{'s' if total > 1 else ''})" if total > 0 else ""),

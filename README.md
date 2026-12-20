@@ -110,7 +110,7 @@ If you delete Discord messages while testing and want the bot to treat those ite
 
 ### Checking recent holds
 
-Use `/held` in the configured mod channel with a configured moderator role. Only you see the reply. It checks up to 24 recent post holds in the local moderation log against current Reddit state and links up to 12 that still look filtered. It skips the first 15 minutes to give the normal checks time to run. This is a shortcut to the past day of holds. The full queue on Reddit also includes older posts, other kinds of filters and anything the local log missed.
+Use `/held` in the configured mod channel with a configured moderator role. Only you see the reply. It checks up to 24 recent post holds in the local moderation log against current Reddit state and links up to 12 that still look filtered. Titles open the Discord card where possible. Native holds must also appear in the latest queue snapshot, which covers up to 100 posts. It skips the first 15 minutes to give the normal checks time to run. This is a shortcut to the past day of holds. The full queue on Reddit also includes older posts, other kinds of filters and anything the local log missed.
 
 ## Modmail
 

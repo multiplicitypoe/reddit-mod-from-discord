@@ -46,13 +46,30 @@ def candidates(rows: list[tuple[str, float, str]]) -> list[tuple[str, int, str]]
 async def digest(runtime, store, now: float) -> str:
     rows = await store.recent_post_actions(runtime.setup_id, now - 86400)
     possible = candidates(rows)
-    # Normal removals generate mod log entries too. Only return posts Reddit
-    # still marks as filtered. Keep the read budget independent of volume.
+    # Site removals can have the same category as native holds. Only label
+    # those as actionable if they are still in this community's live queue.
+    queue = set()
+    limited = False
+    if any(label == "Reddit filter" for _, _, label in possible):
+        try:
+            page = await runtime.reddit.review_attention()
+            queue = {row["id"] for row in page["held"]}
+            limited = bool(page.get("full"))
+        except Exception:
+            limited = True
+    reasons = {}
+    for name, _, line in rows:
+        match = _ACTION.fullmatch(line)
+        if match and match[2] == "removelink":
+            reasons[name] = next((tag for tag in (
+                "Crowd Control", "Reputation Filter", "Harassment Filter", "Mature Content Filter",
+                "Possible flaming", "Possible accusation", "New User", "Possible moderation feedback",
+                "Ban complaint", "Possible referral") if tag.lower() in (match[3] or "").lower()), None)
     lines = []
     failed = 0
     checked = 0
     for name, stamp, label in reversed(possible):
-        if stamp > now - 900:
+        if stamp > now - 900 or (label == "Reddit filter" and name not in queue):
             continue
         if checked >= 24 or len(lines) >= 12:
             break
@@ -65,20 +82,30 @@ async def digest(runtime, store, now: float) -> str:
         except Exception:
             failed += 1
             continue
-        if state.get("approved") or state.get("removed_by_category") not in {"automod_filtered", "reddit"}:
+        category = state.get("removed_by_category")
+        if (state.get("approved") or category not in {"automod_filtered", "reddit"}
+                or (category == "reddit" and name not in queue)
+                or state.get("author", "unknown") in (None, "", "[deleted]")
+                or state.get("ignore_reports") or state.get("reports_ignored")):
             continue
         title=discord.utils.escape_markdown(" ".join((state.get("title") or "Review post").split())[:72])
         title=title.replace("@","@\u200b").replace("]","").replace("[","")
         url=f"https://redd.it/{name[3:]}"
         channel,mid,handled=await store.get_alert_message(name,runtime.setup_id)
-        if mid and not handled and channel==getattr(runtime.settings,"discord_mod_channel_id",None):
+        destination = "Reddit"
+        if mid and channel and not handled and channel==getattr(runtime.settings,"discord_mod_channel_id",None):
+            destination = "Card"
             url=f"https://discord.com/channels/{runtime.guild_id}/{channel}/{mid}"
-        line=f"[{title}]({url}) · {label} · <t:{stamp}:R>"
-        if sum(map(len,lines))+len(line)>1660:
+        line=f"[{title}]({url}) · {reasons.get(name) or label} · {destination} · <t:{stamp}:R>"
+        if len(("\n".join(lines)+line).encode("utf-16-le"))>3280:
             break
         lines.append(line)
     summary = f"**Recent holds in r/{runtime.settings.reddit_subreddit}** · 15 minutes to 24 hours ago"
-    status = f"Checked {checked} candidates from the local log, {failed} unavailable. Titles open the active card when available."
+    status = f"Checked {checked} from the log · {failed} unavailable"
+    if limited:
+        status += " · Native holds limited to confirmed queue matches"
+    if not lines:
+        status += ". No holds confirmed in this check."
     return "\n".join([summary, *lines, status])
 
 
