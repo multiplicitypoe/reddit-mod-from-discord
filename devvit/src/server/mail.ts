@@ -1,7 +1,9 @@
-import {mailContext, type Lookup} from './mailContext.ts'
+import {createHash} from 'node:crypto'
+import type {PostLike} from './rpc.ts'
+import {canRestore, mailContext, type Lookup} from './mailContext.ts'
 import type {ConversationData, RedditClient} from '@devvit/reddit'
 
-type Mail = Pick<RedditClient['modMail'], 'getConversations' | 'getConversation' | 'reply'>
+type Mail = Pick<RedditClient['modMail'], 'getConversations' | 'getConversation' | 'reply' | 'archiveConversation'>
 export type Claim = (key: string) => Promise<boolean>
 export type MailAPI = Mail
 // The SDK currently spreads the wire object, which uses owner rather than subreddit.
@@ -18,7 +20,7 @@ export function allowed(t: Thread, sub: string) {
 export class MailError extends Error {}
 
 // Return only the fields the caller needs. Never log a subject, body or raw API error.
-export async function mailAction(api: Mail, op: string, a: Record<string, unknown>, sub: string, lookup: Lookup, claim?: Claim) {
+export async function mailAction(api: Mail, op: string, a: Record<string, unknown>, sub: string, lookup: Lookup, claim?: Claim, risk?:(p:PostLike)=>Promise<{duplicate:boolean;frequent:boolean}>) {
   if (op === 'mailList') {
     const state = a.appeals === true ? 'appeals' : 'all'
     const {conversations} = await api.getConversations({subreddits: [sub], state, sort: 'user', limit: 50})
@@ -47,7 +49,8 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
   const context = last && t.state !== 'Appeals'
       ? await mailContext(lookup, sub, sender, t.subject ?? '', last.bodyMarkdown || last.body || '', result.user)
       : []
-  const checked = context.filter(item => item.linked).map(item => item.id + ':' + item.status)
+  const checked = context.map(item => item.id + ':' + item.status + ':' +
+    createHash('sha256').update(JSON.stringify(item)).digest('hex').slice(0,20))
   const current = checked.length ? revision + '/' + checked.join(',') : revision
   if (op === 'mailOpen') {
     const visible = all.filter(m => !m.isInternal)
@@ -59,6 +62,52 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
     }))
     return {id,subject:t.subject,member:sender,revision:current,canReply,messages,context,...(start ? {before:start} : {}),
       single:all.length === 1 && t.state !== 'Appeals'}
+  }
+  if (op === 'mailResolve') {
+    if (!canReply || current !== a.revision || !claim || typeof a.close !== 'boolean' ||
+        (a.body !== undefined && (typeof a.body!=='string' || !a.body.trim() || a.body.length>1800)) ||
+        (!a.close && (a.body!==undefined || !a.post))) throw new MailError()
+    let post:PostLike|undefined
+    if (a.post!==undefined) {
+      if (typeof a.post!=='string' || context.length!==1 || context[0]?.id!==a.post ||
+          !context[0].restorable || !risk) throw new MailError()
+      const item=await lookup(a.post)
+      if (!('title' in item) || !canRestore(item) || item.id!==a.post || item.authorName.toLowerCase()!==sender.toLowerCase() ||
+          item.subredditName.toLowerCase()!==sub.toLowerCase() || item.title!==context[0].label ||
+          (item.body??'').slice(0,1300)!==(context[0].excerpt??'')) throw new MailError()
+      const other=await risk(item)
+      if (other.duplicate || other.frequent) throw new MailError('check for another copy before approving')
+      post=item
+    }
+    const key='mail-reply:'+id+':'+latest.id
+    if (!await claim(a.close ? key : 'mail-approve:'+id+':'+latest.id)) throw new MailError()
+    if (post) {
+      if (a.close && !await claim('mail-approve:'+id+':'+latest.id)) throw new MailError()
+      await post.approve()
+      const updated=await lookup(post.id)
+      if (!updated.approved || updated.removed || updated.spam) return {approved:false,sent:false,closed:false}
+    }
+    const result={approved:!!post,sent:false,closed:false}
+    if (!a.close) return result
+    const read = async () => (await api.getConversation({conversationId:id,markRead:false})).conversation as Thread|undefined
+    let live=await read()
+    if (!live || live.id!==id || !allowed(live,sub) || live.lastUpdated!==t.lastUpdated || live.numMessages!==t.numMessages ||
+        live.lastUserUpdate!==t.lastUserUpdate) return result
+    if (typeof a.body==='string') {
+      const sent=await api.reply({conversationId:id,body:a.body.trim(),isAuthorHidden:true,isInternal:false})
+      if (sent.conversation?.id!==id) throw new Error('Unconfirmed reply')
+      result.sent=true
+      try {live=await read()} catch {return result}
+      if (!live || live.id!==id || !allowed(live,sub) || live.lastUserUpdate!==t.lastUserUpdate ||
+          live.numMessages!==all.length+1) return result
+      const tail=Object.values(live.messages??{}).sort((a,b)=>(a.date??'').localeCompare(b.date??'')).at(-1)
+      if (!tail?.author?.isMod || tail.isInternal || (tail.bodyMarkdown||tail.body||'').trim()!==a.body.trim()) return result
+    }
+    try {
+      const archived=await api.archiveConversation(id)
+      result.closed=archived.conversation?.id===id && archived.conversation.state==='Archived'
+    } catch { /* Keep the confirmed send separate from an unconfirmed archive. */ }
+    return result
   }
   if (op !== 'mailReply' || !canReply || !claim || current !== a.revision ||
       typeof a.body !== 'string' || !a.body.trim() || a.body.length > 1800) throw new MailError()
