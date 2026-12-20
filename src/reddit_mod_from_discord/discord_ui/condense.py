@@ -40,14 +40,87 @@ def _runtimes(bot: RedditModBot, interaction: discord.Interaction) -> list[Setup
     ]
 
 
+def _private_options(bot, user_id):
+    return [r for r in bot._runtimes.values()
+            if r.settings.feedback_requests and r.settings.feedback_dm_user_id == user_id
+            and user_id in r.settings.reddit_mod_accounts and r.allowed_role_ids]
+
+
+async def _still_allowed(bot, runtime, uid):
+    if runtime not in _private_options(bot, uid):
+        return False
+    guild = bot.get_guild(runtime.guild_id)
+    if not guild:
+        return False
+    try:
+        member = await guild.fetch_member(uid)
+    except discord.HTTPException:
+        return False
+    return is_allowed_moderator(member, runtime.allowed_role_ids)
+
+
+async def _private_preview(bot, interaction, setup_id):
+    # Never accept a draft/publish parameter or caller-supplied destination in a DM.
+    if interaction.guild_id is not None or not isinstance(interaction.channel, discord.DMChannel):
+        await interaction.response.send_message("Open the original private suggestion.", ephemeral=True)
+        return
+    await interaction.response.defer(thinking=True)
+    uid = interaction.user.id
+    runtime = next((r for r in _private_options(bot, uid) if r.setup_id == setup_id), None)
+    if not runtime or not await _still_allowed(bot, runtime, uid):
+        await interaction.edit_original_response(content="I couldn't verify your mod access.")
+        return
+    sub = runtime.settings.reddit_subreddit
+    message = await interaction.edit_original_response(
+        content=f"Preparing today's r/{sub} feedback preview. Nothing will be published or removed.")
+    acting_discord_user.set(uid)
+    _spawn(_private_result(bot, runtime, uid, message), "private feedback preview")
+
+
+async def _private_result(bot, runtime, uid, message):
+    try:
+        answer = await _ask(runtime, "preview", None)
+        if not await _still_allowed(bot, runtime, uid):
+            return
+        text = str(answer.get("message") or "Check the feedback job on Reddit.")
+    except Exception:
+        logger.warning("Could not confirm private feedback preview for %s", runtime.setup_id)
+        text = "I couldn't confirm the preview. Check the feedback job on Reddit before trying again."
+    # A draft can outlive the interaction token. Reply to our own DM using the bot.
+    await message.channel.send(text[:1950], reference=message.to_reference(fail_if_not_exists=False),
+                               allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True)
+
+
+class PreviewButton(discord.ui.DynamicItem[discord.ui.Button], template=r"feedback-preview:(?P<setup_id>[^:]+)"):
+    def __init__(self, setup_id):
+        super().__init__(discord.ui.Button(label="Preview today's feedback", style=discord.ButtonStyle.primary,
+                                          custom_id=f"feedback-preview:{setup_id}"))
+        self.setup_id=setup_id
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match, /):
+        return cls(match["setup_id"])
+
+    async def callback(self, interaction):
+        await _private_preview(interaction.client, interaction, self.setup_id)
+
+
+def preview_view(setup_id):
+    view=discord.ui.View(timeout=None)
+    view.add_item(PreviewButton(setup_id))
+    return view
+
+
 def condense_command(bot: RedditModBot) -> app_commands.Command:
-    @app_commands.rename(for_real="for-real")
-    @app_commands.describe(
-        subreddit="Whose megathread to update",
-        for_real="True drafts an update you can publish. Without it, this is a dry run that changes nothing.",
-    )
-    async def callback(interaction: discord.Interaction, subreddit: str, for_real: bool = False) -> None:
-        name = subreddit.strip().removeprefix("/").removeprefix("r/").lower()
+    async def start(interaction, name, for_real):
+        if interaction.guild_id is None:
+            runtime = next((r for r in _private_options(bot, interaction.user.id)
+                            if r.settings.reddit_subreddit.lower()==name), None)
+            if for_real or not runtime:
+                await interaction.response.send_message("DMs only support private previews for linked communities. Use the mod channel for a publishable draft.", ephemeral=True)
+                return
+            await _private_preview(bot, interaction, runtime.setup_id)
+            return
         runtime = next((r for r in _runtimes(bot, interaction) if r.settings.reddit_subreddit.lower() == name), None)
         if runtime is None:
             await interaction.response.send_message("You can't do that for this subreddit here.", ephemeral=True)
@@ -61,19 +134,43 @@ def condense_command(bot: RedditModBot) -> app_commands.Command:
             f"{'Drafting' if for_real else 'Dry run: drafting'} the r/{runtime.settings.reddit_subreddit} "
             "feedback megathread from today's posts. I'll reply here when it's ready to read."
         )
-        # Interaction messages can only be edited for 15 minutes, and replied to like any other.
         message = await (await interaction.original_response()).fetch()
         _spawn(_run(runtime, message, interaction.user, "draft" if for_real else "preview"), "feedback draft")
 
-    async def autocomplete(interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
-        names = [runtime.settings.reddit_subreddit for runtime in _runtimes(bot, interaction)]
-        return [app_commands.Choice(name=f"r/{n}", value=n) for n in names if current.lower() in f"r/{n}".lower()]
+    def options(interaction):
+        if interaction.guild_id is None:
+            return _private_options(bot,interaction.user.id)
+        return _runtimes(bot,interaction)
 
-    command = app_commands.Command(
-        name="condense",
-        description="See what today's posts would add to the feedback megathread. A dry run unless you pick for-real.",
-        callback=callback,
-    )
+    @app_commands.rename(for_real="for-real")
+    @app_commands.describe(subreddit="Leave blank to pick a community",
+                           for_real="In the mod channel only. Make a draft that can be published.")
+    async def callback(interaction: discord.Interaction, subreddit: str = "", for_real: bool = False) -> None:
+        name = subreddit.strip().lower().removeprefix("/").removeprefix("r/")
+        if name:
+            await start(interaction,name,for_real)
+            return
+        choices = [discord.SelectOption(label="r/"+r.settings.reddit_subreddit,value=r.settings.reddit_subreddit.lower())
+                   for r in options(interaction)][:25]
+        if not choices:
+            await interaction.response.send_message("No linked communities available here.",ephemeral=True)
+            return
+        view = discord.ui.View(timeout=300)
+        picker = discord.ui.Select(placeholder="Choose a subreddit",options=choices)
+        async def choose(click):
+            if click.user.id != interaction.user.id:
+                await click.response.send_message("Run your own command.",ephemeral=True)
+                return
+            await start(click, picker.values[0], for_real)
+        picker.callback = choose
+        view.add_item(picker)
+        await interaction.response.send_message("Choose a subreddit.",view=view,ephemeral=True)
+
+    async def autocomplete(interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
+        names = [runtime.settings.reddit_subreddit for runtime in options(interaction)]
+        return [app_commands.Choice(name=f"r/{n}", value=n) for n in names if current.lower() in f"r/{n}".lower()][:25]
+
+    command = app_commands.Command(name="condense",description="Preview today's feedback. Leave the subreddit blank for a picker.",callback=callback)
     command.autocomplete("subreddit")(autocomplete)
     return command
 

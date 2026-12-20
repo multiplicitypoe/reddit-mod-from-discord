@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import re
+import asyncio
 import logging
 import time
 from typing import Any
 
 import discord
 
+from .condense import preview_view
 from reddit_mod_from_discord.store import BotStore
 from reddit_mod_from_discord.permissions import is_allowed_moderator
 
@@ -28,11 +30,37 @@ def suggestion(data: object, subreddit: str, now: int) -> str | None:
         return None
     if len(set(ids)) != len(ids):
         return None
-    examples = " · ".join(f"[Post {n}](https://www.reddit.com/r/{subreddit}/comments/{i[3:]}/)"
-                          for n, i in enumerate(ids[:3], 1))
-    return (f"**r/{subreddit}** · {len(ids)} of today's top posts raise the same issue\n"
-            f"{topic}\n{examples}\n"
-            "Worth a feedback thread? `/condense` previews today's feedback without publishing anything.")
+    return f"r/{subreddit} · {len(ids)} of today's top posts\n{topic}"
+
+
+async def topic_embeds(runtime, data, heading):
+    ids = data["ids"]
+    lines = []
+    # Shorten titles before Discord's 6,000 character limit. Preserve every link.
+    limit = min(140, 5400 // len(ids) - 48)
+    for i,key in enumerate(ids,1):
+        if i>1:
+            await asyncio.sleep(.4)
+        label = "Read post"
+        try:
+            raw = await runtime.reddit.review_state(key)
+            if (raw.get("kind")=="submission" and raw.get("name")==key and not raw.get("removed")
+                    and not raw.get("removed_by_category") and raw.get("author") != "[deleted]"):
+                title = " ".join(raw.get("title","").split())
+                clean = re.sub(r"[^\w ,!?.'’:+/-]", " ", title).replace("_"," ").strip()
+                if clean:
+                    label=clean.encode("utf-16-le")[:2*limit].decode("utf-16-le","ignore")
+                    if label!=clean:
+                        label=label.rstrip()+"…"
+        except Exception:
+            pass
+        lines.append(f"{i}. [{label}](https://redd.it/{key[3:]})")
+    result = []
+    for offset in range(0,len(lines),20):
+        title = heading if not offset else f"More posts · {offset+1}–{min(offset+20,len(lines))}"
+        result.append(discord.Embed(title=title,description="\n".join(lines[offset:offset+20])))
+    result[-1].set_footer(text="Preview covers today's feedback across the sub. It won't publish or remove anything.")
+    return result
 
 
 async def check_topics(runtime: Any, guild: discord.Guild, store: BotStore) -> None:
@@ -57,5 +85,7 @@ async def check_topics(runtime: Any, guild: discord.Guild, store: BotStore) -> N
     if not await store.claim_topic_suggestion(runtime.setup_id, now):
         return
     # Claim first. If Discord times out, a repeat alert is worse than a missed suggestion.
-    await member.send(text, allowed_mentions=discord.AllowedMentions.none(), silent=True, suppress_embeds=True)
+    embeds = await topic_embeds(runtime,data,text)
+    await member.send(embeds=embeds, view=preview_view(runtime.setup_id),
+                      allowed_mentions=discord.AllowedMentions.none(), silent=True)
     logging.getLogger("reddit_mod_from_discord").info("Discord accepted a private topic suggestion for %s", runtime.setup_id)
