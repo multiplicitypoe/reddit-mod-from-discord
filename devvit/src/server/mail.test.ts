@@ -256,3 +256,39 @@ test('explanation comes from a verified outgoing notice for this ban only',async
   data.banStatus.endDate='2025-06-08T04:00:00Z'
   assert.equal(await run(),undefined)
 })
+
+test('a member replying to a notice can reach a moderator without exposing internal notes',async()=>{
+  const {api,thread,run,sent}=harness()
+  const now=Date.now()
+  const when=new Date(now-1000).toISOString()
+  thread.lastUpdated=thread.lastUserUpdate=thread.messages.two.date=when
+  thread.messages.one.date=new Date(now-2000).toISOString()
+  Object.assign(thread,{isAuto:true,state:'Appeals',numMessages:3})
+  Object.assign(thread.messages,{notice:{id:'notice',date:new Date(now-3000).toISOString(),
+    author:{isMod:true},body:'The garden committee has revoked your watering can.'}})
+  const signals=()=>mailSignals(api.modMail as never,'examplesub',now)
+  assert.deepEqual((await signals()).items,[{cid:'abc',event:'two',at:now-1000,answered:false}])
+  const v=await run('mailOpen') as {messages:unknown[],canReply:boolean,revision:string,context:unknown[]}
+  assert.equal(v.messages.length,2)
+  assert.equal(v.canReply,true)
+  assert.deepEqual(v.context,[])
+  assert.equal(sent.length,0)
+  await run('mailReply',{revision:v.revision})
+  assert.equal(sent.length,1)
+  thread.state='Archived'
+  assert.deepEqual((await signals()).items,[])
+  await assert.rejects(run('mailReply',{revision:v.revision}))
+})
+
+test('a notice alone, a note or a different sender cannot stand in for the participant',async()=>{
+  for (const change of [{isInternal:true},{author:{isMod:true,name:'Guest_Example'}},
+    {date:'invalid'},{author:{name:'unrelated'}},{id:''}]) {
+    const {thread,run,sent}=harness()
+    thread.lastUpdated=thread.lastUserUpdate=thread.messages.two.date=new Date().toISOString()
+    Object.assign(thread,{isAuto:true})
+    Object.assign(thread.messages.two,change)
+    await assert.rejects(run('mailOpen'))
+    assert.deepEqual(await run('mailList'),{items:[]})
+    assert.equal(sent.length,0)
+  }
+})
