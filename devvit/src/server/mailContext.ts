@@ -72,7 +72,7 @@ export async function mailContext(
       if (results.some(x=>x.id===item.id) || item.subredditName.toLowerCase() !== sub.toLowerCase() ||
           !item.authorName || item.authorName.toLowerCase() !== sender.toLowerCase()) continue
       const category = 'removedByCategory' in item && item.removedByCategory
-      const status = category === 'automod_filtered' ? 'filtered' : category || item.removed || item.spam ?
+      const status = category === 'automod_filtered' ? 'filtered' : category || item.removed || item.spam || ('bannedAtUtc' in item && item.bannedAtUtc && !item.approved) ?
         'removed' : item.locked ? 'locked' : item.approved ? 'approved' : 'no removal shown'
       if (!linked && lock && (!item.locked || !('title' in item))) continue
       if (!linked && (Date.now() - item.createdAt.getTime() > 7*86400000 || status === 'no removal shown')) continue
@@ -108,7 +108,7 @@ export function canRestore(item:PostLike) {
 
 export function canRestoreComment(item:CommentLike) {
   const age = Date.now()-item.createdAt.getTime()
-  return item.id.startsWith('t1_') && item.removed && !item.approved && !item.spam &&
+  return item.id.startsWith('t1_') && (item.removed || (item.bannedAtUtc??0)>0) && !item.approved && !item.spam &&
     !item.locked && !item.ignoringReports && item.edited===false && item.numReports===0 &&
     !item.userReportReasons.length && !item.modReports.length && age>=0 && age<7*86400000 &&
     !!item.body.trim() && item.body.length<=300 && !/^\[(removed|deleted)\]$/i.test(item.body.trim())

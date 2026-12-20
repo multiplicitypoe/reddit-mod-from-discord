@@ -54,3 +54,12 @@ test('a link to a notice identifies the member comment immediately above it',asy
   assert.equal(items[0]?.notice,'Notice')
   assert.deepEqual(await mailContext(lookup,'examplesub','OtherGuest','Review',link),[])
 })
+test('a removal timestamp matters even if the comment flag is false',async()=>{
+  const read=(approved:boolean)=>check('https://reddit.com/r/examplesub/comments/abc/comment/xyz/',
+    async id=>({...await own(id),removed:false,bannedAtUtc:123,approved,edited:false,numReports:0,
+      userReportReasons:[],modReports:[],permalink:'/r/examplesub/comments/abc/title/xyz/'}))
+  assert.equal((await read(false))[0]?.status,'removed')
+  assert.equal((await read(false))[0]?.restorable,true)
+  assert.equal((await read(true))[0]?.status,'approved')
+  assert.ok(!(await read(true))[0]?.restorable)
+})
