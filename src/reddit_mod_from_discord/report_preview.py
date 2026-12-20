@@ -173,7 +173,8 @@ async def observe(conn, setup, raw, rules, now):
     elif flag != "ordinary" or not rules:
         outcome = "review"
     elif read:
-        outcome = read["status"]
+        # Diagnostics stay on the read. Only actionable verdicts reach the case.
+        outcome = read["status"] if read["status"] in ("clear", "remove") else "review"
         if read["at"] < now - DAY or (old and old["total"] == 0):
             outcome = "review"
         if outcome == "clear" and now - max(first, changed) < 300:
@@ -441,7 +442,7 @@ async def score(conn, runtime, raw, rules, evidence, version, now):
             "INSERT OR IGNORE INTO preview_reads VALUES (?,?,?,?,?,0,'unseen',NULL,NULL)",
             (setup, name, evidence, version, now),
         )
-        await conn.commit()
+        await observe(conn, setup, raw, rules, now)
         return
     if not await reserve(conn, setup, name, evidence, version, now):
         await conn.execute(
@@ -459,7 +460,10 @@ async def score(conn, runtime, raw, rules, evidence, version, now):
         cost = billed(usage)
         if not cost or cost > RESERVE:
             status, result, cost = "accounting", None, max(cost or 0, RESERVE)
-        fresh = await runtime.reddit.review_state(name)
+        snapshot = await runtime.reddit.review_state(name)
+        if snapshot.get("name") != name or not isinstance(snapshot.get("num_reports"), int):
+            raise ValueError("invalid report snapshot")
+        fresh = snapshot
         if status != "accounting" and (
             not fresh.get("num_reports")
             or fingerprint(fresh, rules)[1] != evidence
@@ -468,6 +472,7 @@ async def score(conn, runtime, raw, rules, evidence, version, now):
         ):
             status = "changed"
     except Exception as e:
+        fresh = raw
         log.warning("Report preview unavailable (%s)", type(e).__name__)
         status, result, cost = (
             ("accounting" if billed(usage) is None else "failed"),
@@ -478,7 +483,8 @@ async def score(conn, runtime, raw, rules, evidence, version, now):
         "UPDATE preview_reads SET status=?,result=?,cost=?,usage=? WHERE setup=? AND name=? AND evidence=?",
         (status, json.dumps(result), cost, json.dumps(usage), setup, name, evidence),
     )
-    await conn.commit()
+    # Store the outcome with the read. A report can disappear before the next poll.
+    await observe(conn, setup, fresh, rules, int(time.time()))
 
 
 def enabled(runtime):

@@ -139,6 +139,9 @@ def test_edit_during_review(tmp_path, monkeypatch):
             monkeypatch.setattr(p, "evaluate", evaluate)
             await p.score(c, rt, raw, ["test"], digest, version, 120)
             assert (await p.one(c, "select status from preview_reads"))[0] == "changed"
+            assert (await p.one(c, "select outcome from preview_cases"))[0] == "group"
+            await c.execute("update preview_reads set status='invalid'")
+            assert (await p.observe(c, "sub", raw, ["test"], 200))[0] == "review"
         finally:
             await s.close()
 
@@ -187,6 +190,9 @@ def test_real_poll_shape_folds_counts_and_rechecks_new_evidence(tmp_path, monkey
             await poll()
             assert not calls
             await poll()
+            c = store._require_conn()
+            assert (await p.one(c, "select outcome from preview_cases"))[0] == "wait"
+            assert (await p.one(c, "select outcome from preview_events order by rowid desc"))[0] == "wait"
             raw.update(num_reports=2, user_reports=[["Content must feature plants", 2]])
             await poll()
             assert len(calls) == 1
