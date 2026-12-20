@@ -113,8 +113,22 @@ def suggestion(text: str) -> str | None:
     return None
 
 
-async def dispatch(bot, interaction, sub: str, owner: int, *, appeals=False, conversation=None, reply=None):
-    await interaction.response.defer(ephemeral=True, thinking=True)
+async def full_thread(client, conversation):
+    thread = await client.open_mail(conversation)
+    while thread.get("before"):
+        earlier = await client.open_mail(conversation, before=thread["before"])
+        if earlier["revision"] != thread["revision"] or (earlier.get("before") or 0) >= thread["before"]:
+            raise ValueError("conversation changed")
+        thread["messages"][:0] = earlier["messages"]
+        thread["before"] = earlier.get("before")
+    return thread
+
+
+async def dispatch(bot, interaction, sub: str, owner: int, *, appeals=False, conversation=None, reply=None, card_id=None):
+    if card_id:
+        await interaction.response.defer()
+    else:
+        await interaction.response.defer(ephemeral=True, thinking=True)
     runtime = resolve(bot, interaction, sub, owner)
     if not runtime:
         await interaction.followup.send(DENIED, **PRIVATE)
@@ -123,23 +137,26 @@ async def dispatch(bot, interaction, sub: str, owner: int, *, appeals=False, con
     try:
         if reply is not None:
             revision, body = reply
+            if card_id:
+                row = await bot.store.mail_card(runtime.setup_id,conversation)
+                if (not row or row["answered"] or row["card"]!=card_id or row["revision"]!=revision
+                        or interaction.channel_id != runtime.settings.discord_mail_channel_id):
+                    await interaction.followup.send("This card changed. Nothing sent.",**PRIVATE)
+                    return
             sent = await runtime.reddit.reply_to_mail(conversation, revision, body)
             if sent and getattr(runtime.settings, "discord_mail_channel_id", None):
                 try:
-                    await bot.mail_cards.answered(runtime, interaction.guild, conversation, revision.split("/")[2])
+                    updated = await bot.mail_cards.answered(runtime, interaction.guild, conversation, revision.split("/")[2],body=body)
+                    if updated and card_id:
+                        return
                 except Exception:
                     # A stale Discord card should never suggest the reply failed.
                     logging.getLogger("reddit_mod_from_discord").warning("Reply sent, card update failed")
-            text = "Replied as the mod team. The thread stays open." if sent else UNCERTAIN
+            text = ("Reply sent. Card refresh failed. Don’t resend." if card_id else
+                    "Replied as the mod team. The thread stays open.") if sent else UNCERTAIN
             view = None
         elif conversation:
-            thread = await runtime.reddit.open_mail(conversation)
-            while thread.get("before"):
-                earlier = await runtime.reddit.open_mail(conversation, before=thread["before"])
-                if earlier["revision"] != thread["revision"] or (earlier.get("before") or 0) >= thread["before"]:
-                    raise ValueError("conversation changed")
-                thread["messages"][:0] = earlier["messages"]
-                thread["before"] = earlier.get("before")
+            thread = await full_thread(runtime.reddit, conversation)
             if thread.get("context"):
                 await add_history(bot.store, runtime.setup_id, thread)
             text = conversation_pages(thread)[-1]
@@ -235,7 +252,8 @@ def thread_view(bot, sub, owner, thread):
 
 
 class Reply(discord.ui.Modal):
-    def __init__(self, bot, sub, owner, cid, revision, draft):
+    def __init__(self, bot, sub, owner, cid, revision, draft, *, card_id=None):
+        self.card_id=card_id
         super().__init__(title=f"Send as r/{sub} mod team", timeout=300)
         self.bot, self.sub, self.owner, self.cid, self.revision = bot, sub, owner, cid, revision
         self.body = discord.ui.TextInput(label="Submit sends this reply to the member",
@@ -244,7 +262,7 @@ class Reply(discord.ui.Modal):
 
     async def on_submit(self, interaction):
         await dispatch(self.bot, interaction, self.sub, self.owner, conversation=self.cid,
-                       reply=(self.revision, self.body.value))
+                       reply=(self.revision, self.body.value),card_id=self.card_id)
 
 
 def mail_command(bot: Any) -> app_commands.Command:

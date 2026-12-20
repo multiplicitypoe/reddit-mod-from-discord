@@ -14,7 +14,7 @@ import discord
 from ..acting import acting_discord_user
 from .mail_plan import Plan, eligible_post, plan_for
 from .mail_advice import recommend
-from .mail import Reply, add_history, dispatch, plain, resolve
+from .mail import Reply, add_history, conversation_pages, full_thread, plain, resolve
 
 
 async def private_inbox(channel, runtime, guild, bot_id):
@@ -63,11 +63,60 @@ def inbox_embed(sub, thread, created, plan=None):
     plan = plan or plan_for(thread)
     data.add_field(name="Mod note", value=plan.why, inline=False)
     if plan.draft:
-        data.add_field(name="Reply if you approve" if plan.manual else "Suggested reply", value=plan.draft, inline=False)
+        data.add_field(name="Reply if you approve" if plan.manual else "Reply after approval" if plan.post else "Suggested reply", value=plan.draft, inline=False)
     note = ("Approve alone leaves mail open" if plan.post else "Close archives without a reply" if plan.close
             else "Edit before sending" if plan.draft else "Awaiting reply" if thread["canReply"] else "Read only")
     data.set_footer(text=note)
     return data, plan.draft
+
+
+def receipt(sub, thread, label, body=None, when=None):
+    """Match the reply to this member turn, never a previous exchange."""
+    messages = thread["messages"]
+    index = max(i for i, m in enumerate(messages) if not m["mod"])
+    sent = [m for m in messages[index+1:] if m["mod"]]
+    if body is None and sent:
+        body = sent[-1]["text"]
+    if when is None and sent and sent[-1].get("date"):
+        when = datetime.fromisoformat(sent[-1]["date"])
+    if thread.get("archived") and "Closed" not in label:
+        label += " · Closed"
+    if "Closed" not in label and "unconfirmed" not in label:
+        label += " · Open"
+    subject = " ".join(plain(thread.get("subject") or "(no subject)").split())
+    data = discord.Embed(title=subject[:240], timestamp=when or datetime.now(timezone.utc),
+                         colour=discord.Colour.green() if "Closed" in label else discord.Colour.blue())
+    data.set_author(name=f"r/{sub}  •  u/{plain(thread['member'])}")
+    question = " ".join(plain(messages[index]["text"]).split())
+    question = question[:360].rstrip()+"…" if len(question)>360 else question
+    data.description = f"**{label}**\n> " + question.replace("\n","\n> ")
+    if body:
+        actual = plain(body).strip()
+        # The history button shows the rest of long replies.
+        text = actual if len(actual)<=900 else actual[:896].rstrip()+"…"
+        data.add_field(name="Mod team replied",value=text,inline=False)
+    elif "Closed" in label:
+        data.add_field(name="Archived",value="No reply sent.",inline=False)
+    for item in thread.get("context",[])[:2]:
+        key = item["id"]
+        if re.fullmatch(r"t3_[a-z0-9]+",key):
+            url = "https://redd.it/"+key[3:]
+        elif item.get("path"):
+            url = "https://www.reddit.com"+item["path"]
+        else:
+            continue
+        title = plain(item["label"])[:135] or "View on Reddit"
+        data.add_field(name="Approved post" if "Approved" in label and len(thread["context"])==1 and key.startswith("t3_") else "Related item",
+                       value=f"[{title}]({url})",inline=False)
+    data.set_footer(text="Archived" if "Closed" in label else "Archive unconfirmed" if "unconfirmed" in label
+                    else "Waiting for member")
+    return data
+
+
+def conditional(row):
+    action = (row["decision"] or "").split("/")[0]
+    return action.startswith("t3_") or (not action and "/t3_" in (row["revision"] or "") and
+                                        ":removed:" in (row["revision"] or ""))
 
 
 def binding(thread,plan):
@@ -123,33 +172,49 @@ class MailCards:
         self.bot = bot
         self.lock = asyncio.Lock()
 
-    def view(self, *, reply=True, draft=True, plan=None, tag=None):
+    def view(self, *, reply=True, draft=False, plan=None, tag=None, page=None, count=0, register=False):
         view = discord.ui.View(timeout=None)
         actions = plan and (plan.post or plan.close)
+        def add(label, key, callback, row=0, style=discord.ButtonStyle.secondary):
+            button = discord.ui.Button(label=label,custom_id="inbox:"+key,row=row,style=style)
+            button.callback=callback
+            view.add_item(button)
         if actions:
             for op in (("approve","restore") if plan.post else ("close","explain")):
                 button = Decision(op,tag)
-                if plan.manual:
+                if plan.manual or op=="close":
                     button.item.style=discord.ButtonStyle.secondary
                 view.add_item(button)
         if reply:
-            button = discord.ui.Button(label="Reply", custom_id="inbox:reply", row=1 if actions else 0)
-            button.callback = self.compose
-            view.add_item(button)
-            if draft and not actions:
-                button = discord.ui.Button(label="Edit suggestion", custom_id="inbox:draft")
-                button.callback = self.compose
-                view.add_item(button)
-        button = discord.ui.Button(label="Conversation", custom_id="inbox:open", row=1 if actions else 0)
-        button.callback = self.open
-        view.add_item(button)
+            use_draft = draft and not (plan and plan.post)
+            label = "Reply" if use_draft else "Write custom reply"
+            add(label,"reply",self.compose,row=1 if actions else 0,
+                style=discord.ButtonStyle.primary if use_draft and not actions else discord.ButtonStyle.secondary)
+        if page is None:
+            add("Conversation","open",self.open,row=1 if actions else 0)
+        if register or page is not None:
+            if register or page>0:
+                add("Earlier","older",self.open,row=2)
+            if register or page<count-1:
+                add("Later","newer",self.open,row=2)
+            add("Hide history","collapse",self.open,row=2)
         return view
+
+    def stored_view(self,cid,row,embed,page=None,count=0):
+        if row["answered"] or not row["revision"]:
+            return self.view(reply=False,page=page,count=count)
+        draft = row["suggestion"]
+        action = (row["decision"] or "").split("/")[0]
+        plan = Plan("",draft,post=action if conditional(row) else None,close=action=="close",
+                    manual=any(f.name=="Reply if you approve" for f in embed.fields))
+        tag = fingerprint(cid,row["revision"],draft,row["decision"])
+        return self.view(draft=bool(draft),plan=plan,tag=tag,page=page,count=count)
 
     async def decide(self, interaction, op, tag, *, mid=None, body=None):
         owner = interaction.user.id
         modal = op in ("explain","restore") and body is None
         if not modal:
-            await interaction.response.defer(ephemeral=True,thinking=True)
+            await interaction.response.defer()
         if mid is None and interaction.message and interaction.message.author.id==self.bot.user.id:
             mid = interaction.message.id
         message = "This card changed or is unavailable. Open the latest conversation."
@@ -176,6 +241,8 @@ class MailCards:
         except Exception:
             logger.warning("Inbox action could not be confirmed")
             message = "Couldn’t verify the outcome. Check Conversation before retrying."
+        if message is None:
+            return
         send = interaction.response.send_message if modal else interaction.followup.send
         await send(message,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
 
@@ -203,12 +270,18 @@ class MailCards:
         label = " · ".join(done)
         try:
             if result.get("sent") or result.get("closed"):
-                await self.answered(runtime,guild,cid,row["event"],label)
                 if not result.get("closed"):
-                    return "Reply sent. Archive unconfirmed. Don’t resend."
+                    label += " · Archive unconfirmed"
+                updated = await self.answered(runtime,guild,cid,row["event"],label,thread=thread,
+                                              body=body if result.get("sent") else None)
+                if not updated:
+                    return label+". The card changed. Check the conversation before trying again."
+                return None
             elif result.get("approved"):
                 await self.refresh(runtime,guild,cid,row)
-                label += ". Mail stays open."
+                if body:
+                    return "Post approved. The conversation changed so no reply was sent."
+                return None
         except Exception:
             label += ". Card refresh failed. Check Conversation."
         return label
@@ -221,7 +294,8 @@ class MailCards:
             channel = guild.get_channel(runtime.settings.discord_mail_channel_id)
             card = await channel.fetch_message(row["card"])
             data,view,revision,draft,decision = await self.content(runtime,guild,channel,cid,row["event"],card.embeds[0].timestamp)
-            await card.edit(embed=data,view=view,allowed_mentions=discord.AllowedMentions.none())
+            data.set_footer(text="Post approved · No reply sent · Mail open")
+            await card.edit(embeds=[data],view=view,allowed_mentions=discord.AllowedMentions.none())
             await self.bot.store.save_mail_card(runtime.setup_id,cid,row["event"],row["source"],row["card"],
                                                 revision=revision,suggestion=draft,decision=decision)
 
@@ -240,8 +314,8 @@ class MailCards:
                 row = await self.bot.store.mail_card(runtime.setup_id, cid)
                 if not row or row["card"] != message.id or row["answered"] or not row["revision"]:
                     break
-                draft = row["suggestion"] if interaction.data["custom_id"] == "inbox:draft" else None
-                await interaction.response.send_modal(Reply(self.bot, sub, owner, cid, row["revision"], draft))
+                draft = None if conditional(row) else row["suggestion"]
+                await interaction.response.send_modal(Reply(self.bot, sub, owner, cid, row["revision"], draft, card_id=message.id))
                 return
         await interaction.response.send_message("Open the latest conversation with your linked mod account.", ephemeral=True)
 
@@ -290,16 +364,57 @@ class MailCards:
 
     async def open(self, interaction):
         message = interaction.message
-        if message and interaction.guild_id and message.author.id == self.bot.user.id:
-            for runtime in self.bot._get_runtimes_for_guild(interaction.guild_id):
-                if interaction.channel_id != runtime.settings.discord_mail_channel_id:
-                    continue
-                cid = await self.bot.store.mail_for_card(runtime.setup_id, message.id)
-                if cid:
-                    await dispatch(self.bot, interaction, runtime.settings.reddit_subreddit,
-                                   interaction.user.id, conversation=cid)
+        await interaction.response.defer()
+        error = "Open the latest card with your linked mod account."
+        try:
+            if message and interaction.guild_id and message.author.id == self.bot.user.id:
+                for rt in self.bot._get_runtimes_for_guild(interaction.guild_id):
+                    cfg = rt.settings
+                    if (interaction.channel_id!=cfg.discord_mail_channel_id or
+                            resolve(self.bot,interaction,cfg.reddit_subreddit,interaction.user.id) is not rt):
+                        continue
+                    cid = await self.bot.store.mail_for_card(rt.setup_id,message.id)
+                    if not cid:
+                        continue
+                    channel = interaction.guild.get_channel(interaction.channel_id)
+                    if not channel or not await private_inbox(channel,rt,interaction.guild,self.bot.user.id):
+                        break
+                    action = interaction.data["custom_id"]
+                    row = await self.bot.store.mail_card(rt.setup_id,cid)
+                    page, count = None, 0
+                    extra = []
+                    if action!="inbox:collapse":
+                        token = acting_discord_user.set(interaction.user.id)
+                        try:
+                            thread = await full_thread(rt.reddit,cid)
+                        finally:
+                            acting_discord_user.reset(token)
+                        if thread.get("lastMemberId",row["event"]) != row["event"]:
+                            break
+                        pages = conversation_pages(thread)
+                        count = len(pages)
+                        page = count-1
+                        if action in ("inbox:older","inbox:newer"):
+                            index = int(message.embeds[1].footer.text.split("/")[0])-1
+                            page = max(0,min(count-1,index+(-1 if action=="inbox:older" else 1)))
+                        part = discord.Embed(title="Conversation",description=pages[page],colour=discord.Colour.blurple())
+                        part.set_footer(text=f"{page+1}/{count}")
+                        extra = [part]
+                    async with self.lock:
+                        current = await self.bot.store.mail_card(rt.setup_id,cid)
+                        if dict(current or {})!=dict(row):
+                            break
+                        fresh = await channel.fetch_message(message.id)
+                        if fresh.author.id!=self.bot.user.id or not fresh.embeds:
+                            break
+                        view = self.stored_view(cid,row,fresh.embeds[0],page,count)
+                        await fresh.edit(embeds=[fresh.embeds[0],*extra],view=view,
+                                         allowed_mentions=discord.AllowedMentions.none())
                     return
-        await interaction.response.send_message("Use /modmail for the latest conversation.", ephemeral=True)
+        except Exception as exc:
+            logger.warning("Inline history unavailable (%s)",type(exc).__name__)
+            error = "Couldn't open the conversation. No changes made."
+        await interaction.followup.send(error,ephemeral=True)
 
     async def relay(self, message, match):
         sub, cid, event = match.groups()
@@ -352,7 +467,7 @@ class MailCards:
                 data, view, revision, draft, decision = content
                 if card:
                     try:
-                        await card.edit(embed=data, view=view, allowed_mentions=discord.AllowedMentions.none())
+                        await card.edit(embeds=[data], view=view, allowed_mentions=discord.AllowedMentions.none())
                     except discord.NotFound:
                         card = None
                 if not card:
@@ -360,19 +475,47 @@ class MailCards:
                                               allowed_mentions=discord.AllowedMentions.none())
                 await self.bot.store.save_mail_card(runtime.setup_id, cid, event, source, card.id,
                                                     revision=revision, suggestion=draft,decision=decision)
+                if old and card.id != old["card"]:
+                    # The store tracks the current card. Retire the old controls
+                    # and keep a way to find the active exchange from its receipt.
+                    try:
+                        prior = await channel.fetch_message(old["card"])
+                        if prior.author.id == self.bot.user.id and prior.embeds:
+                            summary = prior.embeds[0]
+                            if not old["answered"]:
+                                summary = discord.Embed(title=summary.title,description="Newer message received",
+                                                         colour=discord.Colour.light_grey())
+                                summary.set_author(name=prior.embeds[0].author.name)
+                            link = discord.ui.View(timeout=None)
+                            url = f"https://discord.com/channels/{guild.id}/{cfg.discord_mail_channel_id}/{card.id}"
+                            link.add_item(discord.ui.Button(label="Latest message",url=url))
+                            await prior.edit(embeds=[summary],view=link,allowed_mentions=discord.AllowedMentions.none())
+                    except discord.HTTPException:
+                        logger.warning("Could not link previous inbox card")
         return True
 
-    async def answered(self, runtime, guild, cid, previous_event, label="Replied"):
+    async def answered(self, runtime, guild, cid, previous_event, label="Replied", *, thread=None, body=None):
         if not guild or not previous_event:
-            return
+            return False
         async with self.lock:
             old = await self.bot.store.mail_card(runtime.setup_id, cid)
             if not old or old["event"] != previous_event:
-                return
+                return False
             channel = guild.get_channel(runtime.settings.discord_mail_channel_id)
-            if channel:
-                card = channel.get_partial_message(old["card"])
-                data = discord.Embed(title=label, description=f"r/{runtime.settings.reddit_subreddit}",
-                                     colour=discord.Colour.green())
-                await card.edit(embed=data, view=self.view(reply=False))
-                await self.bot.store.mark_mail_answered(runtime.setup_id, cid, previous_event)
+            if not channel or not await private_inbox(channel,runtime,guild,self.bot.user.id):
+                return False
+            if thread is None:
+                token = acting_discord_user.set(acting_discord_user.get() or guild.owner_id)
+                try:
+                    thread = await full_thread(runtime.reddit,cid)
+                finally:
+                    acting_discord_user.reset(token)
+            if thread["id"]!=cid or thread.get("lastMemberId",previous_event)!=previous_event:
+                return False
+            if not body and "Replied" in label and not thread["messages"][-1]["mod"]:
+                return False
+            data = receipt(runtime.settings.reddit_subreddit,thread,label,body)
+            card = channel.get_partial_message(old["card"])
+            await card.edit(embeds=[data], view=self.view(reply=False),allowed_mentions=discord.AllowedMentions.none())
+            await self.bot.store.mark_mail_answered(runtime.setup_id,cid,previous_event)
+            return True

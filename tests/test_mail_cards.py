@@ -55,11 +55,11 @@ def test_incoming_card_lifecycle(tmp_path):
             card=channel.send.await_args.kwargs
             assert card["silent"] and card["view"].is_persistent()
             assert "private example" in card["embed"].description
-            assert [b.label for b in card["view"].children] == ["Reply","Conversation"]
+            assert [b.label for b in card["view"].children] == ["Write custom reply","Conversation"]
             client.open_mail.assert_awaited_once_with("abc")
             assert await store.mail_for_card("other",65) is None
             assert await store.mail_for_card("s",65) == "abc"
-            interaction = Obj(guild_id=5,channel_id=22,message=Obj(id=65,author=bot.user),
+            interaction = Obj(guild=guild,guild_id=5,channel_id=22,message=Obj(id=65,author=bot.user),
                               user=Mock(spec=discord.Member,id=42,roles=[]),
                               response=AsyncMock(),followup=AsyncMock(),data={"custom_id":"inbox:reply"})
             await MailCards(bot).view().children[0].callback(interaction)
@@ -69,19 +69,28 @@ def test_incoming_card_lifecycle(tmp_path):
             await MailCards(bot).view().children[0].callback(interaction)
             modal = interaction.response.send_modal.await_args.args[0]
             assert modal.revision == "now/1/xyz"
+            interaction.data={"custom_id":"inbox:open"}
+            fresh=Obj(author=bot.user,embeds=[card["embed"]],edit=AsyncMock())
+            channel.fetch_message=AsyncMock(return_value=fresh)
             await MailCards(bot).view().children[-1].callback(interaction)
             assert client.open_mail.await_count == 2
-            assert interaction.followup.send.await_args.kwargs["ephemeral"]
+            interaction.response.defer.assert_awaited_once_with()
+            interaction.followup.send.assert_not_awaited()
+            assert "private example" in fresh.edit.await_args.kwargs["embeds"][1].description
             client.open_mail.return_value["revision"]="later/2/later"
             await deliver(7,"later")
             await deliver(4,"older")
             partial.edit.assert_awaited_once()
             await bot.mail_cards.answered(runtime,guild,"abc","xyz")
             assert not (await store.mail_card("s","abc"))["answered"]
-            await bot.mail_cards.answered(runtime,guild,"abc","later")
+            await bot.mail_cards.answered(runtime,guild,"abc","later",body="Our reply")
             assert (await store.mail_card("s","abc"))["answered"]
             client.open_mail.return_value["revision"]="again/3/again"
+            fresh.embeds=partial.edit.await_args.kwargs["embeds"]
             await deliver(9,"again")
+            successor=fresh.edit.await_args.kwargs
+            assert successor["view"].children[0].url.endswith("/5/22/66")
+            assert successor["embeds"][0].fields[0].value=="Our reply"
             assert await store.mail_for_card("s",66) == "abc"
         finally:
             await store.close()
@@ -117,9 +126,14 @@ def test_reconcile_without_mail_content_or_duplicate_cards(tmp_path):
             client.inbox.assert_not_awaited()
             assert await store.mail_for_card("s",67) == "abc"
             signal["answered"]=True
+            client.open_mail.return_value.update(canReply=False,lastMemberId="xyz",archived=True)
+            client.open_mail.return_value["messages"].append(dict(mod=True,text="Checked and replied"))
             await cards.reconcile(rt,guild)
             await cards.reconcile(rt,guild)
             card.edit.assert_awaited_once()
+            data=card.edit.await_args.kwargs["embeds"][0]
+            assert "Closed" in data.description and "My post" in data.description
+            assert data.fields[0].value=="Checked and replied"
             assert (await store.mail_card("s","abc"))["answered"]
         finally:
             await store.close()
@@ -204,7 +218,9 @@ def test_action_plan_and_stale_guard():
         cards.refresh.assert_awaited_once()
         client.resolve_mail.return_value=dict(approved=True,sent=True,closed=False)
         result=await cards.apply_decision(runtime,None,"xyz",row,"restore","edited")
-        assert "unconfirmed" in result
+        assert result is None
+        assert "unconfirmed" in cards.answered.await_args.args[4]
+        assert cards.answered.await_args.kwargs["body"]=="edited"
         client.resolve_mail.assert_awaited_with("xyz","a/1/abc",close=True,body="edited",post="t3_abc")
         thread["revision"]="b/2/xyz"
         await cards.apply_decision(runtime,None,"xyz",row,"restore","edited")
@@ -212,4 +228,48 @@ def test_action_plan_and_stale_guard():
         history.append("2026 UTC - u/OtherMod: removelink [modlog]")
         await add_history(cards.bot.store,"a",thread)
         assert not plan_for(thread).post
+    asyncio.run(run())
+
+
+def test_prefilled_reply_updates_same_card_without_success_message():
+    from reddit_mod_from_discord.discord_ui.mail_cards import fingerprint
+    async def run():
+        card = Obj(id=123,author=Obj(id=41),edit=AsyncMock())
+        channel = Obj(get_partial_message=lambda _:card,permissions_for=lambda _:Obj(view_channel=False))
+        guild = Obj(id=5,default_role=1,get_channel=lambda _:channel)
+        authorize(guild,channel)
+        cfg = Obj(reddit_subreddit="examplesub",discord_mod_channel_id=11,discord_mail_channel_id=22,
+                  reddit_mod_accounts={42:"ExampleMod"})
+        thread = dict(id="abc",member="Guest",subject="Test",lastMemberId="xyz",
+                      messages=[dict(text="my question",mod=False)])
+        client = Obj(inbox=AsyncMock(),reply_to_mail=AsyncMock(return_value=True),open_mail=AsyncMock(return_value=thread))
+        rt = Obj(setup_id="s",settings=cfg,reddit=client,allowed_role_ids={10})
+        row = dict(answered=False,card=123,revision="a/1/xyz",event="xyz",suggestion="My draft",decision="reply/000")
+        store = Obj(mail_for_card=AsyncMock(return_value="abc"),mail_card=AsyncMock(return_value=row),
+                    mark_mail_answered=AsyncMock())
+        bot = Obj(store=store,user=card.author,_get_runtimes_for_guild=lambda _: [rt])
+        bot.mail_cards = cards = MailCards(bot)
+        i=Obj(guild_id=5,guild=guild,channel_id=22,message=card,user=Mock(spec=discord.Member,id=42,roles=[Obj(id=10)]),
+              response=AsyncMock(),followup=AsyncMock(),data={"custom_id":"inbox:reply"})
+        await cards.compose(i)
+        modal=i.response.send_modal.await_args.args[0]
+        assert modal.body.default=="My draft"
+        modal.body._value="My edited answer"
+        await modal.on_submit(i)
+        client.reply_to_mail.assert_awaited_once_with("abc","a/1/xyz","My edited answer")
+        data=card.edit.await_args.kwargs["embeds"][0]
+        assert "my question" in data.description and "Open" in data.description
+        assert data.fields[0].value=="My edited answer"
+        i.response.defer.assert_awaited_once_with()
+        i.followup.send.assert_not_awaited()
+        row["answered"]=True
+        await modal.on_submit(i)
+        assert client.reply_to_mail.await_count==1
+        assert i.followup.send.await_args.kwargs["ephemeral"]
+        row.update(answered=False,decision="t3_abc/000",suggestion="Restored")
+        await cards.compose(i)
+        assert not i.response.send_modal.await_args.args[0].body.default
+        tag=fingerprint("abc",row["revision"],row["suggestion"],row["decision"])
+        await cards.decide(i,"restore",tag)
+        assert i.response.send_modal.await_args.args[0].body.default=="Restored"
     asyncio.run(run())
