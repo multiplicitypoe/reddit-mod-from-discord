@@ -1202,8 +1202,7 @@ class RedditModBot(discord.Client):
         try:
             embeds, attachment = build_report_message(payload)
             edit_kwargs: dict[str, object] = {"embeds": embeds, "view": view}
-            if attachment is not None:
-                edit_kwargs["attachments"] = [attachment]
+            edit_kwargs["attachments"] = [attachment] if attachment else []
             await message.edit(**edit_kwargs)
         except discord.NotFound:
             try:

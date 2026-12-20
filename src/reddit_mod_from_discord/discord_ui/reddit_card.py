@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import functools
 import io
+import re
 import logging
 import time
 import zlib
@@ -73,7 +74,8 @@ _FLAG_ACCENT = "#B5312A"
 # landing on one by chance would look like a status signal it isn't.
 _AVATAR_COLORS = ["#0079D3", "#2B6CB0", "#7E53C1", "#6B46C1", "#FFB000", "#B5502F"]
 
-_FONT_DIR = "/app/assets/fonts/clarity-city"
+from pathlib import Path
+_FONT_DIR = Path(__file__).resolve().parents[3] / "assets/fonts/clarity-city"
 _FONT_PATHS = {
     "regular": f"{_FONT_DIR}/ClarityCity-Regular.ttf",
     "medium": f"{_FONT_DIR}/ClarityCity-Medium.ttf",
@@ -295,7 +297,7 @@ def _render_comment(payload: ReportViewPayload) -> bytes:
             ty += f_pbody.size + _s(5)
         cy = bubble_top + bubble_h + _s(14)
 
-    _draw_tracked(draw, (_PAD, cy), "REPORTED COMMENT", f_flag, _FLAG_ACCENT, tracking=1.2)
+    _draw_tracked(draw, (_PAD, cy), "COMMENT REVIEW" if payload.review_reason else "REPORTED COMMENT", f_flag, _FLAG_ACCENT, tracking=1.2)
     cy += f_flag.size + _s(6)
 
     box_top = cy
@@ -358,7 +360,10 @@ def _render_submission(payload: ReportViewPayload) -> bytes:
     domain = None
     snippet = (payload.snippet or "").strip()
     if snippet:
-        body_lines = _wrap(measure, snippet, f_body, inner_w)
+        body_lines = _wrap(measure, re.sub(r"(?m)^#{1,6}\s+", "", snippet), f_body, inner_w)
+        if len(body_lines)>6:
+            body_lines=body_lines[:6]
+            body_lines[-1]=body_lines[-1][:-3]+"…"
     else:
         is_link = bool(
             payload.link_url
@@ -408,6 +413,12 @@ def _render_submission(payload: ReportViewPayload) -> bytes:
 
     ty = box_top + box_pad
     text_x = _PAD + box_pad
+    stats = f"u/{payload.author or '[deleted]'}"
+    if payload.num_comments is not None:
+        stats += f" · {payload.num_comments} comments"
+    draw.text((text_x, ty), stats, font=f_stats, fill=_MUTED)
+
+    ty += f_stats.size + _s(10)
     for line in title_lines:
         draw.text((text_x, ty), line, font=f_title, fill=_INK)
         ty += f_title.size + _s(4)
@@ -425,11 +436,6 @@ def _render_submission(payload: ReportViewPayload) -> bytes:
         ty += _s(4)
 
     ty += _s(10)
-    stats = f"u/{payload.author or '[deleted]'}"
-    if payload.num_comments is not None:
-        stats += f" · {payload.num_comments} comments"
-    draw.text((text_x, ty), stats, font=f_stats, fill=_MUTED)
-
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return buf.getvalue()

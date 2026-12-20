@@ -60,15 +60,25 @@ async def digest(runtime, store, now: float) -> str:
             await asyncio.sleep(0.5)
         checked += 1
         try:
-            state = await runtime.reddit.refresh_state(name)
+            read=getattr(runtime.reddit,"review_state",None) or runtime.reddit.refresh_state
+            state = await read(name)
         except Exception:
             failed += 1
             continue
         if state.get("approved") or state.get("removed_by_category") not in {"automod_filtered", "reddit"}:
             continue
-        lines.append(f"<t:{stamp}:R> · {label} · <https://redd.it/{name[3:]}>")
+        title=discord.utils.escape_markdown(" ".join((state.get("title") or "Review post").split())[:72])
+        title=title.replace("@","@\u200b").replace("]","").replace("[","")
+        url=f"https://redd.it/{name[3:]}"
+        channel,mid,handled=await store.get_alert_message(name,runtime.setup_id)
+        if mid and not handled and channel==getattr(runtime.settings,"discord_mod_channel_id",None):
+            url=f"https://discord.com/channels/{runtime.guild_id}/{channel}/{mid}"
+        line=f"[{title}]({url}) · {label} · <t:{stamp}:R>"
+        if sum(map(len,lines))+len(line)>1660:
+            break
+        lines.append(line)
     summary = f"**Recent holds in r/{runtime.settings.reddit_subreddit}** · 15 minutes to 24 hours ago"
-    status = f"Checked {checked} candidates from the local log, {failed} unavailable. See the full queue on Reddit."
+    status = f"Checked {checked} candidates from the local log, {failed} unavailable. Titles open the active card when available."
     return "\n".join([summary, *lines, status])
 
 

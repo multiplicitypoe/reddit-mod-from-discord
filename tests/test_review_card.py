@@ -112,7 +112,7 @@ def test_one_full_card_for_hold_and_reports(tmp_path):
             assert await bot._poll_once(guild, rt, scheduled=True) == 1
             kw = channel.send.await_args.kwargs
             assert kw["silent"] and kw["view"].children
-            assert any(field.name=="Why this came up" for e in kw["embeds"] for field in e.fields)
+            assert any(field.name=="Suggested action" for e in kw["embeds"] for field in e.fields)
             assert not any(field.name.startswith("Report reasons") for e in kw["embeds"] for field in e.fields)
             saved = ReportViewPayload.from_dict((await bot.store.get_view(123)).payload)
             assert saved.review_reason and saved.title==raw["title"] and saved.snippet==raw["body"]
