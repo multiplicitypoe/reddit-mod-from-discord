@@ -163,6 +163,10 @@ def test_plan_for_appeal_uses_the_date_and_an_existing_decision():
         dict(mod=False,text="Can you clarify?")])
     plan=plan_for(thread)
     assert plan.close and not plan.post and "Feb 28, 2091" in plan.draft
+    thread["messages"][0]["text"]="We cannot unban you yet. Appeal again in six months."
+    assert plan_for(thread).close
+    thread["messages"][0]["text"]="We cannot unban you. Please request it again in six months."
+    assert plan_for(thread).close
     thread["messages"][0]["text"]="Your appeal is pending."
     assert not plan_for(dict(thread,subject="Example")).close
 
