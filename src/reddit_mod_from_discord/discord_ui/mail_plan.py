@@ -23,7 +23,7 @@ def appeal(thread):
         return None
     text = prior["text"].casefold()
     if not (re.search(r"can(?:'|’)t unban|cannot unban", text)
-            and re.search(r"(?:request|appeal) again in (?:6|six) months", text)):
+            and re.search(r"(?:request|appeal)(?: it)? again in (?:6|six) months", text)):
         return None
     try:
         when = datetime.fromisoformat(prior["date"])
