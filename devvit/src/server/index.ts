@@ -1,3 +1,4 @@
+import {recordDiscussion, reviewQueue, type Event} from './discussion.ts'
 import type {IncomingMessage, ServerResponse} from 'node:http'
 import {context, createServer, getServerPort, reddit, redis} from '@devvit/web/server'
 import {onCommentReport, onPostReport, onIncomingMail, reasonsKey} from './reports.ts'
@@ -21,6 +22,10 @@ const server = createServer(async (req, res) => {
   try {
     if (req.method !== 'POST') return send(res, 404, {error: 'not found'})
     switch (req.url) {
+      case '/internal/triggers/on-mod-action': {
+        await recordDiscussion(await readJson(req) as Event)
+        return send(res, 200, {status:'success'})
+      }
       case '/internal/triggers/on-mod-mail': {
         const event = (await readJson(req)) as Parameters<typeof onIncomingMail>[0]
         const result = await onIncomingMail(event, context.subredditName!)
@@ -40,6 +45,7 @@ const server = createServer(async (req, res) => {
       case '/external/rpc': {
         const body = await readJson(req)
         const op = (body as {op?: unknown})?.op
+        if (op === 'reviewQueue') return send(res, 200, await reviewQueue(context.subredditName!))
         try {
           const result = await handleRpc(body, reddit as unknown as RedditLike, context.subredditName!, id => redis.hGetAll(reasonsKey(id)),
             async key => Boolean(await redis.set(key, '1', {nx:true, expiration:new Date(Date.now() + 86400000)})))

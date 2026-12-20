@@ -188,7 +188,7 @@ class DevvitRedditService:
         return raw
 
     async def review_attention(self) -> dict[str, Any] | None:
-        return await self._feedback_page("review_attention")
+        return await self._call("reviewQueue")
 
     async def feedback_topics(self) -> dict[str, Any] | None:
         return await self._feedback_page("feedback_topics")
