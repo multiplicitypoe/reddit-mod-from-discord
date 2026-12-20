@@ -46,6 +46,7 @@ export type PostLike = {
   addRemovalNote(o: {reasonId: string; modNote?: string}): Promise<void>
 }
 export type CommentLike = {
+  bannedAtUtc?: number
   edited?: boolean
   id: string; subredditName: string; authorName: string; permalink: string; body: string; createdAt: Date
   numReports: number; userReportReasons: string[]; modReports: Report[]; parentId: string; postId: string
