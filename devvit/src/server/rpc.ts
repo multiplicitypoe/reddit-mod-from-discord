@@ -31,6 +31,7 @@ export type RawItem = {
 
 type Report = {reason: string; author: string}
 export type PostLike = {
+  crosspostParentId?: string | undefined
   id: string; subredditName: string; authorName: string; permalink: string; title: string
   body?: string | undefined; url: string; thumbnail?: {url: string} | undefined; createdAt: Date
   numberOfComments: number; numberOfReports: number; userReportReasons: string[]; modReports: Report[]
@@ -143,7 +144,7 @@ export function rawPost(p: PostLike): RawItem {
     is_self: isSelf, num_comments: p.numberOfComments, num_reports: p.numberOfReports,
     user_reports: p.userReportReasons, mod_reports: p.modReports.map(r => [r.reason, r.author]),
     created_utc: secs(p.createdAt), locked: p.locked, ignore_reports: p.ignoringReports,
-    removed: p.removed || p.spam, approved: p.approved, parent_id: null,
+    removed: p.removed || p.spam, approved: p.approved, parent_id: p.crosspostParentId ?? null,
     ...(p.removedByCategory ? {removed_by_category: p.removedByCategory} : {}),
   }
 }

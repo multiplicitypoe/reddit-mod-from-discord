@@ -162,3 +162,10 @@ test('a feedback request goes on a mod-only page, for mods who can edit the wiki
   await assert.rejects(rpc('feedbackRequest', {id: 'r3', action: 'delete'}), (e: RpcError) => e.status === 400)
   await assert.rejects(raw('feedbackRequest', {id: 'r4', action: 'draft', actingMod: 'Carol_Example'}), (e: RpcError) => e.status === 403)
 })
+
+test('crossposts retain their parent without reading another community',async()=>{
+  const {rpc,posts}=fakes()
+  posts.t3_p1!.crosspostParentId='t3_parent'
+  const {item}=await rpc('state',{id:'t3_p1'}) as {item:{parent_id:string}}
+  assert.equal(item.parent_id,'t3_parent')
+})

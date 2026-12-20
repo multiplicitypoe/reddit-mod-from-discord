@@ -231,3 +231,13 @@ def test_mail_passes_actor_and_does_not_resend_on_rate_limit():
                               "mailReply": (429, {"error":"busy"})})
     assert len(calls) == 3
     assert all(args["actingMod"] == "Erin_Example" and args["subreddit"] == "examplesub" for args in (call["args"] for call in calls))
+
+
+def test_crosspost_preview_links_to_the_source_but_actions_stay_local():
+    from reddit_mod_from_discord.discord_ui.report_view import build_report_embed
+    from reddit_mod_from_discord.models import ReportViewPayload
+    items,_=run(lambda s:s.fetch_reports(),{"reports":(200,{"items":[dict(POST,parent_id="t3_xyz")]})})
+    payload=ReportViewPayload.from_reported_item(items[0])
+    embed=build_report_embed(payload,has_card=True)
+    assert "Crosspost" in embed.description and "/comments/xyz/" in embed.description
+    assert payload.fullname==POST["name"] and embed.url==payload.permalink

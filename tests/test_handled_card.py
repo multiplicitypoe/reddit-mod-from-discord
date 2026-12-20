@@ -274,3 +274,52 @@ def test_new_report_keeps_controls_until_a_new_decision(tmp_path, monkeypatch):
             await bot.store.close()
 
     asyncio.run(run())
+
+
+def test_reason_menu_reopens_after_restart_without_replaying_selection():
+    from types import SimpleNamespace as Obj
+    from unittest.mock import AsyncMock, Mock
+    from reddit_mod_from_discord.bot import RedditModBot
+    from reddit_mod_from_discord.discord_ui.report_view import (
+        MessageRef, RemovalReasonPickerView, RemovalMessageModal, _open_menus, expired_menu
+    )
+    from reddit_mod_from_discord.removal_reasons import RemovalReasonSet, RemovalReason
+
+    async def run():
+        p = payload(setup_id="example")
+        ref = MessageRef(123,456,789)
+        reasons = RemovalReasonSet("toolbox_wiki","","",[RemovalReason("1","Example","Example",True,True)])
+        store=AsyncMock()
+        store.get_view.return_value=Obj(payload=p.to_dict(),guild_id=789,channel_id=456)
+        service=AsyncMock()
+        service.fetch_removal_reasons.return_value=reasons
+        runtime=Obj(guild_id=789,settings=Obj(discord_mod_channel_id=456),allowed_role_ids={1},reddit=service)
+        bot=Obj(settings=Obj(demo_mode=False),store=store,_runtimes={"example":runtime})
+        view=ReportView(p,store,service,{1})
+        picker=RemovalReasonPickerView(report_view=view,message_ref=ref,reason_set=reasons,reasons=reasons.reasons)
+        assert p.title in picker.build_embed().description
+        modal=RemovalMessageModal(view,ref)
+        assert len(set(c.custom_id for c in picker.children))==len(picker.children)
+        user=Mock(spec=discord.Member)
+        user.guild_permissions=discord.Permissions.none()
+        user.roles=[Obj(id=1)]
+        response=Obj(defer=AsyncMock(),is_done=lambda:False)
+        for control in [picker.select, picker.next_button, modal]:
+            i=Obj(data={"custom_id":control.custom_id},response=response,user=user,guild_id=789,channel_id=456,
+                  edit_original_response=AsyncMock())
+            assert expired_menu(i) is None
+            _open_menus.pop(control.custom_id)
+            assert expired_menu(i)==123
+            await RedditModBot.on_interaction(bot,i)
+            fresh=i.edit_original_response.await_args.kwargs['view']
+            assert fresh.selected_index is None and fresh.open_button.disabled
+        user.roles=[]
+        await RedditModBot.on_interaction(bot,i)
+        assert "view" not in i.edit_original_response.await_args.kwargs
+        user.roles=[Obj(id=1)]
+        store.get_view.return_value.payload["handled"]=True
+        await RedditModBot.on_interaction(bot,i)
+        assert "already handled" in i.edit_original_response.await_args.kwargs["content"]
+        service.send_removal_message.assert_not_awaited()
+        service.remove_item.assert_not_awaited()
+    asyncio.run(run())
