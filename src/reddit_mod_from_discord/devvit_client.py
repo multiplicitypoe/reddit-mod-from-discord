@@ -297,8 +297,9 @@ class DevvitRedditService:
     async def inbox(self, *, appeals: bool) -> dict[str, Any]:
         return await self._call("mailList", subreddit=self.settings.reddit_subreddit, appeals=appeals)
 
-    async def open_mail(self, conversation: str) -> dict[str, Any]:
-        return await self._call("mailOpen", subreddit=self.settings.reddit_subreddit, id=conversation)
+    async def open_mail(self, conversation: str, *, before: int | None = None) -> dict[str, Any]:
+        return await self._call("mailOpen", subreddit=self.settings.reddit_subreddit, id=conversation,
+                                **({"before": before} if before else {}))
 
     async def reply_to_mail(self, conversation: str, revision: str, body: str) -> bool:
         result = await self._call("mailReply", subreddit=self.settings.reddit_subreddit,

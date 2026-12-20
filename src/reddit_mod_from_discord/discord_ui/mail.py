@@ -12,7 +12,7 @@ from reddit_mod_from_discord.acting import acting_discord_user
 from reddit_mod_from_discord.discord_ui.held import _ACTION
 
 DENIED = "You need the configured mod channel, a mod role and a linked Reddit account with mail permission."
-UNCERTAIN = "Reply unconfirmed. Check the thread in Reddit before trying again."
+UNCERTAIN = "Couldn’t confirm delivery. Open Conversation here and check the latest message before retrying."
 PRIVATE = dict(ephemeral=True, allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True)
 
 
@@ -34,25 +34,6 @@ def plain(value: str) -> str:
     # Keep quoted user content separate from controls. Disable link previews and pings.
     text = re.sub(r"[\x00-\x09\x0b-\x1f\u202a-\u202e\u2066-\u2069]", "", value)
     return discord.utils.escape_markdown(text.replace("@", "@\u200b").replace("<", "‹"), ignore_links=False)
-
-
-def render(sub, thread):
-    parts = [f"r/{sub} • u/{plain(thread['member'])} • {plain(thread['subject'] or '(no subject)')[:200]}"]
-    for item in thread.get("context", []):
-        how = "Member link" if item["linked"] else "Possible match"
-        kind = "post" if item["id"].startswith("t3_") else "comment"
-        label = " ".join(plain(item["label"]).split())[:74]
-        parts.append(f'{how} ({kind}, {item["status"]}){item.get("history", "")}\n> {label}')
-    room = 1800 - sum(len(p) + 2 for p in parts)
-    messages = []
-    for m in reversed(thread["messages"]):
-        text = plain(m["text"]).replace("\n", "\n> ")
-        line = ("Mod team" if m["mod"] else "Member") + "\n> " + text
-        if room < 100:
-            break
-        messages.append(line if len(line) <= room else line[:room - 1] + "…")
-        room -= len(messages[-1]) + 2
-    return "\n\n".join(parts + list(reversed(messages)))
 
 
 async def add_history(store, setup: str, thread: dict) -> None:
@@ -149,9 +130,15 @@ async def dispatch(bot, interaction, sub: str, owner: int, *, appeals=False, con
             view = None
         elif conversation:
             thread = await runtime.reddit.open_mail(conversation)
+            while thread.get("before"):
+                earlier = await runtime.reddit.open_mail(conversation, before=thread["before"])
+                if earlier["revision"] != thread["revision"] or (earlier.get("before") or 0) >= thread["before"]:
+                    raise ValueError("conversation changed")
+                thread["messages"][:0] = earlier["messages"]
+                thread["before"] = earlier.get("before")
             if thread.get("context"):
                 await add_history(bot.store, runtime.setup_id, thread)
-            text = render(sub, thread)
+            text = conversation_pages(thread)[-1]
             view = thread_view(bot, sub, owner, thread)
         else:
             items = (await runtime.reddit.inbox(appeals=appeals))["items"]
@@ -160,11 +147,29 @@ async def dispatch(bot, interaction, sub: str, owner: int, *, appeals=False, con
             view = inbox_view(bot, sub, owner, items) if items else None
     except Exception:
         # Never log private bodies or exception payloads from the mail API.
-        text = UNCERTAIN if reply is not None else "Mail unavailable. Check access or open the thread in Reddit."
+        text = UNCERTAIN if reply is not None else "Mail unavailable. Check your role or reopen Conversation to retry."
         view = None
     finally:
         acting_discord_user.reset(token)
     await interaction.followup.send(text, **({"view": view} if view else {}), **PRIVATE)
+
+
+def conversation_pages(thread):
+    header = "u/" + plain(thread["member"]) + " • " + plain(thread["subject"] or "(no subject)")[:180]
+    pages = [""]
+    for item in thread.get("context", []):
+        source = "Linked" if item["linked"] else "Possible match"
+        pages[0] += f'{source} • {item["status"]}{item.get("history","")}\n{plain(item["label"])[:200]}\n'
+    for message in thread["messages"]:
+        label = "Mod team" if message["mod"] else "Member"
+        text = plain(message["text"]) or "(empty)"
+        while text:
+            line = f"\n**{label}**\n" + text[:1450] + "\n"
+            if len(pages[-1]) + len(line) > 1550:
+                pages.append("")
+            pages[-1] += line
+            text = text[1450:]
+    return [f"{header} • {i}/{len(pages)}\n{body}" for i, body in enumerate(pages, 1)]
 
 
 def inbox_view(bot, sub, owner, items):
@@ -184,12 +189,25 @@ def inbox_view(bot, sub, owner, items):
 def thread_view(bot, sub, owner, thread):
     view = discord.ui.View(timeout=300)
     cid = thread["id"]
-    view.add_item(discord.ui.Button(label="Full thread in Reddit", url=f"https://mod.reddit.com/mail/all/{cid}"))
-    for number, item in enumerate(thread.get("context", [])[:2], 1):
-        match = re.fullmatch(r"t3_([a-z0-9]+)", item["id"])
-        if match:
-            title = "Linked post" if item["linked"] else "Possible post"
-            view.add_item(discord.ui.Button(label=f"{title} {number}", url=f"https://www.reddit.com/comments/{match[1]}/"))
+    pages = conversation_pages(thread)
+    if len(pages) > 1:
+        for step, label in [(-1, "Earlier"), (1, "Later")]:
+            button = discord.ui.Button(label=label, style=discord.ButtonStyle.secondary, row=1)
+            button.disabled = step > 0
+
+            async def navigate(interaction, step=step):
+                if not resolve(bot, interaction, sub, owner):
+                    await interaction.response.send_message(DENIED, ephemeral=True)
+                    return
+                view.page = max(0, min(view.page + step, len(pages)-1))
+                for child in view.children:
+                    if child.label in ("Earlier", "Later"):
+                        child.disabled = view.page == (0 if child.label=="Earlier" else len(pages)-1)
+                await interaction.response.edit_message(content=pages[view.page], view=view,
+                                                        allowed_mentions=discord.AllowedMentions.none())
+            button.callback = navigate
+            view.add_item(button)
+        view.page = len(pages)-1
     if thread["canReply"] and thread["messages"]:
         revision = thread["revision"]
 

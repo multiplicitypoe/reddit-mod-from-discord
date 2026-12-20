@@ -10,6 +10,13 @@ from reddit_mod_from_discord.discord_ui.mail_cards import MailCards
 from reddit_mod_from_discord.store import BotStore
 
 
+def authorize(guild, channel):
+    guild.owner_id = 42
+    guild.fetch_member = AsyncMock(return_value=Obj(roles=[Obj(id=10)]))
+    channel._overwrites = [Obj(id=41,allow=1024,is_role=lambda:False)]
+
+
+
 def test_incoming_card_lifecycle(tmp_path):
     async def run():
         store = BotStore(str(tmp_path / "mail.db"))
@@ -28,6 +35,7 @@ def test_incoming_card_lifecycle(tmp_path):
             bot = Obj(user=Obj(id=41),_get_runtimes_for_guild=lambda i: [runtime],store=store,
                       _delete_webhook_message=AsyncMock(),_devvit_webhook_ids=lambda:{45})
             guild = Obj(id=5,default_role=1,get_channel=lambda i:channel if i==22 else None)
+            authorize(guild,channel)
             bot.mail_cards=MailCards(bot)
 
             async def deliver(idx,event,webhook=45,sub="examplesub"):
@@ -46,19 +54,25 @@ def test_incoming_card_lifecycle(tmp_path):
             channel.send.assert_awaited_once()
             card=channel.send.await_args.kwargs
             assert card["silent"] and card["view"].is_persistent()
-            assert "abc" not in str(card["embed"].to_dict())
-            client.open_mail.assert_not_awaited()
+            assert "private example" in card["embed"].description
+            assert [b.label for b in card["view"].children] == ["Reply","Conversation"]
+            client.open_mail.assert_awaited_once_with("abc")
             assert await store.mail_for_card("other",65) is None
             assert await store.mail_for_card("s",65) == "abc"
             interaction = Obj(guild_id=5,channel_id=22,message=Obj(id=65,author=bot.user),
                               user=Mock(spec=discord.Member,id=42,roles=[]),
-                              response=AsyncMock(),followup=AsyncMock())
-            await MailCards(bot).view().children[0].callback(interaction)
-            client.open_mail.assert_not_awaited()
-            interaction.user.roles=[Obj(id=10)]
+                              response=AsyncMock(),followup=AsyncMock(),data={"custom_id":"inbox:reply"})
             await MailCards(bot).view().children[0].callback(interaction)
             client.open_mail.assert_awaited_once_with("abc")
+            interaction.response.send_modal.assert_not_awaited()
+            interaction.user.roles=[Obj(id=10)]
+            await MailCards(bot).view().children[0].callback(interaction)
+            modal = interaction.response.send_modal.await_args.args[0]
+            assert modal.revision == "now/1/xyz"
+            await MailCards(bot).view().children[-1].callback(interaction)
+            assert client.open_mail.await_count == 2
             assert interaction.followup.send.await_args.kwargs["ephemeral"]
+            client.open_mail.return_value["revision"]="later/2/later"
             await deliver(7,"later")
             await deliver(4,"older")
             partial.edit.assert_awaited_once()
@@ -66,6 +80,7 @@ def test_incoming_card_lifecycle(tmp_path):
             assert not (await store.mail_card("s","abc"))["answered"]
             await bot.mail_cards.answered(runtime,guild,"abc","later")
             assert (await store.mail_card("s","abc"))["answered"]
+            client.open_mail.return_value["revision"]="again/3/again"
             await deliver(9,"again")
             assert await store.mail_for_card("s",66) == "abc"
         finally:
@@ -87,7 +102,14 @@ def test_reconcile_without_mail_content_or_duplicate_cards(tmp_path):
             signal = dict(cid="abc",event="xyz",at=int(time.time()*1000)-120000,answered=False)
             client = Obj(inbox=AsyncMock(),mail_signals=AsyncMock(return_value=[signal,dict(signal,cid="old",at=1)]))
             rt = Obj(setup_id="s",settings=cfg,reddit=client,allowed_role_ids={10})
-            cards = MailCards(Obj(store=store))
+            authorize(guild, channel)
+            client.open_mail=AsyncMock(return_value=dict(id="abc",member="Guest",subject="test",canReply=True,
+                revision="v/1/xyz",messages=[dict(text="My post was removed",mod=False)],single=True))
+            cards = MailCards(Obj(store=store,user=Obj(id=41)))
+            channel._overwrites.append(Obj(id=99,allow=1024,is_role=lambda:False))
+            await cards.reconcile(rt,guild)
+            client.open_mail.assert_not_awaited()
+            channel._overwrites.pop()
             await cards.reconcile(rt,guild)
             await cards.reconcile(rt,guild)
             channel.send.assert_awaited_once()
@@ -102,3 +124,15 @@ def test_reconcile_without_mail_content_or_duplicate_cards(tmp_path):
         finally:
             await store.close()
     asyncio.run(run())
+
+
+def test_embed_mentions_and_suggestion():
+    from reddit_mod_from_discord.discord_ui.mail_cards import inbox_embed
+    thread = dict(subject="Post", member="Guest", single=True, canReply=True,
+                  messages=[dict(mod=False,text="@everyone my post was removed")])
+    embed, draft = inbox_embed("example",thread,datetime.now(timezone.utc))
+    assert "@everyone" not in embed.description
+    assert draft and embed.fields[-1].value == draft
+    thread["messages"][0]["text"]="a"*7000
+    embed, draft = inbox_embed("example",thread,datetime.now(timezone.utc))
+    assert draft is None and len(embed.description)<4096

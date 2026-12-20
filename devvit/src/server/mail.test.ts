@@ -98,3 +98,15 @@ test('mail reconciliation only returns recent local event IDs and excludes notes
   Object.assign(thread.messages.one,{isInternal:false,author:{isMod:true}})
   assert.equal((await check()).items[0]?.answered,true)
 })
+
+test('older inbox pages omit internal notes and preserve long messages', async () => {
+  const {run, thread} = harness()
+  for (let n=3;n<=9;n++) Object.assign(thread.messages, {[n]:{id:String(n),date:String(n),body:'x'.repeat(4100)}})
+  const last=await run('mailOpen') as {before:number;messages:unknown[]}
+  assert.equal(last.before,2)
+  assert.equal(last.messages.length,6)
+  const first=await run('mailOpen',{before:last.before}) as {before?:number;messages:{text:string}[]}
+  assert.equal(first.before,undefined)
+  assert.deepEqual(first.messages.map(m=>m.text.length),[5,4100])
+  await assert.rejects(run('mailOpen',{before:-1}))
+})

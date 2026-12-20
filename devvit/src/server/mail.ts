@@ -50,10 +50,14 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
   const checked = context.filter(item => item.linked).map(item => item.id + ':' + item.status)
   const current = checked.length ? revision + '/' + checked.join(',') : revision
   if (op === 'mailOpen') {
-    const messages = all.filter(m => !m.isInternal).slice(-6).map(m => ({
-      mod: !!m.author?.isMod, date:m.date, text:(m.bodyMarkdown || m.body || '').slice(0, 4000)
+    const visible = all.filter(m => !m.isInternal)
+    const end = a.before ?? visible.length
+    if (typeof end !== 'number' || !Number.isInteger(end) || end < 0 || end > visible.length) throw new MailError()
+    const start = Math.max(0, end-6)
+    const messages = visible.slice(start,end).map(m => ({
+      mod: !!m.author?.isMod, date:m.date, text:m.bodyMarkdown || m.body || ''
     }))
-    return {id,subject:t.subject,member:sender,revision:current,canReply,messages,context,
+    return {id,subject:t.subject,member:sender,revision:current,canReply,messages,context,...(start ? {before:start} : {}),
       single:all.length === 1 && t.state !== 'Appeals'}
   }
   if (op !== 'mailReply' || !canReply || !claim || current !== a.revision ||

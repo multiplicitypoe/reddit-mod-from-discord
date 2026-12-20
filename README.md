@@ -138,9 +138,11 @@ A single linked post can get an editable reply about its approved or filtered st
 
 Set `discord_mail_channel_id` for each community to a private text channel accessible to the bot and moderator role. Leave it unset to disable cards. The Devvit app uses the configured Discord webhook and bot ID to pass along new member events. The relay accepts these only from its configured webhooks.
 
-The card shows the community and a **Read and reply** button. The member, subject, messages and any suggested reply are only shown privately after checking access. A burst of messages updates one card. Replies sent through the bot mark the card answered. New member mail brings the conversation back. A check at startup and about every ten minutes catches missed alerts and direct replies for recent member mail. It compares message IDs from the last hour. Older cards can go stale. The current state in Reddit determines whether you can reply.
+The private channel shows the subject, member, recent messages, possible matching items and any suggested reply. **Reply** opens a blank form and **Edit suggestion** opens an editable draft. Submitting sends the message as the mod team. **Conversation** reads older messages in Discord. Internal notes stay on Reddit. Replies check the acting moderator and the conversation again before sending.
 
-The relay keeps the latest card and event IDs for each conversation for up to 30 days, pruning on arrival. It does not copy the inbox to disk. Use the inbox command for older mail or messages missed while the relay was offline.
+The linked server owner must have a moderator role and Reddit mail permission for background reads. Keep channel visibility limited to configured moderator roles, linked moderators and the relay bot. The relay checks explicit grants before posting. Server administrators can always see private channels. A burst of messages updates one card. A check every ten minutes catches missed alerts and direct replies to recent mail.
+
+The relay stores IDs, revision and any canned suggestion for up to 30 days. The displayed messages stay in Discord until edited or removed.
 
 ### Post review cards
 
