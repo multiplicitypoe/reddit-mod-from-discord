@@ -3,7 +3,7 @@ import type {ConversationUserData} from '@devvit/reddit'
 import type {CommentLike, PostLike, RedditLike} from './rpc.ts'
 
 export type Lookup = (id: string) => Promise<PostLike | CommentLike>
-type Item = {id: string; linked: boolean; label: string; status: string; excerpt?:string; path?:string; restorable?:boolean; notice?:string; noticePath?:string; edited?:boolean; contentHash?:string}
+type Item = {id: string; linked: boolean; differentAuthor?:boolean; label: string; status: string; excerpt?:string; path?:string; restorable?:boolean; notice?:string; noticePath?:string; edited?:boolean; contentHash?:string}
 
 // Parse only canonical permalinks. Never follow a URL supplied in modmail.
 function fromLink(link: string, sub: string): string | undefined {
@@ -70,7 +70,11 @@ export async function mailContext(
         if ('title' in item || item.id!==notice.parentId || item.postId!==notice.postId) continue
       }
       if (results.some(x=>x.id===item.id) || item.subredditName.toLowerCase() !== sub.toLowerCase() ||
-          !item.authorName || item.authorName.toLowerCase() !== sender.toLowerCase()) continue
+          !item.authorName || item.authorName === '[deleted]') continue
+      const differentAuthor = item.authorName.toLowerCase() !== sender.toLowerCase()
+      // A member may use a second account to ask about a specific post. Show
+      // the link as context, never use it as evidence of account ownership.
+      if (differentAuthor && (!linked || !('title' in item) || notice || item.id!==id)) continue
       const category = 'removedByCategory' in item && item.removedByCategory
       const status = category === 'automod_filtered' ? 'filtered' : category || item.removed || item.spam || ('bannedAtUtc' in item && item.bannedAtUtc && !item.approved) ?
         'removed' : item.locked ? 'locked' : item.approved ? 'approved' : 'no removal shown'
@@ -85,7 +89,8 @@ export async function mailContext(
       }
       if ('title' in item && (item.edited || (item.body?.length??0)>1300)) detail.contentHash=postDigest(item)
       if (item.edited) detail.edited=true
-      if ((!linked || (ids.size===1 && links.every(x=>fromLink(x.replace(/[.,!]+$/, ''),sub)))) && ('title' in item ? canRestore(item) :
+      if (differentAuthor) detail.differentAuthor=true
+      if (!differentAuthor && (!linked || (ids.size===1 && links.every(x=>fromLink(x.replace(/[.,!]+$/, ''),sub)))) && ('title' in item ? canRestore(item) :
           linked && canRestoreComment(item) && detail.path)) detail.restorable=true
       results.push(detail)
     } catch {

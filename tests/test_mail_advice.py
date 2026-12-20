@@ -185,3 +185,14 @@ def test_only_promote_close_when_member_is_done():
     assert not m.choose(t,proposal,dict(checks,acknowledged=.6)).archive_first
     t["messages"][-1]["text"]+=" Can you help with another issue?"
     assert not m.choose(t,proposal,checks).archive_first
+
+
+def test_link_from_other_account_is_context_not_authority():
+    t=sample()
+    t["context"][0].update(linked=True,differentAuthor=True)
+    facts=m.evidence(t,[])
+    assert facts["items"][0]["different_author"]
+    assert facts["items"][0]["excerpt"]
+    assert "restore" not in facts["allowed"]
+    assert not m.eligible_item(t)
+    assert not m.plan_for(t).draft

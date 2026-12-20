@@ -106,6 +106,8 @@ def inbox_embed(sub, thread, created, plan=None):
         data.add_field(name="Appeal context",value=" · ".join(details)+("\nRecent log • "+" · ".join(recent) if recent else ""),inline=False)
     for item in thread.get("context", [])[:2]:
         how = "Linked" if item["linked"] else "Possible match"
+        if item.get("differentAuthor"):
+            how = "Linked post · different account"
         post = item["id"].startswith("t3_")
         label = plain(item["label"])[:300] or "Read item"
         if post and re.fullmatch("t3_[a-z0-9]+",item["id"]):

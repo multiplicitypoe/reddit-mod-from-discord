@@ -29,6 +29,11 @@ If an automated filter plainly misread the only matching item and restore is all
 even when they just asked why. A reply alone won't put the item back. Look at the notice and its parent.
 For a lock explain only the documented reason. Do not infer the reason from the title or reports.
 Consider the latest request, previous moderator decisions, facts in the post or comment, parent and filter.
+An explicit post link can point to another account. You may answer a public rule question about
+the linked content but never confirm who owns it, expose account history, or grant a request on its behalf.
+If a tool already names a similar tool and compares features, acknowledge that. Distinguish admitting
+AI assistance from explaining how it was used and what the author did personally. Only ask for the gap.
+Never ask for the title, link or post text again when already present. Don't guess why Reddit filtered it.
 Ordinary criticism of a game, company or moderation policy is allowed. Distinguish criticism from personal
 attacks. Check what a filter actually matched. A tip can be phrased as a question. A build discussion
 can mention value without seeking a valuation. Do not assume the filter or the member is right.
@@ -95,6 +100,7 @@ def evidence(thread, rules):
     for item in thread.get("context",[])[:2]:
         items.append(dict(kind="post" if item["id"].startswith("t3_") else "comment",
                           match="linked" if item["linked"] else "inferred",status=item["status"],
+                          different_author=bool(item.get("differentAuthor")),
                           title_or_comment=clean(item["label"]),excerpt=clean(item.get("excerpt"),1300),
                           parent=clean(item.get("parent")),filter=clean(item.get("filter"),180),
                           notice=clean(item.get("notice"),300),history=clean(item.get("history"),180)))
