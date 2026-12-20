@@ -44,6 +44,12 @@
       }
     },
     "subreddit": {
+      "routineReplies": {
+        "type": "boolean",
+        "label": "Reply to routine modmail",
+        "helpText": "Up to five replies per day. Only directions to the pinned Questions Thread or requests for a missing link on a new conversation. Leave off to count matches without sending.",
+        "defaultValue": false
+      },
       "postReportThreshold": {
         "type": "number",
         "label": "Reports before a post is sent",

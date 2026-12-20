@@ -5,9 +5,9 @@ type Mail = Pick<RedditClient['modMail'], 'getConversations' | 'getConversation'
 export type Claim = (key: string) => Promise<boolean>
 export type MailAPI = Mail
 // The SDK currently spreads the wire object, which uses owner rather than subreddit.
-type Thread = ConversationData & {owner?: {displayName?: string}; isRepliable?: boolean}
+export type Thread = ConversationData & {owner?: {displayName?: string}; isRepliable?: boolean}
 
-function allowed(t: Thread, sub: string) {
+export function allowed(t: Thread, sub: string) {
   const owners = [t.subreddit?.displayName, t.owner?.displayName].filter(Boolean)
   return t.conversationType === 'sr_user' && owners.length && owners.every(o => o!.toLowerCase() === sub.toLowerCase()) &&
     t.id && /^[a-z0-9]+$/i.test(t.id) && !t.isInternal && !t.isAuto &&

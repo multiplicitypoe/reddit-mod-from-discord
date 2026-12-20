@@ -147,3 +147,7 @@ The relay keeps the latest card and event IDs for each conversation for up to 30
 Set `held_digest` to true for a Devvit setup with a private mod channel and moderator roles. Posts still filtered after 15 minutes get regular cards with the reason for review, post preview and the usual controls. A busy discussion with recent removals can surface a specific unresolved comment with two reports and a link to the exchange. Earlier removals alone never generate a card for the parent post. Reports on the same post use the same card. The bot never counts a filter or a discussion check as a user report.
 
 Each scheduled poll adds up to two silent review cards per setup. The bot checks the current state first and skips the historical backlog. Report thresholds for the normal feed are unchanged.
+
+### Routine replies
+
+The optional **Reply to routine modmail** setting defaults to off. In that mode the app logs only a result label for new routed conversations. Turning it on allows up to five replies per UTC day per community. It can link a fresh Questions Thread pinned by AutoModerator or ask for a missing link when a member asks only about a removal and there are no recent items to check. The app never archives the conversation. If a write times out, check Reddit before following up. Automatic and manual replies share a 24-hour lock on the last message.
