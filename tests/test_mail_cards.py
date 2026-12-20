@@ -309,19 +309,27 @@ def test_archive_and_ordinary_reply_choices():
         cards.answered=AsyncMock(return_value=True)
         i=Obj(guild_id=5,guild=Obj(),channel_id=22,message=Obj(id=22,author=bot.user),
               user=Mock(spec=discord.Member,id=42,roles=[Obj(id=10)]),response=AsyncMock(),followup=AsyncMock())
+        client.resolve_mail.return_value=dict(closed=True,sent=False)
         await cards.decide(i,"close",tag)
-        modal=i.response.send_modal.await_args.args[0]
-        client.resolve_mail.assert_not_awaited()
-        assert "without sending" in modal.body.default
-        modal.body._value="changed"
-        await modal.on_submit(i)
-        client.resolve_mail.assert_not_awaited()
+        i.response.defer.assert_awaited_once()
+        i.response.send_modal.assert_not_awaited()
+        client.resolve_mail.assert_awaited_once_with("a","a/1/xyz",close=True,body=None,post=None)
+        assert cards.answered.await_args.args[4]=="Closed"
+        assert cards.answered.await_args.kwargs["body"] is None
+        i.followup.send.assert_not_awaited()
+        client.resolve_mail.reset_mock()
+        client.resolve_mail.return_value=dict(closed=True,sent=True)
         await cards.decide(i,"explain",tag)
         modal=i.response.send_modal.await_args.args[0]
         assert modal.body.default==plan.draft
         await modal.on_submit(i)
         client.resolve_mail.assert_awaited_once_with("a","a/1/xyz",close=True,body=plan.draft,post=None)
         i.followup.send.assert_not_awaited()
+        client.resolve_mail.reset_mock()
+        client.open_mail.return_value["revision"]="a/2/new"
+        await cards.decide(i,"close",tag)
+        client.resolve_mail.assert_not_awaited()
+        assert "changed" in i.followup.send.await_args.args[0]
         for kind in (plan,Plan("",plan.draft,close=True),Plan("",plan.draft,post="t3_abc"),Plan("",plan.draft,post="t3_abc",manual=True)):
             buttons=[getattr(b,"item",b) for b in cards.view(draft=True,plan=kind,tag=tag).children]
             assert sum(b.style!=discord.ButtonStyle.secondary for b in buttons)==1
@@ -392,3 +400,12 @@ def test_older_archive_reconciles_without_a_reply(tmp_path):
         finally:
             await store.close()
     asyncio.run(run())
+
+
+def test_unmatched_followup_explains_why_no_draft():
+    from reddit_mod_from_discord.discord_ui.mail_plan import plan_for
+    thread=dict(canReply=True, subject="New idea", context=[], single=False,
+                messages=[dict(mod=True, text="Tell us more about the garden."),
+                          dict(mod=False, text="The flowers are blue.")])
+    plan=plan_for(thread)
+    assert plan.why and not plan.draft and not plan.close and not plan.post
