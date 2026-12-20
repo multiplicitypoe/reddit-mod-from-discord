@@ -138,7 +138,7 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
   const last = all.findLast(m => !m.isInternal && !m.author?.isMod &&
       m.author?.name?.toLowerCase() === sender.toLowerCase())
   const canArchive = t.state!=='Archived' && !!t.lastUpdated && !!latest?.id && !!last?.id &&
-    latest.author?.isMod===true && !latest.isInternal && t.numMessages===all.length
+    visibleTail?.author?.isMod===true && t.numMessages===all.length
   const context = last && !t.isAuto && t.state !== 'Appeals'
       ? await mailContext(lookup, sub, sender, t.subject ?? '', last.bodyMarkdown || last.body || '', initialUser, reddit)
       : []
@@ -190,9 +190,11 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
       single:all.length === 1 && t.state !== 'Appeals'}
   }
   if (op==='mailNote') {
-    if (!canReply || !claim || a.revision!==current || typeof a.close!=='boolean' ||
+    // A moderator may continue discussing an open thread after a team reply.
+    // This never grants public reply, restore or archive rights.
+    if ((!canReply && !(canArchive && a.close===false)) || !claim || a.revision!==current || typeof a.close!=='boolean' ||
         a.body!==undefined || a.post!==undefined || a.banKey!==undefined ||
-        typeof a.note!=='string' || !a.note.trim() || a.note.length>1500) throw new MailError()
+        typeof a.note!=='string' || !a.note.trim() || a.note.length>10000) throw new MailError()
     if (!await claim('mail-reply:'+id+':'+latest.id)) throw new MailError()
     const note=a.note.trim()
     const memberUpdate=t.lastUserUpdate
