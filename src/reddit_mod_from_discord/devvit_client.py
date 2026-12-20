@@ -129,7 +129,7 @@ class DevvitRedditService:
         media_url = link_url if link_url and RedditService._looks_like_image_url(link_url) else None
         return link_url, media_url, thumbnail_url
 
-    def _item(self, raw: dict[str, Any]) -> ReportedItem:
+    def review_item(self, raw: dict[str, Any]) -> ReportedItem:
         kind: ThingKind = "comment" if raw.get("kind") == "comment" else "submission"
         link_url = media_url = thumbnail_url = None
         num_comments: int | None = None
@@ -206,7 +206,7 @@ class DevvitRedditService:
 
     async def fetch_reports(self) -> list[ReportedItem]:
         data = await self._call("reports", limit=min(self.settings.max_reports_per_poll, 100))
-        items = [self._item(raw) for raw in data.get("items", []) if isinstance(raw, dict) and raw.get("name")]
+        items = [self.review_item(raw) for raw in data.get("items", []) if isinstance(raw, dict) and raw.get("name")]
         items.sort(key=lambda item: item.created_utc)
         return items
 

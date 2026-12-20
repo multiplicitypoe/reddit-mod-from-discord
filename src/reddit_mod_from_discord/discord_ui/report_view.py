@@ -348,7 +348,8 @@ def build_report_embed(payload: ReportViewPayload, *, has_card: bool = False) ->
 
     subreddit = _escape_discord_text(payload.subreddit)
     author = _escape_discord_text(payload.author or "[deleted]")
-    title = f"Reported {thing_label} in /r/{subreddit} by {author}"
+    label = "Review" if payload.review_reason else "Reported"
+    title = f"{label} {thing_label} in /r/{subreddit} by {author}"
     embed = discord.Embed(title=_truncate(title, 256), color=color, url=embed_url)
     summary = _escape_discord_text(payload.title if payload.title else thing_label)
     status: list[str] = []
@@ -455,11 +456,14 @@ def build_report_embed(payload: ReportViewPayload, *, has_card: bool = False) ->
     if not report_lines:
         report_lines = ["No report reason text returned by Reddit."]
     total = payload.num_reports
-    embed.add_field(
-        name="Report reasons" + (f" ({total} report{'s' if total > 1 else ''})" if total > 0 else ""),
-        value=_truncate("\n".join(report_lines), 1024),
-        inline=False,
-    )
+    if payload.review_reason:
+        embed.add_field(name="Why this came up", value=payload.review_reason, inline=False)
+    if not payload.review_reason or total > 0 or all_reports:
+        embed.add_field(
+            name="Report reasons" + (f" ({total} report{'s' if total > 1 else ''})" if total > 0 else ""),
+            value=_truncate("\n".join(report_lines), 1024),
+            inline=False,
+        )
 
     if payload.action_log:
         normalized_audit = [
@@ -489,7 +493,8 @@ def build_report_attachment(payload: ReportViewPayload) -> discord.File | None:
         return None
 
     if payload.kind == "submission":
-        alt_parts = [f"Reported post “{_truncate(payload.title, 200)}” in r/{payload.subreddit}"]
+        label = "Review" if payload.review_reason else "Reported"
+        alt_parts = [f"{label} post “{_truncate(payload.title, 200)}” in r/{payload.subreddit}"]
         snippet = (payload.snippet or "").strip()
         if snippet:
             alt_parts.append(f": “{_truncate(snippet, 400)}”")

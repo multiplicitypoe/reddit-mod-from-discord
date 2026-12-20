@@ -59,12 +59,6 @@ class BotStore:
         conn = self._require_conn()
         await conn.executescript(
             """
-            CREATE TABLE IF NOT EXISTS review_cards (
-                channel_id INTEGER PRIMARY KEY,
-                message_id INTEGER,
-                content TEXT NOT NULL,
-                checks TEXT NOT NULL
-            );
             CREATE TABLE IF NOT EXISTS reported_items (
                 setup_id TEXT NOT NULL,
                 guild_id INTEGER NOT NULL,
@@ -555,21 +549,6 @@ class BotStore:
     async def mark_mail_answered(self, setup, cid, event):
         conn = self._require_conn()
         await conn.execute("UPDATE mail_cards SET answered=1 WHERE setup=? AND cid=? AND event=?", (setup,cid,event))
-        await conn.commit()
-
-    async def review_card(self, channel_id: int) -> tuple[int | None, str, dict]:
-        async with self._require_conn().execute(
-            "SELECT message_id, content, checks FROM review_cards WHERE channel_id=?", (channel_id,)
-        ) as cursor:
-            row = await cursor.fetchone()
-        return (row[0], row[1], json.loads(row[2])) if row else (None, "", {})
-
-    async def save_review_card(self, channel_id: int, message_id: int | None, content: str, checks: dict) -> None:
-        conn = self._require_conn()
-        await conn.execute(
-            "INSERT OR REPLACE INTO review_cards (channel_id, message_id, content, checks) VALUES (?,?,?,?)",
-            (channel_id, message_id, content, json.dumps(checks)),
-        )
         await conn.commit()
 
     async def recent_post_actions(self, setup_id: str, since: float) -> list[tuple[str, float, str]]:

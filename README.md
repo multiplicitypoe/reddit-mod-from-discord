@@ -142,10 +142,8 @@ The card shows the community and a **Read and reply** button. The member, subjec
 
 The relay keeps the latest card and event IDs for each conversation for up to 30 days, pruning on arrival. It does not copy the inbox to disk. Use the inbox command for older mail or messages missed while the relay was offline.
 
-### A single list of posts to check
+### Post review cards
 
-Set `held_digest` to true per Devvit setup in a private mod channel. Setups sharing a channel share one silent message. The bot edits it in place and remembers it after a restart. It won't post a message for an empty queue.
+Set `held_digest` to true for a Devvit setup with a private mod channel and moderator roles. Posts still filtered after 15 minutes get regular cards with the reason for review, post preview and the usual controls. Busy discussion checks take priority. Reports on the same post use the same card. The bot never counts a filter or a discussion check as a user report.
 
-The list combines recent filter entries from the mod log with the authenticated app's own post queue. It checks each post on Reddit before adding a link. It shows up to ten per community, busy threads first. Open the subreddit name to see the full queue. Review decisions stay on Reddit.
-
-Filtered posts show up after 15 minutes. If the log missed a hold, the post's age is used instead. The app can also flag a recent removal or a discussion with multiple comment removals. These checks expire after six hours. Old entries found on the first run are counted separately in the queue. Checks already in progress stay on the list. Repeat titles from the same author share a line and keep separate links. The usual report thresholds still apply to individual cards.
+Each scheduled poll adds up to two silent review cards per setup. The bot checks the current state first and skips the historical backlog. Report thresholds for the normal feed are unchanged.

@@ -397,7 +397,7 @@ def _render_submission(payload: ReportViewPayload) -> bytes:
     eyebrow_x += _s(12)
     draw.text((eyebrow_x, cy), "·", font=f_sub, fill=_SUBTLE)
     eyebrow_x += draw.textlength("·", font=f_sub) + _s(12)
-    _draw_tracked(draw, (eyebrow_x, cy), "REPORTED POST", f_flag, _FLAG_ACCENT, tracking=1.2)
+    _draw_tracked(draw, (eyebrow_x, cy), "POST REVIEW" if payload.review_reason else "REPORTED POST", f_flag, _FLAG_ACCENT, tracking=1.2)
     cy += max(f_sub.size, f_flag.size) + _s(8)
 
     box_top = cy
