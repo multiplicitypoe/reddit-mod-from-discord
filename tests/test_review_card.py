@@ -54,7 +54,24 @@ def test_quality_controls_and_reason_for_checking_replies():
             assert not await review_alerts(a,store,NOW)
             a.reddit.review_attention.return_value = dict(entries=[dict(member="replies:t3_def",score=NOW*1000)])
             a.reddit.review_state.return_value = VISIBLE
-            assert "Check the replies" in (await review_alerts(a,store,NOW))["t3_def"][1]
+            assert not await review_alerts(a,store,NOW)
+            a.reddit.review_state.assert_not_awaited()
+            comment=dict(kind="comment",approved=False,removed=False,ignore_reports=False,author="example",
+                         name="t1_a",permalink="/r/examplesub/comments/def/title/a/",body="You idiot",
+                         num_reports=2,created_utc=NOW-120)
+            report=SimpleNamespace(fullname="t1_a",kind="comment",permalink=comment["permalink"],
+                                   num_reports=2,created_utc=NOW-120)
+            a.reddit.review_state.return_value=comment
+            cards=await review_alerts(a,store,NOW,[report])
+            assert list(cards)==["t1_a"] and "Rule 3b" in cards["t1_a"][1]
+            a.reddit.review_state.assert_awaited_once_with("t1_a")
+            for field,value in [("removed",True),("approved",True),("ignore_reports",True),("body","[deleted]"),
+                                ("num_reports",1),("permalink","/comments/other/title/a/")]:
+                a.reddit.review_state.return_value={**comment,field:value}
+                assert not await review_alerts(a,store,NOW,[report])
+            report.num_reports=1
+            a.reddit.review_state.return_value=comment
+            assert not await review_alerts(a,store,NOW,[report])
             for state in (dict(VISIBLE,author="[deleted]"),dict(VISIBLE,ignore_reports=True),HELD):
                 a.reddit.review_state.return_value = state
                 assert not await review_alerts(a,store,NOW)

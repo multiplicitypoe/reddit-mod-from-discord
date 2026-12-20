@@ -770,7 +770,7 @@ class RedditModBot(discord.Client):
                     and isinstance(runtime.reddit, DevvitRedditService) and runtime.allowed_role_ids
                     and not channel.permissions_for(guild.default_role).view_channel):
                 try:
-                    reviews = await review_alerts(runtime, self.store, int(time.time()))
+                    reviews = await review_alerts(runtime, self.store, int(time.time()), reports)
                 except Exception:
                     logger.exception("Could not check post holds for %s", runtime.setup_id)
 
