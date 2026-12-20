@@ -9,12 +9,12 @@ export type MailAPI = Mail
 // The SDK currently spreads the wire object, which uses owner rather than subreddit.
 export type Thread = ConversationData & {owner?: {displayName?: string}; isRepliable?: boolean}
 
-export function allowed(t: Thread, sub: string) {
+export function allowed(t: Thread, sub: string, readArchive = false) {
   const owners = [t.subreddit?.displayName, t.owner?.displayName].filter(Boolean)
   return t.conversationType === 'sr_user' && owners.length && owners.every(o => o!.toLowerCase() === sub.toLowerCase()) &&
     t.id && /^[a-z0-9]+$/i.test(t.id) && !t.isInternal && !t.isAuto &&
     t.participant?.name && !t.participant.isDeleted && t.lastUserUpdate &&
-    ['New','InProgress','Appeals'].includes(t.state ?? '')
+    (['New','InProgress','Appeals'].includes(t.state ?? '') || (readArchive && t.state === 'Archived'))
 }
 
 export class MailError extends Error {}
@@ -36,11 +36,11 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
   if (!t || t.id !== id) throw new MailError('thread not found')
   // participantSubreddit can be an empty protobuf wrapper on member threads.
   // Check the conversation type and the owning subreddit on the thread itself.
-  if (!allowed(t, sub)) throw new MailError('unavailable thread')
+  if (!allowed(t, sub, op==='mailOpen')) throw new MailError('unavailable thread')
   const all = Object.values(t.messages).sort((a,b) => (a.date ?? '').localeCompare(b.date ?? ''))
   const latest = all.at(-1)
   const revision = [t.lastUpdated, t.numMessages, latest?.id].join('/')
-  const canReply = !result.user?.muteStatus?.isMuted && t.isRepliable === true && !!t.lastUpdated && !!latest?.id &&
+  const canReply = t.state!=='Archived' && !result.user?.muteStatus?.isMuted && t.isRepliable === true && !!t.lastUpdated && !!latest?.id &&
     !!t.numMessages && all.length === t.numMessages && !latest.isInternal &&
     !latest.author?.isMod && latest.author?.name?.toLowerCase() === t.participant?.name?.toLowerCase()
   const sender = t.participant!.name!
@@ -61,6 +61,7 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
       mod: !!m.author?.isMod, date:m.date, text:m.bodyMarkdown || m.body || ''
     }))
     return {id,subject:t.subject,member:sender,revision:current,canReply,messages,context,...(start ? {before:start} : {}),
+      lastMemberId:last?.id, archived:t.state==='Archived',
       single:all.length === 1 && t.state !== 'Appeals'}
   }
   if (op === 'mailResolve') {

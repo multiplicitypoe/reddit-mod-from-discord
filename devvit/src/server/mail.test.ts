@@ -35,7 +35,7 @@ test('list and thread are scoped and leave private notes out',async()=>{
   const {run}=harness()
   assert.deepEqual(await run('mailList'), {items:[{id:'abc',subject:'Question',updated:'today'}]})
   assert.deepEqual(await run('mailOpen'), {id:'abc',subject:'Question',member:'Guest_Example',revision:'today/2/two',
-    canReply:true,single:false,context:[],messages:[{mod:false,date:'2',text:'Hello'}]})
+    canReply:true,single:false,lastMemberId:'two',archived:false,context:[],messages:[{mod:false,date:'2',text:'Hello'}]})
   for (const op of ['mailOpen','mailReply']) await assert.rejects(run(op,{id:'def'}))
 })
 test('permission is checked again after opening',async()=>{
@@ -144,4 +144,23 @@ test('approval requires both permissions, a stable post and no repost',async()=>
   await assert.rejects(go())
   post.numberOfReports=0
   assert.deepEqual(await go(),{approved:true,sent:false,closed:false})
+})
+
+test('closed cases keep their visible exchange but cannot be acted on again',async()=>{
+  const {thread,run,sent}=harness()
+  thread.state='Archived'
+  Object.assign(thread.messages,{three:{id:'three',author:{isMod:true},date:'3',body:'Answered'}})
+  thread.numMessages=3
+  const page=await run('mailOpen') as {messages:{text:string}[],canReply:boolean,archived:boolean,lastMemberId:string}
+  assert.deepEqual(page.messages.map(m=>m.text),['Hello','Answered'])
+  assert.equal(page.archived,true)
+  assert.equal(page.canReply,false)
+  assert.equal(page.lastMemberId,'two')
+  assert.deepEqual(await run('mailList'),{items:[]})
+  await assert.rejects(run('mailReply',{revision:'today/3/three'}))
+  await assert.rejects(run('mailResolve',{revision:'today/3/three',close:true}))
+  assert.equal(sent.length,0)
+  await assert.rejects(run('mailOpen',{actingMod:'OtherMod'}))
+  thread.owner.displayName='AnotherSub'
+  await assert.rejects(run('mailOpen'))
 })
