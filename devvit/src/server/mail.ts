@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto'
 import type {PostLike,CommentLike,RedditLike} from './rpc.ts'
-import {postDigest, canRestore, canRestoreComment, mailContext, type Lookup} from './mailContext.ts'
+import {postDigest, canRestore, canRestoreComment, mailContext, visibilitySample, type Lookup} from './mailContext.ts'
 import type {ConversationData, ConversationUserData, RedditClient} from '@devvit/reddit'
 
 type Mail = Pick<RedditClient['modMail'], 'getConversations' | 'getConversation' | 'reply' | 'archiveConversation'>
@@ -146,6 +146,10 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
   const appeal = t.state==='Appeals' || initialUser?.banStatus?.isBanned===true || /\b(?:ban(?:ned|s)?|unban(?:ned)?|muted)\b/i.test(t.subject+' '+(last?.bodyMarkdown||last?.body||''))
   if (op === 'mailOpen') {
     const visible = all.filter(m => !m.isInternal)
+    const request=visible.filter(m=>!m.author?.isMod && m.author?.name?.toLowerCase()===sender.toLowerCase())
+      .map(m=>m.bodyMarkdown || m.body || '').join('\n')
+    const sample=a.before===undefined && !t.isAuto
+      ? visibilitySample(sub,sender,(t.subject??'')+'\n'+request,initialUser) : []
     const end = a.before ?? visible.length
     if (typeof end !== 'number' || !Number.isInteger(end) || end < 0 || end > visible.length) throw new MailError()
     const start = Math.max(0, end-6)
@@ -159,7 +163,7 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
       try { key=await banKey(reddit,sub,sender,initialUser) }
       catch { /* A failed lookup must not block ordinary replies. */ }
     }
-    return {id,subject:t.subject,member:sender,...(key ? {banKey:key} : {}),...(notice ? {banNotice:notice} : {}),revision:current,canReply,messages,context,...status,...(start ? {before:start} : {}),
+    return {id,subject:t.subject,member:sender,...(sample.length?{visibilitySample:sample}:{}),...(key ? {banKey:key} : {}),...(notice ? {banNotice:notice} : {}),revision:current,canReply,messages,context,...status,...(start ? {before:start} : {}),
       ...(canArchive ? {canArchive:true} : {}),lastMemberId:last?.id, archived:t.state==='Archived',
       single:all.length === 1 && t.state !== 'Appeals'}
   }

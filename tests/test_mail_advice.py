@@ -114,7 +114,7 @@ def test_local_only_account_check_and_independent_restoration(monkeypatch):
     store = AsyncMock()
     result = asyncio.run(m.recommend(Obj(setup_id="s"), store, thread))
     store.reserve_advice.assert_not_awaited()
-    assert not result.post and not result.close and "try again" in result.draft
+    assert not result.post and not result.close and "try again" not in result.draft
     with pytest.raises(ValueError):
         m.evidence(thread, [])
     with pytest.raises(ValueError):
@@ -254,3 +254,26 @@ def test_followup_cannot_claim_a_new_action(monkeypatch):
     assert asyncio.run(rewrite("SKIP"))==answer
     body="If I asked for help and got that reply, I'd feel brushed off."
     assert asyncio.run(rewrite(body))==dict(answer,reply=body)
+
+
+def test_a_followup_about_local_visibility_checks_recent_history_without_exposing_it(monkeypatch):
+    from reddit_mod_from_discord.discord_ui.mail import add_history
+    t=sample()
+    t['context']=[]
+    t['messages']=[dict(mod=False,text="None of my comments show up."),
+                   dict(mod=True,text="Reddit is filtering those. Use another account."),
+                   dict(mod=False,text="That doesn't seem right.")]
+    t["visibilitySample"]=[dict(id="t1_a",path="/r/example/comments/x/demo/a/"),
+                           dict(id="t1_b",path="/r/example/comments/x/demo/b/")]
+    history=["2026 UTC - u/AutoModerator: removecomment [modlog] (example ban evasion rule)"]
+    store=Obj(list_modlog_entries=AsyncMock(return_value=history), reserve_advice=AsyncMock())
+    asyncio.run(add_history(store,"s",t))
+    result=asyncio.run(m.recommend(Obj(setup_id="s"),store,t))
+    assert "2 of 2" in result.why and "ban-evasion" in result.why
+    assert "switching" in result.draft and "our end" in result.draft
+    assert not m.PRIVATE_SIGNAL.search(result.draft)
+    assert not result.post and not result.close
+    store.reserve_advice.assert_not_awaited()
+    history.append("2026 UTC - u/ExampleMod: approvecomment [modlog]")
+    asyncio.run(add_history(store,"s",t))
+    assert not m.restricted(t)

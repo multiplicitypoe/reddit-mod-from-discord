@@ -85,6 +85,14 @@ def inbox_embed(sub, thread, created, plan=None):
     if len(revision)>1 and revision[1].isdigit() and int(revision[1])>len(messages)+(thread.get("before") or 0):
         data.description += "\n**Some messages are hidden. Tap the subject to check Reddit for notes.**"
         data.colour=discord.Colour.orange()
+    if pattern:=thread.get("visibility"):
+        links=[]
+        for name in pattern["ids"][:3]:
+            path=pattern["paths"][name]
+            if re.fullmatch(r"/r/\w+/comments/[a-zA-Z0-9_/-]+",path):
+                label="Comment" if name.startswith("t1_") else "Post"
+                links.append(f"[{label} {len(links)+1}](https://www.reddit.com{path})")
+        data.add_field(name="Local restriction · AutoModerator", value=" · ".join(links) or "Check the latest actions.",inline=False)
     account=thread.get("appealInfo")
     if account:
         details=[]
@@ -233,6 +241,8 @@ def conditional(row):
 
 def binding(thread,plan):
     item_state = [(x["id"],x.get("filter"),x.get("history")) for x in thread.get("context",[])]
+    if thread.get("visibility"):
+        item_state.append(("visibility",tuple(thread["visibility"]["ids"]),thread["visibility"]["total"]))
     action = "lift" if plan.overturn else plan.post or ("ack" if plan.archive_first else "close" if plan.close else "reply")
     key = verified_ban(thread) if not plan.post else None
     return action + "/" + hashlib.sha256(repr(item_state).encode()).hexdigest()[:20] + ("/"+key if key else "")

@@ -38,6 +38,34 @@ def plain(value: str) -> str:
 
 
 async def add_history(store, setup: str, thread: dict) -> None:
+    # Check a pattern across the sender's own local activity even when a
+    # follow-up says only "why here?". Never turn a sample into an action.
+    thread.pop("visibility",None)
+    sample = {x['id']:x['path'] for x in (thread.get('visibilitySample') or [])[:20]
+              if isinstance(x,dict) and x.get("id") and x.get("path")}
+    checked=[]
+    evasion=False
+    for name in sample:
+        if not re.fullmatch(r"t[13]_[a-z0-9]{1,16}",name):
+            continue
+        try:
+            logs=await store.list_modlog_entries(setup,name,limit=25)
+        except Exception:
+            continue
+        for line in reversed(logs):
+            match=_ACTION.fullmatch(line)
+            if not match:
+                continue
+            actor,action,reason=match.groups()
+            if action not in ("approvelink","approvecomment","removelink","removecomment","spamlink","spamcomment"):
+                continue
+            if (actor.casefold()=="automoderator" and action in ("removelink","removecomment")
+                    and PRIVATE_SIGNAL.search(reason or "")):
+                checked.append(name)
+                evasion |= bool(re.search(r"(?i)ban[ -]?evasi",reason or ""))
+            break
+    if checked:
+        thread["visibility"]={"total":len(sample),"ids":checked, "paths":sample, "evasion":evasion}
     for item in thread.get("context", []):
         try:
             rows = await store.list_modlog_entries(setup, item["id"], limit=25)
