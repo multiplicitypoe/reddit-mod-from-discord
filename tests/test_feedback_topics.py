@@ -133,3 +133,54 @@ def test_preview_text_only_contains_matching_public_lines():
     assert preview_text(page,["abc","xyz"])==[]
     assert preview_text(page.replace("START","missing"),["abc"])==[]
     assert "No text" in preview_text(page,["ghi"])[0].title
+
+
+def test_model_only_gets_excerpts_and_must_choose_real_distinct_authors(monkeypatch):
+    import json
+    from reddit_mod_from_discord.discord_ui import topic_model as model
+
+    rows = [{"id": f"t3_abc{i}", "author": max(1, i),
+             "text": "lag u/example https://example.org"} for i in range(7)]
+    data = {"at": NOW, "candidates": rows}
+
+    async def exercise():
+        indices = [1, 2, 3, 4, 5, 6]
+
+        async def request(session, method, payload):
+            body = payload["messages"][1]["content"]
+            assert all(s not in body for s in ("author", "t3_", "example"))
+            assert not payload["store"]
+            content = json.dumps({"topic": "Lag on login", "posts": indices})
+            return {"choices": [{"finish_reason": "stop", "message": {"content": content}}]}
+
+        mock = AsyncMock(side_effect=request)
+        monkeypatch.setattr(model, "request", mock)
+        assert not await model.model_topic("fake", data, NOW + 300)
+        assert not await model.model_topic("fake", dict(data, candidates=rows + rows), NOW)
+        mock.assert_not_called()
+        result = await model.model_topic("fake", data, NOW)
+        assert result["ids"] == [rows[i]["id"] for i in (0, 2, 3, 4, 5)]
+        for indices in ([1, 2, 3, 4, 5], [1, 3, 4, 5, 8], [1, 3, 4, 5, 5], [True, 3, 4, 5, 6]):
+            assert not await model.model_topic("fake", data, NOW)
+
+    asyncio.run(exercise())
+
+
+def test_skip_model_after_restart_or_recent_alert(tmp_path):
+    async def exercise():
+        store = BotStore(str(tmp_path / "test.db"))
+        await store.connect()
+        try:
+            assert await store.reserve_topic_scan("a", 1, NOW)
+            await store.close()
+            await store.connect()
+            assert not await store.reserve_topic_scan("a", 1, NOW + 5)
+            assert await store.reserve_topic_scan("a", 2, NOW + SIX_HOURS)
+            assert await store.claim_topic_suggestion("a", NOW + SIX_HOURS)
+            assert not await store.reserve_topic_scan("a", 3, NOW + 2 * SIX_HOURS)
+            assert await store.reserve_topic_scan("b", 3, NOW + 2 * SIX_HOURS)
+            assert await store.reserve_topic_scan("a", 6, NOW + 5 * SIX_HOURS)
+        finally:
+            await store.close()
+
+    asyncio.run(exercise())
