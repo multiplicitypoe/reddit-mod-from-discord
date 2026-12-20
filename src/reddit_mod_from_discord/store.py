@@ -626,9 +626,16 @@ class BotStore:
             (setup,time.time()-14*86400)) as cursor:
             return await cursor.fetchall()
 
-    async def mark_mail_answered(self, setup, cid, event, *, closed=False):
+    async def update_mail_plan(self,setup,cid,event,revision,draft,decision):
+        conn=self._require_conn()
+        await conn.execute("UPDATE mail_cards SET revision=?,suggestion=?,decision=? WHERE setup=? AND cid=? AND event=? AND answered=0",
+                           (revision,draft,decision,setup,cid,event))
+        await conn.commit()
+
+    async def mark_mail_answered(self, setup, cid, event, *, closed=False, revision=None):
         conn = self._require_conn()
-        await conn.execute("UPDATE mail_cards SET answered=1, closed=? WHERE setup=? AND cid=? AND event=?", ("yes" if closed else None,setup,cid,event))
+        await conn.execute("UPDATE mail_cards SET answered=1, closed=?, revision=?, suggestion=NULL, decision=? WHERE setup=? AND cid=? AND event=?",
+                           ("yes" if closed else None,revision,"after" if revision else None,setup,cid,event))
         await conn.commit()
 
     async def recent_post_actions(self, setup_id: str, since: float) -> list[tuple[str, float, str]]:

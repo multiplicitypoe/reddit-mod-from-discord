@@ -454,3 +454,149 @@ def test_archived_duplicate_links_to_current_original_in_same_setup(tmp_path):
         finally:
             await store.close()
     asyncio.run(run())
+
+
+def test_close_after_team_reply_is_bound_to_exact_visible_turn(tmp_path):
+    from reddit_mod_from_discord.discord_ui.mail_cards import fingerprint
+
+    async def run():
+        store = BotStore(str(tmp_path / "mail.db"))
+        await store.connect()
+        try:
+            await store.save_mail_card(
+                "a",
+                "cid",
+                "userturn",
+                1,
+                22,
+                revision="t/1/userturn",
+                suggestion="old",
+                decision="close/hash",
+            )
+            await store.mark_mail_answered(
+                "a", "cid", "userturn", revision="t/2/teamturn"
+            )
+            row = await store.mail_card("a", "cid")
+            thread = dict(
+                canArchive=True, revision="t/2/teamturn", lastMemberId="userturn"
+            )
+            client = Obj(
+                inbox=AsyncMock(),
+                open_mail=AsyncMock(return_value=thread),
+                resolve_mail=AsyncMock(return_value=dict(closed=True, sent=False)),
+            )
+            cfg = Obj(
+                discord_mail_channel_id=22,
+                discord_mod_channel_id=11,
+                reddit_subreddit="examplesub",
+                reddit_mod_accounts={42: "ExampleMod"},
+            )
+            rt = Obj(setup_id="a", settings=cfg, reddit=client, allowed_role_ids={10})
+            cards = MailCards(
+                Obj(
+                    user=Obj(id=41), store=store, _get_runtimes_for_guild=lambda _: [rt]
+                )
+            )
+            cards.answered = AsyncMock(return_value=True)
+            buttons = cards.stored_view("cid", row, None).children
+            tag = fingerprint("cid", thread["revision"], None, "after")
+            assert {x.custom_id for x in buttons} == {
+                "inbox:open",
+                "case:archive:" + tag,
+            }
+            assert row["suggestion"] is None
+            i = Obj(
+                guild_id=5,
+                guild=Obj(),
+                channel_id=22,
+                message=Obj(id=22, author=Obj(id=41)),
+                user=Mock(spec=discord.Member, id=42, roles=[Obj(id=10)]),
+                response=AsyncMock(),
+                followup=AsyncMock(),
+            )
+            await cards.decide(i, "archive", tag)
+            client.resolve_mail.assert_awaited_once_with(
+                "cid", "t/2/teamturn", close=True, body=None, post=None
+            )
+            client.resolve_mail.reset_mock()
+            thread.update(lastMemberId="next")
+            await cards.decide(i, "archive", tag)
+            await cards.decide(i, "explain", tag)
+            i.response.send_modal.assert_not_awaited()
+            client.resolve_mail.assert_not_awaited()
+            await store.mark_mail_answered("a", "cid", "userturn", closed=True)
+            closed = await store.mail_card("a", "cid")
+            assert [
+                x.custom_id for x in cards.stored_view("cid", closed, None).children
+            ] == ["inbox:open"]
+        finally:
+            await store.close()
+
+    asyncio.run(run())
+
+
+def test_notices_and_latest_member_intent(monkeypatch):
+    from reddit_mod_from_discord.discord_ui.mail_cards import inbox_embed, binding
+    from reddit_mod_from_discord.discord_ui.mail import add_history
+    from reddit_mod_from_discord.discord_ui.mail_plan import plan_for
+
+    async def run():
+        t = dict(
+            member="Example",
+            subject="Help",
+            canReply=True,
+            messages=[
+                dict(mod=False, text="Can we talk about the ban?"),
+                dict(mod=False, text="I saw the notice, thanks for explaining."),
+            ],
+            appealInfo=dict(banned=True, permanent=False, until="2030-01-01"),
+        )
+        plan = plan_for(t)
+        assert plan.archive_first and binding(t, plan).startswith("ack/")
+        rendered = MailCards(Obj()).view(plan=plan, draft=True, tag="a" * 20)
+        assert rendered.children[0].item.label == "Close only"
+        t["messages"][-1]["text"] += " But I still have a question."
+        assert not plan_for(t).archive_first
+        item = dict(id="t3_abc", label="Example", status="locked", linked=False)
+        t = dict(
+            canReply=True,
+            member="Example",
+            subject="Lock",
+            context=[item],
+            single=True,
+            messages=[dict(mod=False, text="Why locked?")],
+        )
+        monkeypatch.setenv("MAIL_AUTOMATIC_LOCK_ACCOUNTS", "ExampleBot")
+        store = Obj(
+            list_modlog_entries=AsyncMock(
+                return_value=["2026 UTC - u/ExampleBot: lock [modlog]"]
+            )
+        )
+        await add_history(store, "x", t)
+        assert "automatically" in plan_for(t).draft
+        item.update(status="approved", history=" • Log: reddit removed → approved")
+        t["subject"] = "Please approve"
+        assert (
+            "Reddit itself" in plan_for(t).draft and "approved now" in plan_for(t).draft
+        )
+        item.update(
+            id="t1_def",
+            status="removed",
+            linked=True,
+            notice="Check the rule",
+            path="/r/examplesub/comments/abc/title/def/",
+            noticePath="/r/examplesub/comments/abc/title/ghi/",
+            restorable=True,
+            label="I went to BlueTown this year.",
+            filter="Referral code: BlueTown",
+        )
+        t["messages"][0]["text"] = (
+            "https://reddit.com/r/examplesub/comments/abc/title/ghi/?tracking=hidden"
+        )
+        plan = plan_for(t)
+        card, _ = inbox_embed("examplesub", t, None, plan)
+        assert plan.post == "t1_def" and "BlueTown" in plan.draft
+        assert "tracking" not in card.description
+        assert "/ghi/" in card.fields[0].value and "/def/" in card.fields[0].value
+
+    asyncio.run(run())

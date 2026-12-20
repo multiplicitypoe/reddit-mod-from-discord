@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime
 
-from .mail import ASK_LINK, draft_for, offer_link_request
+from .mail import PRIVATE_SIGNAL, ASK_LINK, draft_for, offer_link_request
 
 
 @dataclass(frozen=True)
@@ -16,6 +16,7 @@ class Plan:
     post: str | None = None
     close: bool = False
     manual: bool = False
+    archive_first: bool = False
 
 
 def appeal(thread):
@@ -54,7 +55,7 @@ def eligible_item(thread):
         return None
     item=items[0]
     if (item.get("restorable") and item.get("filter") and item["status"] in ("removed","filtered")
-            and not re.search(r"shadowban|ban evasion",item["filter"],re.I)
+            and not restricted(thread)
             and (re.fullmatch(r"t3_[a-z0-9]+",item["id"]) or
                  (re.fullmatch(r"t1_[a-z0-9]+",item["id"]) and item.get("linked") and item.get("path")))):
         return item["id"]
@@ -71,9 +72,129 @@ def inspect_removal(thread):
                 +item_url(thread["context"][0]),post,manual=True)
 
 
+def restricted(thread):
+    return any(
+        PRIVATE_SIGNAL.search(str(item.get(field) or ""))
+        for item in thread.get("context", [])
+        for field in ("filter", "previous_filter")
+    )
+
+
+def clear_outcome(thread):
+    if not thread.get("canReply"):
+        return None
+    items = thread.get("context", [])
+    if restricted(thread):
+        member = thread.get("member", "")
+        profile = (
+            f"[Check recent comments](https://www.reddit.com/user/{member}/comments/). "
+            if re.fullmatch(r"[a-zA-Z0-9_-]{3,20}", member)
+            else "Review recent conduct. "
+        )
+        return Plan(
+            profile + "Check the active restriction. "
+            "If the team clears it, ask them to retry. Keep the reason private.",
+            "Hey, could you try again and let us know if it's still happening?",
+        )
+    messages = thread.get("messages", [])
+    last = messages[-1]["text"] if messages and not messages[-1]["mod"] else ""
+    ban = thread.get("appealInfo") or {}
+    if (
+        ban.get("banned")
+        and not ban.get("permanent")
+        and ban.get("until")
+        and len(messages) > 1
+        and re.search(
+            r"(?i)\b(?:saw|read|found|got)\b.{0,40}\b(?:notice|notification|message)\b",
+            last,
+        )
+        and re.search(
+            r"(?i)\b(?:thanks|thank you|appreciate|understandable|understood)\b", last
+        )
+        and not re.search(
+            r"(?i)\?|\b(?:but|except|appeal|however|please|unban|unfair|disagree|still|why|how|reconsider|mistake)\b",
+            last,
+        )
+    ):
+        return Plan(
+            "They found the temporary ban notice and acknowledged it. No open question. Close, or send a quick thanks.",
+            "Thanks for understanding!",
+            archive_first=True,
+        )
+    if len(items) != 1:
+        return None
+    item = items[0]
+    if item.get("notice") and eligible_item(thread) and item["id"].startswith("t1_"):
+        match = re.fullmatch(r"(?i).*referral code: ([a-z]{8})", item.get("filter", ""))
+        if (
+            match
+            and re.fullmatch(r"(?:[A-Z][a-z]+){2}", match[1])
+            and match[1] in item["label"]
+            and not re.search(
+                r"(?i)\b(?:referr?al|ref|codes?|invite)\b|https?://", item["label"]
+            )
+        ):
+            return Plan(
+                f"AutoMod read “{match[1]}” as a referral code. Check the sentence. It looks like a name.",
+                f"Hey, sorry about that! AutoMod thought “{match[1]}” was a referral code. We've put your comment back up. "
+                + item_url(item),
+                item["id"],
+            )
+    if (
+        item["status"] == "locked"
+        and item.get("auto_lock")
+        and item["id"].startswith("t3_")
+    ):
+        why = "The bot locked the thread after removals from several people."
+        if re.search(
+            r"(?i)\b(?:shot|shoot|kill|murder|executed|hanged|stabbed)\b",
+            item.get("excerpt", ""),
+        ):
+            why += " Check the post itself for violent language before considering an unlock."
+        return Plan(
+            why,
+            "Hey, we had to remove comments from several people so the thread locked automatically. "
+            + item_url(item),
+        )
+    if (
+        item["status"] == "approved"
+        and (item["id"].startswith("t3_") or item.get("path"))
+        and thread.get("single")
+        and (
+            re.search(
+                r"(?i)\b(?:approv\w*|remov\w*|filter\w*|publish\w*|hidden)\b",
+                (thread.get("subject") or "") + " " + last,
+            )
+        )
+    ):
+        kind = "post" if item["id"].startswith("t3_") else "comment"
+        link = item_url(item)
+        log = (item.get("history") or "").casefold()
+        if "reddit removed" in log:
+            return Plan(
+                "Reddit removed it. It's approved now. The log doesn't explain why Reddit flagged it.",
+                f"Sorry, looks like Reddit itself removed your {kind}. Not sure why, but it's approved now! {link}",
+                close=True,
+            )
+        if "automoderator removed" in log:
+            why = "AutoMod caught it and it's already approved."
+            message = f"Hey, sorry about that! Our filter caught your {kind}, but it's approved now. {link}"
+            match = re.search(
+                r"(?i)possible accusation: ([a-z]{3,20})$",
+                item.get("previous_filter", ""),
+            )
+            if match and match[1].lower() in ("cheat", "cheater", "hack", "hacker"):
+                why += f" The filter matched “{match[1]}”."
+                message = f"Hey, sorry about that! Our filter caught the word “{match[1]}”. Your {kind} is approved now! {link}"
+            return Plan(why,message,close=True)
+    return None
+
+
 def plan_for(thread):
     if not thread["canReply"]:
         return Plan("This conversation is read only.")
+    if known:=clear_outcome(thread):
+        return known
     account=thread.get("appealInfo",{})
     if account.get("banned") is False:
         return Plan("No current ban shown here. Check whether the member means another community.",

@@ -144,6 +144,10 @@ This sends the community rules, member-visible conversation excerpts, relevant i
 
 A disputed approval gets neutral manual controls and a conditional draft. The model never gets to choose a post ID. A single eligible AutoModerator removal, the correct member and the same live revision are required. A changed removal history invalidates the action. A moderator must submit any generated reply. Automatic routine replies run separately and use fixed wording.
 
+When a member links an AutoModerator notice, the card checks the parent comment against the member and community. Lock questions include recent locked posts. Set `MAIL_AUTOMATIC_LOCK_ACCOUNTS` to the comma-separated names of bots that lock discussions after multiple participants have comments removed. Other locks get no assumed explanation.
+
+After a mod replies, **Close only** stays available for that turn. A new member message invalidates it. If a filtered item was approved since the card appeared, the next check replaces the stale action. Private account matches stay out of the suggestion model and the member draft. Review recent conduct before asking someone to retry.
+
 ### Post review cards
 
 Set `held_digest` to true for a Devvit setup with a private mod channel and moderator roles. Posts still filtered after 15 minutes get regular cards with the reason for review, post preview and the usual controls. A busy discussion with recent removals can surface a specific unresolved comment with two reports and a link to the exchange. Earlier removals alone never generate a card for the parent post. Reports on the same post use the same card. The bot never counts a filter or a discussion check as a user report.
