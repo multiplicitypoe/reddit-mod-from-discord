@@ -99,14 +99,14 @@ def test_drafts_use_only_verified_single_member_links():
 
 
 def test_mod_log_context_excludes_private_reasons_and_names():
-    from reddit_mod_from_discord.discord_ui.mail import add_history, render
+    from reddit_mod_from_discord.discord_ui.mail import add_history, conversation_pages
     item = dict(id="t3_x", status="approved", label="Example", linked=True)
     thread = dict(context=[item], subject="Post", member="Guest", messages=[dict(mod=False,text="Hi")])
     store = SimpleNamespace(list_modlog_entries=AsyncMock(return_value=[
         "2026 UTC - u/AutoModerator: removelink [modlog] (private details)",
         "2026 UTC - u/ExampleMod: approvelink [modlog]"]))
     asyncio.run(add_history(store, "sample", thread))
-    text = render("examplesub", thread)
+    text = conversation_pages(thread)[0]
     assert "AutoModerator removed → approved" in text
     assert "private" not in text and "ExampleMod" not in text
 
@@ -122,7 +122,7 @@ def test_possible_post_shortcut_and_optional_draft_are_private_and_separate():
         kwargs = i.followup.send.await_args.kwargs
         assert kwargs["ephemeral"]
         buttons = {x.label:x for x in kwargs["view"].children}
-        assert buttons["Possible post 1"].url == "https://www.reddit.com/comments/abc/"
+        assert "Possible match" in i.followup.send.await_args.args[0] and all(not b.url for b in buttons.values())
         await buttons["Write reply"].callback(i)
         assert not i.response.send_modal.await_args.args[0].body.default
         await buttons["Ask for link"].callback(i)
@@ -144,3 +144,22 @@ def test_ask_for_link_only_on_first_missing_item_with_no_link():
                    dict(subject="Ban appeal"),dict(subject="https://example.org"), dict(subject="Harassment"),
                    dict(subject="/r/examplesub/comments/a"), dict(subject="removed post redd.it/a")):
         assert not offer_link_request(dict(t, **change))
+
+
+def test_conversation_earlier_and_later_stay_in_discord():
+    async def check():
+        bot, i, r = fixture()
+        latest = dict(r.reddit.open_mail.return_value, before=1)
+        earlier = dict(latest, before=None, messages=[dict(mod=True, text="a"*4000)])
+        r.reddit.open_mail.side_effect = [latest, earlier]
+        await dispatch(bot, i, "examplesub", 42, conversation="a1")
+        view = i.followup.send.await_args.kwargs["view"]
+        buttons = {b.label: b for b in view.children}
+        assert buttons["Later"].disabled
+        await buttons["Earlier"].callback(i)
+        assert "aaaaa" in i.response.edit_message.await_args.kwargs["content"]
+        assert not buttons["Later"].disabled
+        await buttons["Later"].callback(i)
+        assert buttons["Later"].disabled
+        assert all(not b.url for b in view.children)
+    asyncio.run(check())

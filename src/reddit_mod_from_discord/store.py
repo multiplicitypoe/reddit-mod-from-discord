@@ -130,6 +130,11 @@ class BotStore:
         )
         await conn.commit()
 
+        async with conn.execute("PRAGMA table_info(mail_cards)") as cur:
+            columns = {row["name"] for row in await cur.fetchall()}
+        for column in ("revision", "suggestion"):
+            if column not in columns:
+                await conn.execute(f"ALTER TABLE mail_cards ADD COLUMN {column} TEXT")
         cursor = await conn.execute("PRAGMA table_info(reported_items)")
         columns = [row["name"] for row in await cursor.fetchall()]
         await cursor.close()
@@ -555,12 +560,12 @@ class BotStore:
             row = await cursor.fetchone()
             return row["cid"] if row else None
 
-    async def save_mail_card(self, setup, cid, event, source, card):
+    async def save_mail_card(self, setup, cid, event, source, card, *, revision=None, suggestion=None):
         conn = self._require_conn()
         now = time.time()
         await conn.execute("DELETE FROM mail_cards WHERE changed < ?", (now - 30*86400,))
-        await conn.execute("INSERT OR REPLACE INTO mail_cards(setup,cid,event,source,card,changed) VALUES(?,?,?,?,?,?)",
-                           (setup, cid, event, source, card, now))
+        await conn.execute("INSERT OR REPLACE INTO mail_cards(setup,cid,event,source,card,changed,revision,suggestion) VALUES(?,?,?,?,?,?,?,?)",
+                           (setup, cid, event, source, card, now, revision, suggestion))
         await conn.commit()
 
     async def mark_mail_answered(self, setup, cid, event):
