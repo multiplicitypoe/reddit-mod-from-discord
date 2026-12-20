@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import os
 import logging
 from typing import Any
 
@@ -48,6 +49,12 @@ async def add_history(store, setup: str, thread: dict) -> None:
             if not match:
                 continue
             actor, action, reason = match.groups()
+            if action in ("lock","unlock"):
+                if action=="lock" and actor.casefold() in os.getenv("MAIL_AUTOMATIC_LOCK_ACCOUNTS","").casefold().split(","):
+                    item["auto_lock"]=True
+                else:
+                    item.pop("auto_lock",None)
+                continue
             if action in {"approvecomment", "approvelink"}:
                 label = "approved"
             elif action in {"removelink", "removecomment", "spamlink", "spamcomment"}:
@@ -60,9 +67,17 @@ async def add_history(store, setup: str, thread: dict) -> None:
                 item["filter"] = reason
             else:
                 item.pop("filter", None)
+            if action in ("removelink","removecomment") and actor.lower()=="automoderator" and reason:
+                item["previous_filter"]=reason
             decisions.append(label)
         if decisions:
             item["history"] = " • Log: " + " → ".join(decisions[-2:])
+
+
+PRIVATE_SIGNAL = re.compile(
+    r"(?i)\b(?:ban[ -]?eva(?:sion|d\w*)|evad\w* (?:a |the |your )?ban|shadow[ -]?ban\w*|"
+    r"linked accounts?|device (?:id|fingerprint)|high[ -]confidence (?:match|flag))\b"
+)
 
 
 ASK_LINK = "Hey, could you send a link to the post or comment so we can check what happened?"
@@ -137,6 +152,9 @@ async def dispatch(bot, interaction, sub: str, owner: int, *, appeals=False, con
     try:
         if reply is not None:
             revision, body = reply
+            if PRIVATE_SIGNAL.search(body):
+                await interaction.followup.send("Remove private account signals from the reply. Nothing sent.",**PRIVATE)
+                return
             if card_id:
                 row = await bot.store.mail_card(runtime.setup_id,conversation)
                 if (not row or row["answered"] or row["card"]!=card_id or row["revision"]!=revision

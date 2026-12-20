@@ -100,3 +100,28 @@ def test_no_new_reply_when_case_changes_during_read(monkeypatch):
         monkeypatch.setattr(ui,"recommend",AsyncMock(return_value=ui.Plan("why","draft",close=True)))
         assert await cards.content(rt,guild,None,"abc","xyz",None) is None
     asyncio.run(run())
+
+
+def test_local_only_account_check_and_independent_restoration(monkeypatch):
+    thread=sample()
+    item=thread["context"][0]
+    item["filter"] = "Example ban evasion match"
+    monkeypatch.setenv("MAIL_ADVICE_SETUPS", "s")
+    monkeypatch.setenv("MAIL_ADVICE_KEY", "test")
+    store = AsyncMock()
+    result = asyncio.run(m.recommend(Obj(setup_id="s"), store, thread))
+    store.reserve_advice.assert_not_awaited()
+    assert not result.post and not result.close and "try again" in result.draft
+    with pytest.raises(ValueError):
+        m.evidence(thread, [])
+    with pytest.raises(ValueError):
+        m.check_proposal(
+            dict(action="answer", why="Example", reply="A ban evasion flag."),
+            ["answer"],
+        )
+    checks = dict(grounded=0.98, reply=0.98, resolve=0.98, mistaken=0.95)
+    plan = m.choose(sample(), response("answer"), checks)
+    assert plan.post == "t3_xyz" and plan.manual
+    item["filter"] = "Ordinary example"
+    item["restorable"] = False
+    assert m.choose(thread, response("answer"), checks).post is None
