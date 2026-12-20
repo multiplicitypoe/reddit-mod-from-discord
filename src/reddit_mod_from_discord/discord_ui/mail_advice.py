@@ -155,6 +155,12 @@ async def assess(key, facts):
             raise ValueError("incomplete assessment")
         plan=check_proposal(json.loads(choice["message"]["content"]),facts["allowed"])
         questions=QUESTIONS.copy()
+        if plan["action"]=="answer" and len(facts.get("messages",[]))>1 and "restore" not in facts["allowed"]:
+            questions["acknowledged"]=(
+                "Does the latest member turn clearly acknowledge a resolution, withdraw the request, "
+                "or say they found what they needed, with nothing left to address? Reject an open "
+                "question, disputed decision, promised follow-up, new evidence, or safety concern. "
+                "Thanks on its own while waiting for help isn't enough.")
         if "restore" in facts["allowed"] and plan["action"]!="restore":
             questions["mistaken"]=("Independently check the only matching item. Does the evidence clearly "
                 "show the filter misread it and a moderator should consider approving it? Reject an ambiguous "
@@ -178,6 +184,10 @@ def choose(thread, proposal, checks):
         return known
     action, why, reply = (proposal[k].strip() for k in FIELDS)
     target = eligible_item(thread)
+    if (not target and action=="answer" and len(thread.get("messages",[]))>1
+            and checks.get("acknowledged",0)>=.90 and all(checks[k]>=.85 for k in QUESTIONS)
+            and "?" not in thread["messages"][-1]["text"] and not WRITES.search(reply)):
+        return Plan("No reply needed. "+why, reply, archive_first=True)
     if target and action!="restore" and checks.get("mistaken",0)>=.85:
         manual=inspect_removal(thread)
         return Plan("Check the removal. The second check flagged a possible false positive. "+why,
