@@ -120,3 +120,16 @@ def test_review_stays_on_the_alert_and_skips_locked_and_hidden(monkeypatch):
     assert "4 of 6 open" in card.footer.text
     assert str(card.to_dict()).count("https://redd.it/")==3
     assert "wiki" not in str(card.to_dict())
+
+
+def test_preview_text_only_contains_matching_public_lines():
+    from reddit_mod_from_discord.discord_ui.topic_review import preview_text
+    link = "https://www.reddit.com/r/example/comments/abc/fruit/"
+    line = f"- [More fruit]({link})"
+    page = ("**This is a dry run.**\n## Food\n"+line+"\n- [Soup](https://redd.it/def)\n"
+            "AITOMOD-DUPLICATES-START: private notes\n* [ ] "+link+"\n* [ ] "
+            "https://www.reddit.com/r/example/comments/ghi/other/\nAITOMOD-DUPLICATES-END")
+    assert preview_text(page,["abc","ghi"])[0].description=="**Food**\n"+line
+    assert preview_text(page,["abc","xyz"])==[]
+    assert preview_text(page.replace("START","missing"),["abc"])==[]
+    assert "No text" in preview_text(page,["ghi"])[0].title

@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 import discord
 from discord import app_commands
 
-from .topic_review import alert_posts, review_topic
+from .topic_review import alert_posts, review_topic, read_preview, show_review
 from reddit_mod_from_discord.acting import acting_discord_user
 from reddit_mod_from_discord.discord_ui.report_view import _spawn
 from reddit_mod_from_discord.permissions import is_allowed_moderator
@@ -80,11 +80,25 @@ async def _private_preview(bot, interaction, setup_id, *, alert=False):
             await interaction.edit_original_response(content="I couldn't identify the posts on this alert.")
             return
         await interaction.edit_original_response(content=f"Checking the {len(scope[1])} linked posts…")
-        card = await review_topic(runtime, *scope)
+        card, drafts = await asyncio.gather(review_topic(runtime,*scope),read_preview(runtime,scope[1]))
+        if not drafts:
+            await interaction.edit_original_response(content="Preparing the actual draft for these posts. Nothing will be published.")
+            token = acting_discord_user.set(uid)
+            try:
+                async with asyncio.timeout(660):
+                    answer = await _ask(runtime, "preview", None)
+                    drafts = await read_preview(runtime,scope[1],answer)
+            except Exception:
+                logger.warning("Could not confirm topic draft for %s",runtime.setup_id)
+            finally:
+                acting_discord_user.reset(token)
+        if not drafts:
+            drafts = [discord.Embed(title="Public text unavailable",
+                                    description="I couldn't verify a draft covering this whole group. No changes made.")]
         if not await _still_allowed(bot, runtime, uid):
             await interaction.edit_original_response(content="I couldn't verify your mod access.")
             return
-        await interaction.edit_original_response(content=None, embed=card, allowed_mentions=discord.AllowedMentions.none())
+        await show_review(interaction,card,drafts)
         return
     message = await interaction.edit_original_response(
         content=f"Preparing today's r/{sub} feedback preview. Nothing will be published or removed.")
@@ -108,7 +122,7 @@ async def _private_result(bot, runtime, uid, message):
 
 class PreviewButton(discord.ui.DynamicItem[discord.ui.Button], template=r"feedback-preview:(?P<setup_id>[^:]+)"):
     def __init__(self, setup_id):
-        super().__init__(discord.ui.Button(label="Review these posts", style=discord.ButtonStyle.primary,
+        super().__init__(discord.ui.Button(label="Preview text + review", style=discord.ButtonStyle.primary,
                                           custom_id=f"feedback-preview:{setup_id}"))
         self.setup_id=setup_id
 
