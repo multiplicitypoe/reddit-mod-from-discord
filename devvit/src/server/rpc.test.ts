@@ -139,6 +139,8 @@ test('comment extras give the parent comment and the post', async () => {
 test('report reason counts are used only when they match the total', async () => {
   const {withCounts} = await import('./rpc.ts')
   assert.deepEqual(withCounts(['Spam', 'Rule 1'], 3, {Spam: '2', 'Rule 1': '1'}), [['Spam', 2], ['Rule 1', 1]])
+  assert.deepEqual(withCounts(['A','B'],3,{A:'2',C:'1'}),['A','B'])
+  assert.deepEqual(withCounts(['A','B'],3,{A:'1.5',B:'1.5'}),['A','B'])
   assert.deepEqual(withCounts(['Spam'], 1, {Spam: '4'}), ['Spam'])
 })
 

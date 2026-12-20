@@ -19,6 +19,7 @@ export type RawItem = {
   is_self: boolean | null
   num_comments: number | null
   num_reports: number
+  score?: number
   user_reports: Array<string | [string, number]>
   mod_reports: Array<[string, string]>
   created_utc: number
@@ -80,9 +81,13 @@ export type ReasonCounts = (fullname: string) => Promise<Record<string, string>>
 // Reddit gives an app the reasons but not their counts. The app's own counts are used when they
 // add up to Reddit's total, which also means they are from the current round of reports.
 export function withCounts(reasons: string[], total: number, counts: Record<string, string>): Array<string | [string, number]> {
-  const nums = Object.values(counts).map(Number)
-  if (!reasons.length || nums.reduce((a, b) => a + b, 0) !== total) return reasons
-  return reasons.map(r => [r, Number(counts[r]) || 1])
+  const distinct = [...new Set(reasons)]
+  if (!distinct.length || distinct.length !== reasons.length || Object.keys(counts).length!==distinct.length)
+    return reasons
+  const nums = distinct.map(r => Number(counts[r]))
+  if (!nums.every(n => Number.isSafeInteger(n) && n > 0) || nums.reduce((a,b)=>a+b,0)!==total)
+    return reasons
+  return distinct.map((r,i)=>[r,nums[i]!])
 }
 
 export class RpcError extends Error {
@@ -145,7 +150,7 @@ export function rawPost(p: PostLike): RawItem {
     name: p.id, kind: 'submission', subreddit: p.subredditName, author: p.authorName || '[deleted]',
     permalink: p.permalink, title: p.title, body: p.body ?? '',
     url: isSelf ? null : p.url, thumbnail: thumb && /^https?:/.test(thumb) ? thumb : (p.gallery?.[0]?.url ?? null),
-    is_self: isSelf, num_comments: p.numberOfComments, num_reports: p.numberOfReports,
+    is_self: isSelf, ...('score' in p && typeof p.score === 'number' ? {score:p.score} : {}), num_comments: p.numberOfComments, num_reports: p.numberOfReports,
     user_reports: p.userReportReasons, mod_reports: p.modReports.map(r => [r.reason, r.author]),
     created_utc: secs(p.createdAt), locked: p.locked, ignore_reports: p.ignoringReports,
     removed: p.removed || p.spam, approved: p.approved, parent_id: p.crosspostParentId ?? null,
@@ -192,7 +197,7 @@ export async function handleRpc(body: unknown, reddit: RedditLike, subreddit: st
   const raw = async (t: PostLike | CommentLike) => {
     const item = isPost(t) ? rawPost(t) : rawComment(t, await titleOf(t.postId))
     if (reasonCounts && item.user_reports.length)
-      item.user_reports = withCounts(t.userReportReasons, item.num_reports, await reasonCounts(t.id))
+      item.user_reports = withCounts(t.userReportReasons, item.num_reports - item.mod_reports.length, await reasonCounts(t.id))
     return item
   }
 
