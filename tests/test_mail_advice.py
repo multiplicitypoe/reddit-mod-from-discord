@@ -233,3 +233,24 @@ def test_both_approval_paths_keep_the_post_link_and_dont_rewrite_mod_notes():
     p=m.addressed(t,m.with_options(t,choice))
     assert p.draft.startswith(("Hi!","Hey!")) and p.draft.endswith("https://redd.it/xyz")
     assert p.other_reply.startswith(("Hi!","Hey!")) and p.why==choice.why
+
+
+def test_answer_the_follow_up_without_reopening_an_appeal():
+    initial = {"items": [], "first_reply": True}
+    assert m.FOLLOWUP not in m.instructions_for(initial)
+    for items in [[], [{"different_author": True}]]:
+        prompt = m.instructions_for(dict(initial, first_reply=False, items=items))
+        assert m.FOLLOWUP in prompt
+        assert ("link is usable" in prompt) == bool(items)
+
+
+def test_followup_cannot_claim_a_new_action(monkeypatch):
+    answer = dict(action="answer",why="They asked for clarification.",reply="Original")
+    async def rewrite(text):
+        monkeypatch.setattr(m, "request", AsyncMock(return_value={"choices":[
+            {"finish_reason":"stop","message":{"content":text}}]}))
+        return await m.clarify(None, {"messages": [],"allowed":["answer"]},answer)
+    assert asyncio.run(rewrite("We've unbanned you and reopened the discussion."))==answer
+    assert asyncio.run(rewrite("SKIP"))==answer
+    body="If I asked for help and got that reply, I'd feel brushed off."
+    assert asyncio.run(rewrite(body))==dict(answer,reply=body)
