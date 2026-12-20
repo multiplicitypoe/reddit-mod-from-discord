@@ -69,7 +69,7 @@ def _extract_key_and_title(raw_title: str, fallback_key: str) -> tuple[str, str]
     return key, match.group("title").strip()
 
 
-def parse_toolbox_wiki_payload(raw: str, *, kind: ThingKind, subreddit: str = "") -> RemovalReasonSet | None:
+def parse_toolbox_wiki_payload(raw: str, *, kind: ThingKind) -> RemovalReasonSet | None:
     """
     Parse a /wiki/toolbox JSON blob (Toolbox removal reasons).
     Returns None if payload isn't valid JSON or doesn't contain removalReasons.
@@ -89,19 +89,6 @@ def parse_toolbox_wiki_payload(raw: str, *, kind: ThingKind, subreddit: str = ""
     header = _toolbox_decode(header_raw) if isinstance(header_raw, str) else ""
     footer = _toolbox_decode(footer_raw) if isinstance(footer_raw, str) else ""
 
-    # A sequel community imported the first community's Toolbox settings.
-    # Only localize our own rules and header. Preserve references to other posts.
-    original = re.match(r"Regarding your post to /r/(\w+):", header, re.I)
-    source = original[1] if original and original[1].casefold()+"2" == subreddit.casefold() else ""
-
-    def localize(text: str, *, intro: bool = False) -> str:
-        if not source:
-            return text
-        suffix = r"(?=:| subreddit rule)" if intro else r"(?=/wiki/rules(?:[)/#?\s]|$))"
-        return re.sub(r"/r/" + re.escape(source) + suffix, "/r/" + subreddit, text, flags=re.I)
-
-    header = localize(header, intro=True)
-    footer = localize(footer)
     reasons_raw = removal.get("reasons")
     if not isinstance(reasons_raw, list):
         return None
@@ -118,7 +105,7 @@ def parse_toolbox_wiki_payload(raw: str, *, kind: ThingKind, subreddit: str = ""
             continue
 
         key, title = _extract_key_and_title(raw_title, f"r{idx}")
-        text = localize(_toolbox_decode(raw_text).strip())
+        text = _toolbox_decode(raw_text).strip()
         remove_posts = bool(entry.get("removePosts", True))
         remove_comments = bool(entry.get("removeComments", True))
         reason = RemovalReason(
