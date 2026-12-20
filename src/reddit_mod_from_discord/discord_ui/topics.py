@@ -59,7 +59,7 @@ async def topic_embeds(runtime, data, heading):
     for offset in range(0,len(lines),20):
         title = heading if not offset else f"More posts · {offset+1}–{min(offset+20,len(lines))}"
         result.append(discord.Embed(title=title,description="\n".join(lines[offset:offset+20])))
-    result[-1].set_footer(text="Review just these posts here in Discord. Nothing will be changed.")
+    result[-1].set_footer(text="Preview this topic’s draft and the mod recommendation. Nothing goes live.")
     return result
 
 

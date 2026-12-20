@@ -57,3 +57,68 @@ async def review_topic(runtime, topic, ids):
         notes.append(f"{len(ids)-len(rows)} hidden or unavailable")
     card.set_footer(text=" · ".join(notes+["No changes made"]))
     return card
+
+
+def preview_text(markdown, ids):
+    """Extract only public lines for the alert, never the moderator checklist."""
+    text, marker, checklist = markdown.partition("\nAITOMOD-DUPLICATES-START")
+    if not marker or not text.startswith("**This is a dry run.**") or "AITOMOD-DUPLICATES-END" not in checklist:
+        return []
+    wanted = set(ids)
+    reviewed = set(re.findall(r"(?m)^\* \[[ xX]\] https://[^\s]+/comments/([a-z0-9]+)/",checklist))
+    if not wanted.issubset(reviewed):
+        return []
+    heading = last = ""
+    lines = []
+    for line in text.splitlines():
+        if line.startswith("## "):
+            heading = line[3:].strip()
+        elif line.lstrip().startswith(("- ", "* ")) and wanted.intersection(
+                re.findall(r"/comments/([a-z0-9]+)/",line)):
+            if heading and heading != last:
+                lines.append("**"+heading+"**")
+                last = heading
+            lines.append(line)
+    if not lines:
+        return [discord.Embed(title="No text proposed for these posts",
+                              description="All were reviewed. None appears in the public draft.")]
+    pages = []
+    for line in lines:
+        # Keep complete lines and working links together.
+        if len(line)>3800:
+            return []
+        if not pages or len(pages[-1])+len(line)>3800:
+            pages.append(line)
+        else:
+            pages[-1]+="\n"+line
+    return [discord.Embed(title="Proposed public text" if i==0 else "Public text continued",
+                          description=page,colour=discord.Colour.green()) for i,page in enumerate(pages)]
+
+
+async def read_preview(runtime, ids, answer=None):
+    try:
+        if answer is None:
+            answer = await runtime.reddit._feedback_page("feedback_request_status")
+        if not answer or not answer.get("isDone"):
+            return []
+        match = re.search(r"/wiki/([a-zA-Z0-9_/]+_preview)\b",answer.get("message",""))
+        if not match:
+            return []
+        raw = await runtime.reddit._call("wiki",page=match[1])
+        return preview_text(raw.get("content") or "",ids)
+    except Exception:
+        return []
+
+
+async def show_review(interaction, review, drafts):
+    # Discord limits the total embed length per message.
+    review.title = "Mod recommendation · " + review.title
+    items = drafts+[review]
+    if len(items)<=10 and sum(map(len,items))<5600:
+        await interaction.edit_original_response(content=None,embeds=items,
+                                                 allowed_mentions=discord.AllowedMentions.none())
+        return
+    await interaction.edit_original_response(content=None,embed=items[0],
+                                             allowed_mentions=discord.AllowedMentions.none())
+    for page in items[1:]:
+        await interaction.followup.send(embed=page,allowed_mentions=discord.AllowedMentions.none())
