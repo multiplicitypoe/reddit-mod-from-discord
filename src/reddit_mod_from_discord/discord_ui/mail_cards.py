@@ -121,7 +121,15 @@ def inbox_embed(sub, thread, created, plan=None):
     return data, plan.draft
 
 
-def receipt(sub, thread, label, body=None, when=None):
+def superseded(summary, url):
+    data=discord.Embed(title=summary.title, url=summary.url,
+                       description="**Member followed up** · [See the latest exchange]("+url+")",
+                       colour=discord.Colour.light_grey())
+    data.set_author(name=summary.author.name)
+    return data
+
+
+def receipt(sub, thread, label, body=None, when=None, *, original=None):
     """Match the reply to this member turn, never a previous exchange."""
     messages = thread["messages"]
     index = max(i for i, m in enumerate(messages) if not m["mod"])
@@ -139,16 +147,26 @@ def receipt(sub, thread, label, body=None, when=None):
                          colour=discord.Colour.green() if "Closed" in label else discord.Colour.blue())
     data.set_author(name=f"r/{sub}  •  u/{plain(thread['member'])}")
     link_mail(data,thread)
-    question = " ".join(member_turn(messages[:index+1]).split())
-    question = question[:360].rstrip()+"…" if len(question)>360 else question
-    data.description = f"**{label}**\n> " + question.replace("\n","\n> ")
+    if original and not body and "Closed" in label:
+        data.description = "**Duplicate closed** · No second reply sent.\n[See the original conversation]("+original+")"
+        data.colour=discord.Colour.light_grey()
+        return data
+    prior = next((i for i in range(index-1,-1,-1) if messages[i]["mod"]), None)
+    lines=[f"**{label}**"]
+    if prior is not None:
+        opening=next((m for m in messages[:prior] if not m["mod"]),None)
+        if opening:
+            lines.append("**Member** · "+excerpt(opening["text"],220))
+        lines.append("**Earlier team reply** · "+excerpt(messages[prior]["text"],300))
+    speaker="Member follow-up" if prior is not None else "Member"
+    question=" ".join(member_turn(messages[:index+1]).split())
+    lines.append(f"**{speaker}** · "+(question[:359]+"…" if len(question)>360 else question))
+    data.description = "\n\n".join(lines)
     if body:
         actual = plain(body).strip()
         # The history button shows the rest of long replies.
         text = actual if len(actual)<=900 else actual[:896].rstrip()+"…"
         data.add_field(name="Mod team replied",value=text,inline=False)
-    elif "Closed" in label:
-        data.add_field(name="Archived",value="No reply sent.",inline=False)
     for item in thread.get("context",[])[:2]:
         key = item["id"]
         if re.fullmatch(r"t3_[a-z0-9]+",key):
@@ -160,8 +178,10 @@ def receipt(sub, thread, label, body=None, when=None):
         title = plain(item["label"])[:135] or "View on Reddit"
         data.add_field(name="Approved post" if "Approved" in label and len(thread["context"])==1 and key.startswith("t3_") else "Related item",
                        value=f"[{title}]({url})",inline=False)
-    data.set_footer(text="Archived" if "Closed" in label else "Archive unconfirmed" if "unconfirmed" in label
-                    else "Waiting for member")
+    if "Closed" not in label:
+        data.set_footer(text="Archive unconfirmed" if "unconfirmed" in label else "Waiting for member")
+    elif not body:
+        data.set_footer(text="No further reply sent" if prior is not None else "No reply sent")
     return data
 
 
@@ -418,7 +438,8 @@ class MailCards:
         if incoming is not None and (digest:=repeat_key(thread)):
             previous=await self.bot.store.find_repeat(runtime.setup_id,cid,digest,incoming["source"])
             if previous:
-                url=f"https://discord.com/channels/{guild.id}/{cfg.discord_mail_channel_id}/{previous}"
+                incoming["duplicate_of"],original_card=previous
+                url=f"https://discord.com/channels/{guild.id}/{cfg.discord_mail_channel_id}/{original_card}"
                 data,link=repeat_card(cfg.reddit_subreddit,thread,created,url)
                 await add_history(self.bot.store,runtime.setup_id,thread)
                 decision=binding(thread,Plan("",close=True))
@@ -618,7 +639,8 @@ class MailCards:
                     card = await channel.send(embed=data, view=view, silent=True,
                                               allowed_mentions=discord.AllowedMentions.none())
                 await self.bot.store.save_mail_card(runtime.setup_id, cid, event, source, card.id,
-                                                    revision=revision, suggestion=draft,decision=decision)
+                                                    revision=revision, suggestion=draft,decision=decision,
+                                                    duplicate_of=incoming.get("duplicate_of"))
                 if incoming.get("digest"):
                     await self.bot.store.remember_digest(runtime.setup_id,cid,event,incoming["digest"])
                 if old and card.id != old["card"]:
@@ -627,15 +649,9 @@ class MailCards:
                     try:
                         prior = await channel.fetch_message(old["card"])
                         if prior.author.id == self.bot.user.id and prior.embeds:
-                            summary = prior.embeds[0]
-                            if not old["answered"]:
-                                summary = discord.Embed(title=summary.title,description="Newer message received",
-                                                         colour=discord.Colour.light_grey())
-                                summary.set_author(name=prior.embeds[0].author.name)
-                            link = discord.ui.View(timeout=None)
                             url = f"https://discord.com/channels/{guild.id}/{cfg.discord_mail_channel_id}/{card.id}"
-                            link.add_item(discord.ui.Button(label="Latest message",url=url))
-                            await prior.edit(embeds=[summary],view=link,allowed_mentions=discord.AllowedMentions.none())
+                            await prior.edit(embeds=[superseded(prior.embeds[0],url)],view=None,
+                                             allowed_mentions=discord.AllowedMentions.none())
                     except discord.HTTPException:
                         logger.warning("Could not link previous inbox card")
         return True
@@ -660,7 +676,12 @@ class MailCards:
                 return False
             if not body and "Replied" in label and not thread["messages"][-1]["mod"]:
                 return False
-            data = receipt(runtime.settings.reddit_subreddit,thread,label,body)
+            original=None
+            if dict(old).get("duplicate_of") and "Closed" in label and not body:
+                anchor=await self.bot.store.mail_card(runtime.setup_id,old["duplicate_of"])
+                if anchor:
+                    original=f"https://discord.com/channels/{guild.id}/{channel.id}/{anchor['card']}"
+            data = receipt(runtime.settings.reddit_subreddit,thread,label,body,original=original)
             card = channel.get_partial_message(old["card"])
             await card.edit(embeds=[data], view=self.view(reply=False),allowed_mentions=discord.AllowedMentions.none())
             await self.bot.store.mark_mail_answered(runtime.setup_id,cid,previous_event,

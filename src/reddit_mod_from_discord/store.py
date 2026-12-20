@@ -150,7 +150,7 @@ class BotStore:
 
         async with conn.execute("PRAGMA table_info(mail_cards)") as cur:
             columns = {row["name"] for row in await cur.fetchall()}
-        for column in ("revision", "suggestion", "decision", "initial_digest", "closed"):
+        for column in ("revision", "suggestion", "decision", "initial_digest", "closed", "duplicate_of"):
             if column not in columns:
                 await conn.execute(f"ALTER TABLE mail_cards ADD COLUMN {column} TEXT")
         cursor = await conn.execute("PRAGMA table_info(reported_items)")
@@ -578,21 +578,21 @@ class BotStore:
             row = await cursor.fetchone()
             return row["cid"] if row else None
 
-    async def save_mail_card(self, setup, cid, event, source, card, *, revision=None, suggestion=None, decision=None):
+    async def save_mail_card(self, setup, cid, event, source, card, *, revision=None, suggestion=None, decision=None, duplicate_of=None):
         conn = self._require_conn()
         now = time.time()
         await conn.execute("DELETE FROM mail_cards WHERE changed < ?", (now - 30*86400,))
-        await conn.execute("INSERT OR REPLACE INTO mail_cards(setup,cid,event,source,card,changed,revision,suggestion,decision) VALUES(?,?,?,?,?,?,?,?,?)",
-                           (setup, cid, event, source, card, now, revision, suggestion, decision))
+        await conn.execute("INSERT OR REPLACE INTO mail_cards(setup,cid,event,source,card,changed,revision,suggestion,decision,duplicate_of) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                           (setup, cid, event, source, card, now, revision, suggestion, decision, duplicate_of))
         await conn.commit()
 
     async def find_repeat(self,setup,cid,digest,source):
         async with self._require_conn().execute(
-            "SELECT card FROM mail_cards WHERE setup=? AND cid<>? AND initial_digest=? "
+            "SELECT cid, card FROM mail_cards WHERE setup=? AND cid<>? AND initial_digest=? "
             "AND abs(source-?)<=? ORDER BY source LIMIT 1",
             (setup,cid,digest,source,120000<<22)) as cursor:
             row=await cursor.fetchone()
-            return row["card"] if row else None
+            return (row["cid"],row["card"]) if row else None
 
     async def remember_digest(self,setup,cid,event,digest):
         conn=self._require_conn()
