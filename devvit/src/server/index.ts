@@ -1,8 +1,9 @@
+import {routineMail} from './routineMail.ts'
 import {mailSignals} from './mail.ts'
 import {topicCheck} from './topics.ts'
 import {recordDiscussion, reviewQueue, type Event} from './discussion.ts'
 import type {IncomingMessage, ServerResponse} from 'node:http'
-import {context, createServer, getServerPort, reddit, redis} from '@devvit/web/server'
+import {context, createServer, getServerPort, reddit, redis, settings} from '@devvit/web/server'
 import {onCommentReport, onPostReport, onIncomingMail, reasonsKey} from './reports.ts'
 import {handleRpc, type RedditLike, RpcError} from './rpc.ts'
 
@@ -20,6 +21,10 @@ function send(res: ServerResponse, status: number, body: unknown): void {
   res.end(text)
 }
 
+async function claimReply(key:string) {
+  return Boolean(await redis.set(key, '1', {nx:true, expiration:new Date(Date.now() + 86400000)}))
+}
+
 const server = createServer(async (req, res) => {
   try {
     if (req.method !== 'POST') return send(res, 404, {error: 'not found'})
@@ -32,6 +37,21 @@ const server = createServer(async (req, res) => {
         const event = (await readJson(req)) as Parameters<typeof onIncomingMail>[0]
         const result = await onIncomingMail(event, context.subredditName!)
         console.log('mail event ' + result)
+        if (result==='sent' && event.conversationId && event.messageId) {
+          const sub=context.subredditName!
+          const outcome=await routineMail(sub,event.conversationId,event.messageId,{
+            api:reddit.modMail,claim:claimReply,
+            pins:()=>reddit.getHotPosts({subredditName:sub,limit:10,pageSize:10}).get(10),
+            live:async()=>await settings.get('routineReplies')===true,
+            withinLimit:async()=>{
+              const key='routine-mail:'+new Date().toISOString().slice(0,10)
+              const count=await redis.incrBy(key,1)
+              if (count===1) await redis.expire(key,172800)
+              return count<=5
+            },
+          })
+          console.log('routine mail '+outcome)
+        }
         return send(res, 200, {status:result})
       }
       case '/internal/triggers/on-post-report': {
@@ -58,7 +78,7 @@ const server = createServer(async (req, res) => {
         if (op === 'reviewQueue') return send(res, 200, await reviewQueue(context.subredditName!))
         try {
           const result = await handleRpc(body, reddit as unknown as RedditLike, context.subredditName!, id => redis.hGetAll(reasonsKey(id)),
-            async key => Boolean(await redis.set(key, '1', {nx:true, expiration:new Date(Date.now() + 86400000)})))
+            claimReply)
           console.log(`rpc; op=${String(op)} ok`)
           return send(res, 200, result)
         } catch (err) {
