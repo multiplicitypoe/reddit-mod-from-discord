@@ -38,6 +38,8 @@ def creation_context(text):
 
 
 def rule_hint(p):
+    if p.kind=="submission" and p.advice:
+        return p.advice["rule"] if p.advice.get("rule") in RULES and not disputed(p) else None
     text=p.title+" "+(p.snippet or "") if p.kind=="submission" else p.snippet or ""
     # A report is an allegation. In particular, don't let list order choose
     # a notice when moderators need to weigh conflicting reasons.
@@ -99,6 +101,17 @@ def review_guidance(p):
         if p.held_by or p.removed:
             return "Check the disputed claim against the discussion before deciding whether to restore it."
         return "Check the claim against the replies. Ask for evidence or a correction if needed. A report alone doesn't settle it."
+    if p.kind=="submission" and p.advice:
+        if not p.advice.get("why"):
+            return "No verified recommendation. Check the post against the rules before deciding."
+        key = rule_hint(p)
+        if key and p.advice["action"]=="remove":
+            label=f"Suggest removing under Rule {key}"
+        elif p.advice["action"]=="approve":
+            label="Suggest approving"
+        else:
+            label=f"Check Rule {key}" if key else "Review needed"
+        return label + " · " + p.advice["why"]
     if len(reasons(p)) > 1:
         return "Reports cite different issues. Check the content against each reason before deciding. No rule preselected."
     key = rule_hint(p)

@@ -1189,10 +1189,13 @@ class ReportView(discord.ui.View):
         more.row = 1
         self.add_item(more)
         key=rule_hint(self.payload)
-        button=discord.ui.Button(label=f"Remove · Rule {key}" if key else "Remove + reason…",
-                                 style=discord.ButtonStyle.primary if key else discord.ButtonStyle.secondary,
+        advice=self.payload.advice or {}
+        undecided=advice.get("action")=="review"
+        label=f"Preview Rule {key}" if key and undecided else f"Remove · Rule {key}" if key else "Remove + reason…"
+        button=discord.ui.Button(label=label,
+                                 style=discord.ButtonStyle.primary if key and not undecided else discord.ButtonStyle.secondary,
                                  custom_id="rmd_explain",row=0)
-        neutral = key or disputed(self.payload) or len(reasons(self.payload)) > 1
+        neutral = undecided or key or disputed(self.payload) or len(reasons(self.payload)) > 1
         self.approve_button.style=discord.ButtonStyle.secondary if neutral else discord.ButtonStyle.success
         if dispute.can_ask(self.payload):
             ask = discord.ui.Button(label="Ask for evidence…", style=discord.ButtonStyle.primary,
