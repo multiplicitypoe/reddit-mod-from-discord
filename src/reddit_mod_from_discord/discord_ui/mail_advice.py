@@ -12,11 +12,11 @@ import re
 import aiohttp
 
 from .mail import PRIVATE_SIGNAL
-from .mail_plan import addressed, first_reply, member_copy, clear_outcome, restricted, Plan, appeal, eligible_item, item_url, inspect_removal, plan_for
+from .mail_plan import network_case, network_response, next_step, addressed, first_reply, member_copy, clear_outcome, restricted, Plan, appeal, eligible_item, item_url, inspect_removal, plan_for
 
 logger = logging.getLogger("reddit_mod_from_discord")
 MODEL = "gpt-6-luna"
-ACTIONS = ("restore", "uphold", "answer", "clarify", "review")
+ACTIONS = ("network_help", "restore", "uphold", "answer", "clarify", "review")
 FIELDS = ("action", "why", "reply")
 SCHEMA = {"type":"object","additionalProperties":False,"required":list(FIELDS),
           "properties":{key:{"type":"string",**({"enum":list(ACTIONS)} if key=="action" else {})}
@@ -139,6 +139,11 @@ def evidence(thread, rules):
     allowed = ["clarify","review","answer"]
     if eligible_item(thread):
         allowed.append("restore")
+    if network_case(thread):
+        allowed.append("network_help")
+        rules=[*rules,dict(short_name="Network support",description=(
+            "Standalone personal network troubleshooting posts go to GGG support. "
+            "Players can ask each other in the pinned Questions Thread. Don't restore a personal troubleshooting post."))]
     if (prior and prior.close) or (len(items)==1 and not items[0]["different_author"]
             and items[0]["status"]=="removed" and items[0]["filter"]):
         allowed.append("uphold")
@@ -154,7 +159,7 @@ def evidence(thread, rules):
                 break
             keep.add(i)
         messages=[messages[i] for i in sorted(keep)]
-    return dict(today=datetime.now(timezone.utc).date().isoformat(),allowed=allowed,first_reply=first_reply(thread),
+    return dict(community=thread.get("community",""),today=datetime.now(timezone.utc).date().isoformat(),allowed=allowed,first_reply=first_reply(thread),
                 subject=clean(thread["subject"],200),items=items,
                 ban_state={k:v for k,v in (thread.get("appealInfo") or {}).items() if k in ("banned","permanent","until")},
                 previous_decision=prior.why if prior else None,
@@ -236,6 +241,14 @@ Keep it under 55 words. Return only the reply. If it's a different type of quest
 
 def instructions_for(facts):
     prompt = INSTRUCTIONS
+    if "network_help" in facts.get("allowed",[]):
+        prompt += """
+Our rule sends personal connectivity support to GGG. Players can also ask in the pinned
+Questions Thread. Choose network_help when the sender is seeking help with their own
+connection problem and the removed posts are about that exact issue. Acknowledge attempts
+already made. Never repeat troubleshooting steps they've tried. A local template provides
+the links. For false positives, wider outage news, a guide or a different question, use the
+normal actions instead."""
     if not facts.get("first_reply", True):
         prompt += FOLLOWUP
     if not any(i.get("different_author") for i in facts.get("items",[])):
@@ -263,6 +276,10 @@ async def assess(key, facts):
         if choice["finish_reason"]!="stop" or choice["message"].get("refusal"):
             raise ValueError("incomplete assessment")
         plan=check_proposal(json.loads(choice["message"]["content"]),facts["allowed"])
+        if plan["action"]=="network_help":
+            # Check the actual suggestion. The destination URL comes only from local settings.
+            checked=network_response(dict(community=facts["community"], context=facts["items"]))
+            plan=dict(plan,why=checked.why,reply=checked.draft)
         if (plan["action"] == "answer" and plan["reply"] and not facts["first_reply"]
                 and "?" in facts["messages"][-1]["body"]):
             try:
@@ -274,6 +291,11 @@ async def assess(key, facts):
             body=re.sub(r"(?:;\s+|\s+[—–]\s+)(\w)",lambda m:". "+m[1].upper(),plan["reply"])
             plan["reply"]=member_copy(body, facts["first_reply"])
         questions=QUESTIONS.copy()
+        if "network_help" in facts["allowed"]:
+            questions["network_help"]=(
+                "Are the removed items AND this request about getting help with the sender's own "
+                "connectivity issue? Asking for a community venue counts. Reject a coincidental keyword, "
+                "reports of a wider outage, performance guides, policy disputes and other requests.")
         if plan["action"]=="answer" and len(facts.get("messages",[]))>1:
             questions["acknowledged"]=(
                 "Does the latest member turn clearly acknowledge a resolution, withdraw the request, "
@@ -308,6 +330,11 @@ def choose(thread, proposal, checks):
         return known
     action, why, reply = (proposal[k].strip() for k in FIELDS)
     target = eligible_item(thread)
+    if network_case(thread) and checks.get("network_help",0)>=.9 and action=="network_help":
+        plan=network_response(thread)
+        return Plan(plan.why,plan.draft,close=min(checks[k] for k in QUESTIONS)>=.8)
+    if action=="network_help":
+        return next_step(thread)
     if target and checks.get("superseded",0)>=.9:
         # Do not offer to put back an old copy just because it is technically eligible.
         done = (action=="answer" and checks.get("acknowledged",0)>=.90
@@ -333,9 +360,7 @@ def choose(thread, proposal, checks):
     if checks["grounded"] < .7 or (reply and checks["reply"] < .7):
         if target:
             return inspect_removal(thread)
-        if len(thread.get("context",[]))==1 and thread["context"][0].get("status")=="approved":
-            return plan_for(thread)
-        return Plan("I couldn’t verify the suggested reply. I’d write this one by hand.")
+        return next_step(thread)
     green = checks["resolve"]>=.8
     if action=="restore" and (not target or not green):
         return Plan("Review the removal. The match or case for approval is uncertain. "+why)
@@ -354,13 +379,14 @@ def choose(thread, proposal, checks):
 def with_options(thread, plan):
     # The suggested answer and the reply that confirms approval are different.
     # Only the latter is bound to the combined action.
-    if plan.post or plan.archive_first or plan.superseded or not eligible_item(thread):
+    if plan.post or plan.archive_first or plan.superseded or (network_case(thread) and plan.draft==network_response(thread).draft) or not eligible_item(thread):
         return plan
     approval = inspect_removal(thread)
     return Plan(plan.why, approval.draft, approval.post, manual=True, other_reply=plan.draft)
 
 
 async def recommend(runtime, store, thread):
+    thread=dict(thread,community=runtime.setup_id.lower())
     return addressed(thread, with_options(thread, await _suggest(runtime, store, thread)))
 
 
