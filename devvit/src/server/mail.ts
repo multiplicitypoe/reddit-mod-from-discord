@@ -9,10 +9,20 @@ export type MailAPI = Mail
 // The SDK currently spreads the wire object, which uses owner rather than subreddit.
 export type Thread = ConversationData & {owner?: {displayName?: string}; isRepliable?: boolean}
 
+// Reddit keeps the automatic flag on a notice even after the member replies.
+// Require the actual public participant message, including on the inbox poll.
+function hasParticipantReply(t: Thread) {
+  const at = Date.parse(t.lastUserUpdate ?? '')
+  const sender = t.participant?.name?.toLowerCase()
+  return !!sender && Number.isFinite(at) && (t.numMessages ?? 0) >= 2 &&
+    Object.values(t.messages ?? {}).some(m => !!m.id && !m.isInternal && !m.author?.isMod &&
+      m.author?.name?.toLowerCase() === sender && Date.parse(m.date ?? '') === at)
+}
+
 export function allowed(t: Thread, sub: string, readArchive = false) {
   const owners = [t.subreddit?.displayName, t.owner?.displayName].filter(Boolean)
   return t.conversationType === 'sr_user' && owners.length && owners.every(o => o!.toLowerCase() === sub.toLowerCase()) &&
-    t.id && /^[a-z0-9]+$/i.test(t.id) && !t.isInternal && !t.isAuto &&
+    t.id && /^[a-z0-9]+$/i.test(t.id) && !t.isInternal && (!t.isAuto || hasParticipantReply(t)) &&
     t.participant?.name && !t.participant.isDeleted && t.lastUserUpdate &&
     (['New','InProgress','Appeals'].includes(t.state ?? '') || (readArchive && t.state === 'Archived'))
 }
@@ -106,7 +116,7 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
       m.author?.name?.toLowerCase() === sender.toLowerCase())
   const canArchive = t.state!=='Archived' && !!t.lastUpdated && !!latest?.id && !!last?.id &&
     latest.author?.isMod===true && !latest.isInternal && t.numMessages===all.length
-  const context = last && t.state !== 'Appeals'
+  const context = last && !t.isAuto && t.state !== 'Appeals'
       ? await mailContext(lookup, sub, sender, t.subject ?? '', last.bodyMarkdown || last.body || '', result.user, reddit)
       : []
   const checked = context.map(item => item.id + ':' + item.status + ':' +

@@ -37,7 +37,7 @@ export function threadLink(posts:Pin[],sub:string,now:number) {
 }
 
 function eligible(t:Thread,user:ConversationUserData|undefined,sub:string,id:string,event:string) {
-  if (!allowed(t,sub) || t.id!==id || t.state!=='New' || t.isRepliable!==true || t.numMessages!==1 ||
+  if (t.isAuto || !allowed(t,sub) || t.id!==id || t.state!=='New' || t.isRepliable!==true || t.numMessages!==1 ||
       !user?.name || user.name.toLowerCase()!==t.participant?.name?.toLowerCase() ||
       user.isShadowBanned || user.muteStatus?.isMuted!==false || user.banStatus?.isBanned!==false) return
   const all = Object.values(t.messages??{})
