@@ -245,7 +245,7 @@ def conditional(row):
 def binding(thread,plan):
     item_state = [(x["id"],x.get("filter"),x.get("history")) for x in thread.get("context",[])]
     if thread.get("accountRules"):
-        item_state.append(("rules",tuple(thread["accountRules"]),sorted((thread.get("examples") or {}).items())))
+        item_state.append(("rules",tuple(thread["accountRules"]),thread.get("privateUpdate",False),sorted((thread.get("examples") or {}).items())))
     if thread.get("visibility"):
         item_state.append(("visibility",tuple(thread["visibility"]["ids"]),thread["visibility"]["total"]))
     action = "lift" if plan.overturn else plan.post or ("ack" if plan.archive_first else "close" if plan.close else "reply")
@@ -415,7 +415,7 @@ class MailCards:
                         draft=next((f.value for f in embed.fields if f.name in ("Mod note","Why unban")),None)
                         if draft:
                             # Keep profile links and card instructions out of the private record.
-                            draft=draft.split("[Check recent comments]")[0].strip() or None
+                            draft=re.sub(r"\[([^\]]+)\]\(https?://[^)]+\)",r"\1",draft).strip() or None
                     elif op=="unban":
                         draft=row["suggestion"] if parts[0]=="lift" else LIFT_COPY
                     else:
@@ -442,15 +442,24 @@ class MailCards:
         if body and not private and PRIVATE_SIGNAL.search(body):
             return "Remove private account signals from the reply. Nothing sent."
         thread = await runtime.reddit.open_mail(cid)
-        if op=="archive":
-            if (body is not None or not row["answered"] or row["closed"] or row["decision"]!="after"
-                    or not thread.get("canArchive") or thread.get("lastMemberId")!=row["event"]
-                    or thread["revision"]!=row["revision"]):
+        if op in ("archive","close"):
+            # Close targets a member turn. A new sample, item edit or private
+            # note isn't another turn. Public replies and new mail still win.
+            archive=op=="archive"
+            rev=thread["revision"]
+            parts=rev.split("/")
+            current=thread.get("lastMemberId") or (parts[2] if len(parts)>=3 else None)
+            valid=(thread.get("canArchive") and row["decision"]=="after" and rev==row["revision"]
+                   if archive else thread.get("canReply") and len(parts)>=3 and parts[2]==row["event"])
+            if (body is not None or note is not None or bool(row["answered"])!=archive
+                    or dict(row).get("closed") or thread.get("archived")
+                    or current!=row["event"] or not valid):
                 return "The conversation changed. Nothing closed."
-            result=await runtime.reddit.resolve_mail(cid,row["revision"],close=True,body=None,post=None)
+            result=await runtime.reddit.resolve_mail(cid,rev,close=True,body=None,post=None)
             if not result.get("closed"):
                 return "Couldn't confirm the archive. Check Conversation."
-            if not await self.answered(runtime,guild,cid,row["event"],"Replied · Closed",thread=thread):
+            label="Replied · Closed" if archive else "Closed"
+            if not await self.answered(runtime,guild,cid,row["event"],label,thread=thread,body=None):
                 return "Closed. The card changed, check the latest message."
             return None
         await add_history(self.bot.store,runtime.setup_id,thread)

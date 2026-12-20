@@ -689,3 +689,21 @@ def test_refresh_starts_with_newest_unanswered_then_rotates(tmp_path):
         finally:
             await store.close()
     asyncio.run(run())
+
+
+def test_close_only_follows_the_member_turn_not_sample_or_private_note():
+    async def run():
+        cards=MailCards(Obj())
+        cards.answered=AsyncMock(return_value=True)
+        original=dict(event="same",answered=False,decision="ack/old",revision="early/1/same")
+        current=dict(canReply=True,revision="later/2/same/note:123",lastMemberId="same",
+                     context=[dict(id="t3_moved")],accountRules=["conduct"])
+        api=Obj(open_mail=AsyncMock(return_value=current),resolve_mail=AsyncMock(return_value={"closed":True}))
+        rt=Obj(reddit=api)
+        assert await cards.apply_decision(rt,None,"abc",original,"close",None) is None
+        api.resolve_mail.assert_awaited_once_with("abc",current["revision"],close=True,body=None,post=None)
+        for change in [dict(canReply=False),dict(lastMemberId="new"),dict(archived=True),dict(revision="later/3/other")]:
+            api.open_mail.return_value=dict(current,**change)
+            assert "changed" in await cards.apply_decision(rt,None,"abc",original,"close",None)
+        assert api.resolve_mail.await_count==1
+    asyncio.run(run())
