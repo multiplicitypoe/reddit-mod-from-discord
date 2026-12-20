@@ -1,0 +1,102 @@
+import asyncio
+from types import SimpleNamespace as Obj
+from unittest.mock import AsyncMock
+
+import pytest
+
+from reddit_mod_from_discord.discord_ui import mail_advice as m
+from reddit_mod_from_discord.store import BotStore
+
+
+def sample():
+    return dict(canReply=True,single=True,subject="Removed post",member="ExampleGuest",messages=[
+        dict(mod=False,text="It explains the new garden. Contact me at nobody@example.invalid or u/ExampleGuest. "
+             "See https://example.invalid/abc and 555-123-4567")],
+        context=[dict(id="t3_xyz",label="How to grow a new tree",status="removed",restorable=True,
+                      linked=True,excerpt="Say hi to ExampleGuest",filter="Plant type")])
+
+def response(action="restore"):
+    return dict(action=action,why="The rule allows tips.",reply="The filter missed your tip. It’s back up.")
+
+def test_evidence_and_action_limits():
+    t=sample()
+    t["context"][0]["private"]="not visible"
+    clean=m.evidence(t,[])
+    assert "restore" in clean["allowed"]
+    for text in ["ExampleGuest","555","example.invalid","not visible","t3_xyz"]:
+        assert text not in str(clean)
+    for change in (dict(restorable=False),dict(filter=None),dict(status="approved")):
+        other=dict(t,context=[{**t["context"][0],**change}])
+        assert "restore" not in m.evidence(other,[])["allowed"]
+    assert "restore" not in m.evidence(dict(t,context=t["context"]*2),[])["allowed"]
+    for change in (dict(action="ban"),dict(post="other"),dict(reply="@everyone"),dict(reply="https://example.invalid")):
+        with pytest.raises(ValueError):
+            m.check_proposal({**response(),**change},clean["allowed"])
+
+
+def test_independent_review():
+    checks=dict(grounded=.99,reply=.99,resolve=.99)
+    for k in checks:
+        p=m.choose(sample(),response(),{**checks,k:.2})
+        assert p.manual and not p.close and p.draft != response()["reply"]
+    plan=m.choose(sample(),response(),checks)
+    assert plan.post=="t3_xyz" and "redd.it/xyz" in plan.draft
+    assert not m.choose(sample(),response("clarify"),checks).close
+    assert not m.choose(sample(),response("review"),checks).close
+
+
+def test_api_checks_and_refusals(monkeypatch):
+    import json
+    async def run():
+        facts=m.evidence(sample(),[])
+        a=dict(choices=[dict(finish_reason="stop",message=dict(content=json.dumps(response())))])
+        answers=[dict(name=k,type="predicate",probability=.98) for k in m.QUESTIONS]
+        req=AsyncMock(side_effect=[a,dict(answers=answers)])
+        monkeypatch.setattr(m,"request",req)
+        result,probs=await m.assess("unused",facts)
+        assert probs["resolve"]==.98 and result==response()
+        assert req.await_args_list[0].args[2]["store"] is False
+        assert req.await_args_list[1].args[1]=="decisions"
+        for bad in (answers[:-1],answers[::-1],[dict(x,probability=float("nan")) for x in answers]):
+            req.side_effect=[a,dict(answers=bad)]
+            with pytest.raises(ValueError):
+                await m.assess("unused",facts)
+    asyncio.run(run())
+
+
+def test_cap_survives_restart_and_declines_fail_opening_actions(tmp_path,monkeypatch):
+    async def run():
+        store=BotStore(str(tmp_path/"cases.db"))
+        await store.connect()
+        assert sum(await asyncio.gather(*(store.reserve_advice("s",2) for _ in range(5))))==2
+        await store.close()
+        await store.connect()
+        try:
+            assert not await store.reserve_advice("s",2)
+            monkeypatch.setenv("MAIL_ADVICE_SETUPS","other")
+            monkeypatch.setenv("MAIL_ADVICE_KEY","unused")
+            assess=AsyncMock(side_effect=TimeoutError)
+            monkeypatch.setattr(m,"assess",assess)
+            rt=Obj(setup_id="untouched",reddit=Obj(_call=AsyncMock(return_value=dict(rules=[dict(short_name="No spam")]))))
+            assert (await m.recommend(rt,store,sample())).manual
+            assess.assert_not_awaited()
+            rt.setup_id="other"
+            assert (await m.recommend(rt,store,sample())).manual
+            assess.assert_awaited_once()
+        finally:
+            await store.close()
+    asyncio.run(run())
+
+
+def test_no_new_reply_when_case_changes_during_read(monkeypatch):
+    from reddit_mod_from_discord.discord_ui import mail_cards as ui
+    async def run():
+        rt=Obj(settings=Obj(reddit_subreddit="example",reddit_mod_accounts={42:"ExampleMod"}),
+               allowed_role_ids={7},setup_id="s",reddit=Obj(open_mail=AsyncMock(side_effect=[
+                  dict(sample(),id="abc",revision="1/1/xyz"),dict(sample(),revision="2/2/def")])))
+        guild=Obj(owner_id=42,fetch_member=AsyncMock(return_value=Obj(roles=[Obj(id=7)])))
+        cards=ui.MailCards(Obj(store=Obj(),user=Obj(id=43)))
+        monkeypatch.setattr(ui,"private_inbox",AsyncMock(return_value=True))
+        monkeypatch.setattr(ui,"recommend",AsyncMock(return_value=ui.Plan("why","draft",close=True)))
+        assert await cards.content(rt,guild,None,"abc","xyz",None) is None
+    asyncio.run(run())

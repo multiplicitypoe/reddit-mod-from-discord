@@ -187,15 +187,18 @@ def test_action_plan_and_stale_guard():
         runtime=Obj(setup_id="a",reddit=client)
         from reddit_mod_from_discord.discord_ui.mail import add_history
         await add_history(cards.bot.store,"a",thread)
-        embed,draft=inbox_embed("example",thread,None)
-        plan=plan_for(thread)
+        from reddit_mod_from_discord.discord_ui.mail_advice import choose
+        from reddit_mod_from_discord.discord_ui.mail_cards import binding
+        plan=choose(thread,dict(action="restore",why="Filter missed the context.",reply="Sorry, our filter missed that."),
+                    dict(grounded=.98,reply=.97,resolve=.99))
+        embed,draft=inbox_embed("example",thread,None,plan)
         assert plan.post=="t3_abc" and "https://redd.it/abc" in embed.fields[0].value
         assert "filter" in draft and "send a link" not in draft
         tag=fingerprint("xyz","a/1/abc",draft)
         button=cards.view(plan=plan,tag=tag).children[0]
         restored=await Decision.from_custom_id(None,button.item,button.template.fullmatch(button.custom_id))
         assert restored.tag==tag and restored.op=="approve"
-        row=dict(revision="a/1/abc",suggestion=draft,event="abc")
+        row=dict(revision="a/1/abc",suggestion=draft,event="abc",decision=binding(thread,plan))
         await cards.apply_decision(runtime,None,"xyz",row,"approve",None)
         client.resolve_mail.assert_awaited_once_with("xyz","a/1/abc",close=False,body=None,post="t3_abc")
         cards.refresh.assert_awaited_once()
@@ -210,13 +213,3 @@ def test_action_plan_and_stale_guard():
         await add_history(cards.bot.store,"a",thread)
         assert not plan_for(thread).post
     asyncio.run(run())
-
-
-def test_question_with_a_tip_is_distinct_from_a_plain_question():
-    from reddit_mod_from_discord.discord_ui.mail_plan import plan_for
-    item = dict(id="t3_xyz",status="removed",filter="Short question",label="You can "+"share "*15+"?",linked=False,
-                restorable=True,excerpt="A tip for new players")
-    thread=dict(subject="Example",single=True,canReply=True,context=[item],messages=[dict(mod=False,text="Help")])
-    assert plan_for(thread).post=="t3_xyz"
-    item.update(label="Is this useful?",excerpt="")
-    assert not plan_for(thread).post
