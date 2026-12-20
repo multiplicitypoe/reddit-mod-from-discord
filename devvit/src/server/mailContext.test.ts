@@ -39,3 +39,18 @@ test('removal appeals and mixed wording keep both kinds of match visible',async(
   assert.deepEqual((await read('My comment was removed')).map(x=>x.id),['t1_abc'])
   assert.deepEqual(await read('Please reconsider the ban on my removed post'),[])
 })
+test('lock inquiries surface a visible locked post',async()=>{
+  const read:Lookup=async id=>({...await own(id),approved:false,locked:true})
+  const items=await mailContext(read,'examplesub','ExampleGuest','Why locked?','Hello',user)
+  assert.equal(items[0]?.status,'locked')
+  assert.ok(!items[0]?.restorable)
+})
+test('a link to a notice identifies the member comment immediately above it',async()=>{
+  const link='https://reddit.com/r/examplesub/comments/abc/comment/reply/?a=b'
+  const lookup:Lookup=async id=>({...await own(id),postId:'t3_abc',...(id==='t1_reply'
+    ?{authorName:'AutoModerator',parentId:'t1_xyz',removed:false,body:'Notice'}:{})})
+  const items=await mailContext(lookup,'examplesub','ExampleGuest','Review','['+link+']('+link+')')
+  assert.equal(items[0]?.id,'t1_xyz')
+  assert.equal(items[0]?.notice,'Notice')
+  assert.deepEqual(await mailContext(lookup,'examplesub','OtherGuest','Review',link),[])
+})

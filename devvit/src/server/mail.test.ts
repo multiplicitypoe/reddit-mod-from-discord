@@ -202,3 +202,37 @@ test('comment approval requires a member link, both permissions and stable remov
   assert.equal(comment.approved,false)
   assert.deepEqual(await go(),{approved:true,sent:false,closed:false})
 })
+
+test('archive after our reply needs the exact latest public turn and cannot send again',async()=>{
+  const {thread,run,sent,api}=harness()
+  Object.assign(thread.messages,{three:{id:'three',date:'3',author:{isMod:true},body:'Answered'}})
+  thread.numMessages=3
+  Object.assign(api.modMail,{archiveConversation:async(id:string)=>({conversation:{id,state:'Archived'}})})
+  const {revision,canArchive,canReply}=await run('mailOpen') as {revision:string,canArchive:boolean,canReply:boolean}
+  assert.ok(canArchive && !canReply)
+  const close=()=>run('mailResolve',{revision,body:undefined,close:true})
+  await assert.rejects(run('mailResolve',{revision,close:true}))
+  await assert.rejects(run('mailResolve',{close:true,body:undefined}))
+  thread.numMessages=4
+  await assert.rejects(close())
+  thread.numMessages=3
+  assert.deepEqual(await close(),{approved:false,sent:false,closed:true})
+  assert.equal(sent.length,0)
+})
+test('private account details cannot be sent through either reply route',async()=>{
+  for (const op of ['mailReply','mailResolve']) {
+    const {run,sent}=harness()
+    await assert.rejects(run(op,{close:true,body:'Detected ban evasion'}))
+    assert.equal(sent.length,0)
+  }
+})
+test('an edit outside the preview changes the revision',async()=>{
+  const {api,thread,run}=harness()
+  thread.subject='https://redd.it/abc'
+  const post={id:'t3_abc',title:'Example',body:'x'.repeat(1302),edited:true,authorName:thread.participant.name,subredditName:'ExampleSub'}
+  Object.assign(api,{getPostById:async()=>post})
+  const read=async()=> (await run('mailOpen') as {revision:string}).revision
+  const old=await read()
+  post.body+='y'
+  assert.notEqual(old,await read())
+})
