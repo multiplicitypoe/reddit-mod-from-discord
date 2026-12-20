@@ -42,33 +42,48 @@ def appeal(thread):
                 f"The ban still stands. You can ask us to review it again on {next_date}.", close=True)
 
 
-def eligible_post(thread):
+def item_url(item):
+    if item["id"].startswith("t3_"):
+        return "https://redd.it/"+item["id"][3:]
+    return "https://www.reddit.com"+item["path"]
+
+
+def eligible_item(thread):
     items = thread.get("context",[])
     if len(items)!=1 or not thread.get("canReply"):
         return None
     item=items[0]
     if (item.get("restorable") and item.get("filter") and item["status"] in ("removed","filtered")
-            and re.fullmatch(r"t3_[a-z0-9]+",item["id"])):
+            and not re.search(r"shadowban|ban evasion",item["filter"],re.I)
+            and (re.fullmatch(r"t3_[a-z0-9]+",item["id"]) or
+                 (re.fullmatch(r"t1_[a-z0-9]+",item["id"]) and item.get("linked") and item.get("path")))):
         return item["id"]
     return None
 
 
 def inspect_removal(thread):
-    post = eligible_post(thread)
+    post = eligible_item(thread)
     if not post:
         return None
-    return Plan("Check whether the matched filter applies to the linked post. "
-                "The approval buttons are manual options. The draft below only goes with approval.",
-                "Hey, thanks for flagging this. I’ve reviewed your post and put it back up. "
-                "https://redd.it/"+post[3:],post,manual=True)
+    kind="comment" if post.startswith("t1_") else "post"
+    return Plan(f"Check the matched rule against this {kind}. Approve only if the filter got it wrong.",
+                f"Hey, thanks for flagging this. I’ve reviewed your {kind} and put it back up. "
+                +item_url(thread["context"][0]),post,manual=True)
 
 
 def plan_for(thread):
     if not thread["canReply"]:
         return Plan("This conversation is read only.")
+    account=thread.get("appealInfo",{})
+    if account.get("banned") is False:
+        return Plan("No current ban shown here. Check whether the member means another community.",
+                    "Hey, we don’t see an active ban here. Could you share the message you’re seeing?")
     previous = appeal(thread)
     if previous:
         return previous
+    if account and not any(m["mod"] for m in thread["messages"]) and len(thread["messages"][-1]["text"])<150:
+        return Plan("Ask what changed before deciding the appeal.",
+                    "Hey, what would you like us to reconsider, and what’s changed since the ban?")
     manual = inspect_removal(thread)
     if manual:
         return manual
@@ -76,6 +91,9 @@ def plan_for(thread):
     if len(items) == 1:
         item = items[0]
         key = item["id"]
+        if key.startswith("t1_") and item.get("path") and item["status"]=="approved":
+            return Plan("Comment approved. Confirm the link before replying.",
+                        "Hey, your comment is back up. "+item_url(item),close=True)
         if re.fullmatch(r"t3_[a-z0-9]+", key):
             url = "https://redd.it/"+key[3:]
             if item["status"]=="approved":

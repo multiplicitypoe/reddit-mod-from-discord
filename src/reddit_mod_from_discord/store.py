@@ -150,7 +150,7 @@ class BotStore:
 
         async with conn.execute("PRAGMA table_info(mail_cards)") as cur:
             columns = {row["name"] for row in await cur.fetchall()}
-        for column in ("revision", "suggestion", "decision"):
+        for column in ("revision", "suggestion", "decision", "initial_digest", "closed"):
             if column not in columns:
                 await conn.execute(f"ALTER TABLE mail_cards ADD COLUMN {column} TEXT")
         cursor = await conn.execute("PRAGMA table_info(reported_items)")
@@ -586,9 +586,29 @@ class BotStore:
                            (setup, cid, event, source, card, now, revision, suggestion, decision))
         await conn.commit()
 
-    async def mark_mail_answered(self, setup, cid, event):
+    async def find_repeat(self,setup,cid,digest,source):
+        async with self._require_conn().execute(
+            "SELECT card FROM mail_cards WHERE setup=? AND cid<>? AND initial_digest=? "
+            "AND abs(source-?)<=? ORDER BY source LIMIT 1",
+            (setup,cid,digest,source,120000<<22)) as cursor:
+            row=await cursor.fetchone()
+            return row["card"] if row else None
+
+    async def remember_digest(self,setup,cid,event,digest):
+        conn=self._require_conn()
+        await conn.execute("UPDATE mail_cards SET initial_digest=? WHERE setup=? AND cid=? AND event=?",
+                           (digest,setup,cid,event))
+        await conn.commit()
+
+    async def tracked_mail(self,setup):
+        async with self._require_conn().execute(
+            "SELECT * FROM mail_cards WHERE setup=? AND closed IS NULL AND changed>? ORDER BY card",
+            (setup,time.time()-14*86400)) as cursor:
+            return await cursor.fetchall()
+
+    async def mark_mail_answered(self, setup, cid, event, *, closed=False):
         conn = self._require_conn()
-        await conn.execute("UPDATE mail_cards SET answered=1 WHERE setup=? AND cid=? AND event=?", (setup,cid,event))
+        await conn.execute("UPDATE mail_cards SET answered=1, closed=? WHERE setup=? AND cid=? AND event=?", ("yes" if closed else None,setup,cid,event))
         await conn.commit()
 
     async def recent_post_actions(self, setup_id: str, since: float) -> list[tuple[str, float, str]]:

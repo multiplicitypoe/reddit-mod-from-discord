@@ -55,7 +55,7 @@ def test_incoming_card_lifecycle(tmp_path):
             card=channel.send.await_args.kwargs
             assert card["silent"] and card["view"].is_persistent()
             assert "private example" in card["embed"].description
-            assert [getattr(b,"item",b).label for b in card["view"].children] == ["Custom reply","Reply + close","Close only","Conversation"]
+            assert [getattr(b,"item",b).label for b in card["view"].children if not isinstance(b,discord.ui.Select)] == ["Custom reply","Reply + close","Close only","Conversation"]
             client.open_mail.assert_awaited_once_with("abc")
             assert await store.mail_for_card("other",65) is None
             assert await store.mail_for_card("s",65) == "abc"
@@ -327,4 +327,68 @@ def test_archive_and_ordinary_reply_choices():
             assert sum(b.style!=discord.ButtonStyle.secondary for b in buttons)==1
             if kind.manual:
                 assert all(b.label!="Approve only" for b in buttons)
+    asyncio.run(run())
+
+
+def test_repeat_requires_exact_message_and_member_in_same_setup(tmp_path):
+    from reddit_mod_from_discord.discord_ui.mail_tools import repeat_key
+    async def run():
+        store=BotStore(str(tmp_path/"repeat.db"))
+        await store.connect()
+        try:
+            data=dict(member="Guest",subject="Hello",single=True,canReply=True,messages=[dict(text="A question")])
+            digest=repeat_key(data)
+            assert digest and repeat_key(dict(data,member="Another"))!=digest
+            assert repeat_key(dict(data,messages=[dict(text="A question!")]))!=digest
+            assert not repeat_key(dict(data,single=False))
+            await store.save_mail_card("s","a","event",100,77)
+            await store.remember_digest("s","a","event",digest)
+            assert await store.find_repeat("s","b",digest,100+(11000<<22))==77
+            assert not await store.find_repeat("s","b",digest,100+(121000<<22))
+            assert not await store.find_repeat("other","b",digest,100)
+            assert not await store.find_repeat("s","a",digest,100)
+        finally:
+            await store.close()
+    asyncio.run(run())
+
+
+def test_comment_restoration_uses_permalink_and_latest_filter_only():
+    from reddit_mod_from_discord.discord_ui.mail_plan import plan_for
+    from reddit_mod_from_discord.discord_ui.mail import add_history
+    async def run():
+        item=dict(id="t1_abc",path="/r/examplesub/comments/page/title/abc/",restorable=True,linked=True,status="removed")
+        thread=dict(canReply=True,subject="Review",messages=[dict(text="Please check",mod=False)],context=[item])
+        history=["2026 UTC - u/AutoModerator: removecomment [modlog] (Example rule)"]
+        store=Obj(list_modlog_entries=AsyncMock(return_value=history))
+        await add_history(store,"s",thread)
+        plan=plan_for(thread)
+        assert plan.post=="t1_abc" and "comment" in plan.draft and item["path"] in plan.draft
+        item["linked"]=False
+        assert not plan_for(thread).post
+        item["linked"]=True
+        history.append("2026 UTC - u/OtherMod: removecomment [modlog]")
+        await add_history(store,"s",thread)
+        assert not plan_for(thread).post
+    asyncio.run(run())
+
+
+def test_older_archive_reconciles_without_a_reply(tmp_path):
+    async def run():
+        store=BotStore(str(tmp_path/"sync.db"))
+        await store.connect()
+        try:
+            await store.save_mail_card("s","abc","event",1,22,revision="a/1/event")
+            thread=dict(id="abc",member="Guest",subject="Hello",archived=True,lastMemberId="event",messages=[dict(text="Question",mod=False)])
+            card=Obj(edit=AsyncMock())
+            ch=Obj(permissions_for=lambda _:Obj(view_channel=False),get_partial_message=lambda i:card)
+            guild=Obj(get_channel=lambda _:ch,default_role=1)
+            authorize(guild,ch)
+            rt=Obj(setup_id="s",reddit=Obj(open_mail=AsyncMock(return_value=thread)),allowed_role_ids={10},
+                   settings=Obj(discord_mail_channel_id=11,reddit_mod_accounts={42:"Mod"},reddit_subreddit="examplesub"))
+            cards=MailCards(Obj(user=Obj(id=41),store=store))
+            await cards.sync_known(rt,guild)
+            assert "Closed" in card.edit.await_args.kwargs["embeds"][0].description
+            assert not await store.tracked_mail("s")
+        finally:
+            await store.close()
     asyncio.run(run())

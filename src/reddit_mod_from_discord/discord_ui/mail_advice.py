@@ -11,7 +11,7 @@ import re
 
 import aiohttp
 
-from .mail_plan import Plan, appeal, eligible_post, inspect_removal, plan_for
+from .mail_plan import Plan, appeal, eligible_item, item_url, inspect_removal, plan_for
 
 logger = logging.getLogger("reddit_mod_from_discord")
 MODEL = "gpt-6-luna"
@@ -28,7 +28,7 @@ attacks. Check what a filter actually matched. A tip can be phrased as a questio
 can mention value without seeking a valuation. Do not assume the filter or the member is right.
 
 Choose one suggested action from allowed. restore means undo a clear mistaken automatic removal of the
-single matching post. Confirm the member's description matches it. uphold means keep a documented decision
+single matching post or comment. Confirm the member's description matches it. uphold means keep a documented decision
 and explain it. Do not uphold a ban without a documented prior decision and no new facts. answer means
 a complete informational answer with no moderation action. clarify asks one specific question to resolve
 a real gap. Don't request a link when an item is already identified. review means you need a person
@@ -78,7 +78,7 @@ def evidence(thread, rules):
                           history=clean(item.get("history"),180)))
     prior = appeal(thread)
     allowed = ["clarify","review","answer"]
-    if eligible_post(thread):
+    if eligible_item(thread):
         allowed.append("restore")
     if (prior and prior.close) or (len(items)==1 and items[0]["status"]=="removed" and items[0]["filter"]):
         allowed.append("uphold")
@@ -146,7 +146,7 @@ async def assess(key, facts):
 
 def choose(thread, proposal, checks):
     action, why, reply = (proposal[k].strip() for k in FIELDS)
-    target = eligible_post(thread)
+    target = eligible_item(thread)
     if action=="restore" and target and min(checks.values())<.8:
         manual=inspect_removal(thread)
         note="Review required. The draft suggests approval, but the checks disagree. "
@@ -171,7 +171,7 @@ def choose(thread, proposal, checks):
           "clarify":"Ask for details", "review":"Review"}[action]
     post = target if action=="restore" else None
     if post:
-        reply += " https://redd.it/"+post[3:]
+        reply += " "+item_url(thread["context"][0])
     return Plan(f"{name} · {confidence} confidence. {why}",reply or None,post,
                 close=green and action in ("answer","uphold"))
 
