@@ -135,9 +135,15 @@ def clear_outcome(thread):
             why="Past ban-evasion match. Current list unavailable. "
         if pattern:
             why+=f"AutoMod caught {len(pattern['ids'])} of {pattern['total']} recent items. "
+        examples=list((thread.get("examples") or {}).values())
+        if rules and "conduct" in rules and len(examples)==1 and re.fullmatch(
+                r"(?i)\s*(?:test(?:ing)?|test comment)[.!? ]*",examples[0]):
+            return Plan(why + "The test confirms the filter still applies. It tells us nothing about current "
+                        "conduct. Review the comments behind the restriction before deciding. " + profile,
+                        archive_first=True)
         return Plan(why + profile +
                     "Keep the match private. If abuse continues, keep the filter and close silently. "
-                    "A test comment alone is inconclusive. If conduct improved, consider lifting the filter before inviting a retry.",
+                    "If conduct improved, consider lifting the filter before inviting a retry.",
                     archive_first=True)
     messages = thread.get("messages", [])
     last = messages[-1]["text"] if messages and not messages[-1]["mod"] else ""

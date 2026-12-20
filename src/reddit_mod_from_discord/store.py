@@ -624,7 +624,7 @@ class BotStore:
 
     async def tracked_mail(self,setup):
         async with self._require_conn().execute(
-            "SELECT * FROM mail_cards WHERE setup=? AND closed IS NULL AND changed>? ORDER BY card",
+            "SELECT * FROM mail_cards WHERE setup=? AND closed IS NULL AND changed>? ORDER BY answered ASC,card DESC",
             (setup,time.time()-14*86400)) as cursor:
             return await cursor.fetchall()
 

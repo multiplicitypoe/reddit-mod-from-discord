@@ -292,3 +292,12 @@ def test_unresolved_work_is_not_a_reply(text):
         m.check_proposal(dict(action="answer",why="Details missing",reply=text), ["answer"])
     specific=dict(action="clarify",why="The date is missing.",reply="Could you share the date?")
     assert m.check_proposal(specific, ["clarify"])==specific
+
+
+def test_a_test_message_does_not_demonstrate_improved_conduct():
+    t=sample()
+    t.update(accountRules=["conduct"],examples={"t1_a":"Testing!"})
+    plan=m.clear_outcome(t)
+    assert "tells us nothing" in plan.why and not plan.draft and not plan.post
+    t["examples"]["t1_a"]="A legitimate question about a test."
+    assert "tells us nothing" not in m.clear_outcome(t).why

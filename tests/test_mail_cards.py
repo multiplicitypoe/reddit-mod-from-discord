@@ -675,3 +675,17 @@ def test_internal_note_is_edited_separately_and_never_passed_to_a_reply():
         api.reply_to_mail.assert_not_awaited()
         cards.view(plan=Plan("","text",post="t3_a"),tag="a"*20,page=1,count=3)
     asyncio.run(run())
+
+
+def test_refresh_starts_with_newest_unanswered_then_rotates(tmp_path):
+    async def run():
+        store=BotStore(str(tmp_path/"queue"))
+        await store.connect()
+        try:
+            for mid in (1,2,3,4):
+                await store.save_mail_card("s",str(mid),"e",mid,mid)
+            await store.mark_mail_answered("s","4","e",closed=False)
+            assert [x["card"] for x in await store.tracked_mail("s")]==[3,2,1,4]
+        finally:
+            await store.close()
+    asyncio.run(run())
