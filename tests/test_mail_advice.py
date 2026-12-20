@@ -54,7 +54,10 @@ def test_api_checks_and_refusals(monkeypatch):
         req=AsyncMock(side_effect=[a,dict(answers=answers)])
         monkeypatch.setattr(m,"request",req)
         result,probs=await m.assess("unused",facts)
-        assert probs["resolve"]==.98 and result==response()
+        assert probs["resolve"]==.98 and result["action"]==response()["action"]
+        assert result["reply"].startswith(("Hey!", "Hi!")) and result["reply"].endswith(response()["reply"])
+        sent=json.loads(req.await_args_list[1].args[2]["input"][0]["content"])
+        assert sent["proposal"]==result
         assert req.await_args_list[0].args[2]["store"] is False
         assert req.await_args_list[1].args[1]=="decisions"
         for bad in (answers[:-1],answers[::-1],[dict(x,probability=float("nan")) for x in answers]):
@@ -135,7 +138,7 @@ def test_one_eligible_match_keeps_approval_distinct_from_the_ordinary_reply():
         normal = m.Plan("Check the details.", "How did you measure it?")
         plan = m.with_options(t, normal)
         assert plan.manual and plan.post == "t3_xyz"
-        assert plan.other_reply == normal.draft and "approved" in plan.draft
+        assert plan.other_reply == normal.draft and plan.draft.endswith("https://redd.it/xyz")
         embed, draft = ui.inbox_embed("example", t, None, plan)
         assert ui.alternative(Obj(embeds=[embed])) == normal.draft
         assert draft != normal.draft
@@ -207,3 +210,26 @@ def test_other_author_can_receive_edit_guidance_without_deciding_removal():
     p=dict(action="clarify",why="The guide needs a planting date.",reply="Could you add when to plant it?")
     plan=m.choose(t,p,dict(grounded=.98,reply=.99,resolve=.01))
     assert plan.draft==p["reply"] and not plan.close and not plan.post
+
+
+def test_greet_first_personal_reply_without_restarting_a_conversation():
+    t=sample()
+    t["messages"].insert(0,dict(mod=True,text="Automatic notice"))
+    t["messages"].append(dict(mod=False,text="Just checking"))
+    p=m.Plan("note","Could you share the date?",other_reply="Hi! Thanks for checking.")
+    first=m.addressed(t,p)
+    assert first.draft.startswith(("Hi!","Hey!"))
+    assert first.other_reply.count("!") == 1
+    assert first==m.addressed(t,first)
+    t["messages"]+=[dict(mod=True,text="Can you share the month?"),dict(mod=False,text="May")]
+    follow=m.addressed(t,first)
+    assert follow.draft==p.draft and follow.other_reply=="Thanks for checking."
+    assert m.addressed(t,m.Plan("manual")).draft is None
+
+
+def test_both_approval_paths_keep_the_post_link_and_dont_rewrite_mod_notes():
+    t=sample()
+    choice=m.Plan("Private checklist","Could you clarify?",close=False)
+    p=m.addressed(t,m.with_options(t,choice))
+    assert p.draft.startswith(("Hi!","Hey!")) and p.draft.endswith("https://redd.it/xyz")
+    assert p.other_reply.startswith(("Hi!","Hey!")) and p.why==choice.why
