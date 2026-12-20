@@ -42,6 +42,20 @@ class BotStore:
             raise RuntimeError("BotStore is not connected")
         return self._conn
 
+    async def reserve_advice(self, setup, limit=50):
+        """A bounded daily budget, including failed checks. No message data."""
+        conn=self._require_conn()
+        day=int(time.time()//86400)
+        async with conn.execute(
+            """INSERT INTO advice_usage VALUES (?,?,1)
+               ON CONFLICT(setup,day) DO UPDATE SET calls=calls+1 WHERE calls < ?""",
+            (setup,day,limit),
+        ) as cursor:
+            ok=cursor.rowcount==1
+        await conn.execute("DELETE FROM advice_usage WHERE day<?",(day-30,))
+        await conn.commit()
+        return ok
+
     async def claim_notice(self, setup: str, fullname: str) -> bool:
         """One public notice per item, even across concurrent modals and restarts."""
         conn = self._require_conn()
@@ -105,6 +119,10 @@ class BotStore:
             CREATE INDEX IF NOT EXISTS modlog_entries_lookup
             ON modlog_entries (setup_id, fullname, created_utc);
 
+            CREATE TABLE IF NOT EXISTS advice_usage (
+                setup TEXT NOT NULL, day INTEGER NOT NULL, calls INTEGER NOT NULL,
+                PRIMARY KEY(setup,day)
+            );
             CREATE TABLE IF NOT EXISTS mail_cards (
                 setup TEXT NOT NULL, cid TEXT NOT NULL, event TEXT NOT NULL,
                 source INTEGER NOT NULL, card INTEGER NOT NULL, changed REAL NOT NULL,
@@ -132,7 +150,7 @@ class BotStore:
 
         async with conn.execute("PRAGMA table_info(mail_cards)") as cur:
             columns = {row["name"] for row in await cur.fetchall()}
-        for column in ("revision", "suggestion"):
+        for column in ("revision", "suggestion", "decision"):
             if column not in columns:
                 await conn.execute(f"ALTER TABLE mail_cards ADD COLUMN {column} TEXT")
         cursor = await conn.execute("PRAGMA table_info(reported_items)")
@@ -560,12 +578,12 @@ class BotStore:
             row = await cursor.fetchone()
             return row["cid"] if row else None
 
-    async def save_mail_card(self, setup, cid, event, source, card, *, revision=None, suggestion=None):
+    async def save_mail_card(self, setup, cid, event, source, card, *, revision=None, suggestion=None, decision=None):
         conn = self._require_conn()
         now = time.time()
         await conn.execute("DELETE FROM mail_cards WHERE changed < ?", (now - 30*86400,))
-        await conn.execute("INSERT OR REPLACE INTO mail_cards(setup,cid,event,source,card,changed,revision,suggestion) VALUES(?,?,?,?,?,?,?,?)",
-                           (setup, cid, event, source, card, now, revision, suggestion))
+        await conn.execute("INSERT OR REPLACE INTO mail_cards(setup,cid,event,source,card,changed,revision,suggestion,decision) VALUES(?,?,?,?,?,?,?,?,?)",
+                           (setup, cid, event, source, card, now, revision, suggestion, decision))
         await conn.commit()
 
     async def mark_mail_answered(self, setup, cid, event):

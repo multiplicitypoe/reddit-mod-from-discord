@@ -12,7 +12,8 @@ from datetime import datetime, timezone
 import discord
 
 from ..acting import acting_discord_user
-from .mail_plan import plan_for
+from .mail_plan import Plan, eligible_post, plan_for
+from .mail_advice import recommend
 from .mail import Reply, add_history, dispatch, plain, resolve
 
 
@@ -42,7 +43,7 @@ async def private_inbox(channel, runtime, guild, bot_id):
     return True
 
 
-def inbox_embed(sub, thread, created):
+def inbox_embed(sub, thread, created, plan=None):
     subject = " ".join(plain(thread["subject"] or "(no subject)").split())
     data = discord.Embed(title=subject[:240], timestamp=created, colour=discord.Colour.blurple())
     data.set_author(name=f"r/{sub}  •  u/{plain(thread['member'])}")
@@ -57,18 +58,27 @@ def inbox_embed(sub, thread, created):
             label = f"[{label}](https://redd.it/{item['id'][3:]})"
         elif item.get("path"):
             label = f"[{label}](https://www.reddit.com{item['path']})"
-        data.add_field(name=f'{how} • {item["status"]}', value=label+item.get("history",""), inline=False)
-    plan = plan_for(thread)
+        reason = " · "+plain(item["filter"])[:120] if item.get("filter") else ""
+        data.add_field(name=f'{how} • {item["status"]}', value=label+item.get("history","")+reason, inline=False)
+    plan = plan or plan_for(thread)
     data.add_field(name="Mod note", value=plan.why, inline=False)
     if plan.draft:
-        data.add_field(name="Suggested reply", value=plan.draft, inline=False)
+        data.add_field(name="Reply if you approve" if plan.manual else "Suggested reply", value=plan.draft, inline=False)
     note = ("Approve alone leaves mail open" if plan.post else "Close archives without a reply" if plan.close
             else "Edit before sending" if plan.draft else "Awaiting reply" if thread["canReply"] else "Read only")
     data.set_footer(text=note)
     return data, plan.draft
 
 
-def fingerprint(cid, revision, draft):
+def binding(thread,plan):
+    item_state = [(x["id"],x.get("filter"),x.get("history")) for x in thread.get("context",[])]
+    action = plan.post or ("close" if plan.close else "reply")
+    return action + "/" + hashlib.sha256(repr(item_state).encode()).hexdigest()[:20]
+
+
+def fingerprint(cid, revision, draft, decision=None):
+    if decision:
+        return hashlib.sha256(repr((cid,revision,draft,decision)).encode()).hexdigest()[:20]
     return hashlib.sha256(repr((cid,revision,draft)).encode()).hexdigest()[:20]
 
 
@@ -118,7 +128,10 @@ class MailCards:
         actions = plan and (plan.post or plan.close)
         if actions:
             for op in (("approve","restore") if plan.post else ("close","explain")):
-                view.add_item(Decision(op,tag))
+                button = Decision(op,tag)
+                if plan.manual:
+                    button.item.style=discord.ButtonStyle.secondary
+                view.add_item(button)
         if reply:
             button = discord.ui.Button(label="Reply", custom_id="inbox:reply", row=1 if actions else 0)
             button.callback = self.compose
@@ -149,7 +162,7 @@ class MailCards:
                 cid = await self.bot.store.mail_for_card(r.setup_id,mid)
                 row = await self.bot.store.mail_card(r.setup_id,cid) if cid else None
                 if (not row or row["card"] != mid or row["answered"] or not row["revision"] or
-                        fingerprint(cid,row["revision"],row["suggestion"]) != tag):
+                        fingerprint(cid,row["revision"],row["suggestion"],row["decision"]) != tag):
                     continue
                 if modal:
                     await interaction.response.send_modal(DecisionReply(self,owner,mid,op,tag,row["suggestion"]))
@@ -169,14 +182,20 @@ class MailCards:
     async def apply_decision(self, runtime, guild, cid, row, op, body):
         thread = await runtime.reddit.open_mail(cid)
         await add_history(self.bot.store,runtime.setup_id,thread)
-        plan = plan_for(thread)
         approve = op in ("approve","restore")
+        post = eligible_post(thread) if approve else None
+        decision = row["decision"]
+        if decision:
+            valid = decision==binding(thread,Plan("",post=post,close=not approve)) and (not approve or bool(post))
+        else:
+            # Cards already on Discord used only the stored revision and draft.
+            valid = bool(post and row["suggestion"] and row["suggestion"].endswith("https://redd.it/"+post[3:])) if approve else plan_for(thread).close
         if (not thread["canReply"] or thread["revision"] != row["revision"] or
-                plan.draft != row["suggestion"] or not (plan.post if approve else plan.close) or
+                not valid or
                 bool(body) != (op in ("restore","explain"))):
             return "The conversation or post changed. No action taken."
         result = await runtime.reddit.resolve_mail(cid, row["revision"], close=op!="approve",
-                                                   body=body,post=plan.post if approve else None)
+                                                   body=body,post=post)
         done = [label for key,label in [("approved","Approved"),("sent","Replied"),("closed","Closed")]
                 if result.get(key)]
         if not done:
@@ -201,10 +220,10 @@ class MailCards:
                 return
             channel = guild.get_channel(runtime.settings.discord_mail_channel_id)
             card = await channel.fetch_message(row["card"])
-            data,view,revision,draft = await self.content(runtime,guild,channel,cid,row["event"],card.embeds[0].timestamp)
+            data,view,revision,draft,decision = await self.content(runtime,guild,channel,cid,row["event"],card.embeds[0].timestamp)
             await card.edit(embed=data,view=view,allowed_mentions=discord.AllowedMentions.none())
             await self.bot.store.save_mail_card(runtime.setup_id,cid,row["event"],row["source"],row["card"],
-                                                revision=revision,suggestion=draft)
+                                                revision=revision,suggestion=draft,decision=decision)
 
     async def compose(self, interaction):
         message = interaction.message
@@ -244,10 +263,30 @@ class MailCards:
         if thread["id"] != cid or thread["revision"].split("/")[2] != event or not thread["messages"]:
             return None
         await add_history(self.bot.store, runtime.setup_id, thread)
-        embed, draft = inbox_embed(cfg.reddit_subreddit, thread, created)
+        if thread.get("before") and thread["canReply"]:
+            token = acting_discord_user.set(owner)
+            try:
+                previous = await runtime.reddit.open_mail(cid,before=thread["before"])
+                if previous["revision"] != thread["revision"]:
+                    return None
+                thread["messages"][:0] = previous["messages"]
+            finally:
+                acting_discord_user.reset(token)
+        plan = await recommend(runtime,self.bot.store,thread)
+        if plan.draft and thread["canReply"]:
+            # An automatic answer or a human reply may have arrived during assessment.
+            token = acting_discord_user.set(owner)
+            try:
+                fresh = await runtime.reddit.open_mail(cid)
+            finally:
+                acting_discord_user.reset(token)
+            if not fresh["canReply"] or fresh["revision"]!=thread["revision"]:
+                return None
+        embed, draft = inbox_embed(cfg.reddit_subreddit, thread, created, plan)
+        decision = binding(thread,plan)
         revision = thread["revision"] if thread["canReply"] else None
-        return embed, self.view(reply=bool(revision), draft=bool(draft), plan=plan_for(thread),
-                                tag=fingerprint(cid,revision,draft)), revision, draft
+        return embed, self.view(reply=bool(revision), draft=bool(draft), plan=plan,
+                                tag=fingerprint(cid,revision,draft,decision)), revision, draft, decision
 
     async def open(self, interaction):
         message = interaction.message
@@ -310,7 +349,7 @@ class MailCards:
                     return False
                 if not content:
                     return False
-                data, view, revision, draft = content
+                data, view, revision, draft, decision = content
                 if card:
                     try:
                         await card.edit(embed=data, view=view, allowed_mentions=discord.AllowedMentions.none())
@@ -320,7 +359,7 @@ class MailCards:
                     card = await channel.send(embed=data, view=view, silent=True,
                                               allowed_mentions=discord.AllowedMentions.none())
                 await self.bot.store.save_mail_card(runtime.setup_id, cid, event, source, card.id,
-                                                    revision=revision, suggestion=draft)
+                                                    revision=revision, suggestion=draft,decision=decision)
         return True
 
     async def answered(self, runtime, guild, cid, previous_event, label="Replied"):

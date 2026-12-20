@@ -15,6 +15,7 @@ class Plan:
     draft: str | None = None
     post: str | None = None
     close: bool = False
+    manual: bool = False
 
 
 def appeal(thread):
@@ -41,37 +42,42 @@ def appeal(thread):
                 f"The ban still stands. You can ask us to review it again on {next_date}.", close=True)
 
 
+def eligible_post(thread):
+    items = thread.get("context",[])
+    if len(items)!=1 or not thread.get("canReply"):
+        return None
+    item=items[0]
+    if (item.get("restorable") and item.get("filter") and item["status"] in ("removed","filtered")
+            and re.fullmatch(r"t3_[a-z0-9]+",item["id"])):
+        return item["id"]
+    return None
+
+
+def inspect_removal(thread):
+    post = eligible_post(thread)
+    if not post:
+        return None
+    return Plan("Check whether the matched filter applies to the linked post. "
+                "The approval buttons are manual options. The draft below only goes with approval.",
+                "Hey, thanks for flagging this. I’ve reviewed your post and put it back up. "
+                "https://redd.it/"+post[3:],post,manual=True)
+
+
 def plan_for(thread):
     if not thread["canReply"]:
         return Plan("This conversation is read only.")
     previous = appeal(thread)
     if previous:
         return previous
+    manual = inspect_removal(thread)
+    if manual:
+        return manual
     items = thread.get("context", [])
     if len(items) == 1:
         item = items[0]
         key = item["id"]
         if re.fullmatch(r"t3_[a-z0-9]+", key):
             url = "https://redd.it/"+key[3:]
-            reason = (item.get("filter") or "").casefold()
-            excerpt = item.get("excerpt", "").casefold()
-            title = item["label"].casefold()
-            if item.get("restorable") and thread.get("single"):
-                if (reason == "short question" and len(title)>80 and
-                        re.search(r"\b(?:psa|tip|guide)\b",excerpt+" "+title) and
-                        re.search(r"\b(?:will|can|gives|allows)\b",title)):
-                    return Plan("Approve if this is the right post. AutoMod caught a short question, "
-                                "but the title also explains a mechanic other players can use.",
-                                "Hey, thanks for pointing this out. The question filter caught your post, "
-                                f"but the tip is useful on its own. I’ve put it back up. {url}",key)
-                if (re.fullmatch(r"(?:\[warning\] )?price check thread: this is worth",reason)
-                        and re.search(r"this is worth it\b",excerpt) and
-                        re.search(r"\b(?:pob|build|passive tree)\b",excerpt)
-                        and not re.search(r"how much|price check|worth selling|what.s it worth",title+" "+excerpt)):
-                    return Plan("Approve if this is the right post. The price check filter matched "
-                                "“this is worth” in “this is worth it” in a build explanation.",
-                                "Hey, sorry about that. Our price check filter picked up “this is worth” "
-                                f"in your build explanation. I’ve put the post back up. {url}",key)
             if item["status"]=="approved":
                 return Plan("The post is approved. Confirm the link and close if this resolves it.",
                             f"Hey, this post is approved now. Let us know if you still can’t see it. {url}",close=True)

@@ -144,6 +144,14 @@ The linked server owner must have a moderator role and Reddit mail permission fo
 
 The relay stores IDs, revision and any canned suggestion for up to 30 days. The displayed messages stay in Discord until edited or removed.
 
+### Inbox recommendations
+
+Enable per setup with `MAIL_ADVICE_SETUPS` (comma separated setup IDs) and `MAIL_ADVICE_KEY` in the private runtime environment. Without both settings, cards use local evidence only. Each enabled setup has a daily budget of 50 assessments, including failed attempts. An assessment uses two calls. GPT-6 Luna drafts a reply and recommends a next step. Decisions checks supporting evidence, the wording and whether the exchange can be closed. Confidence is a signal for the moderator, not a measured success rate.
+
+This sends the community rules, member-visible conversation excerpts, relevant item text and filter context to OpenAI. The relay strips common identifiers, contact details and links. Free text can still contain personal information. Internal notes stay out. The relay logs request IDs, token usage and result labels. Only the draft, revision, routing IDs and a decision binding are retained with the card.
+
+A disputed approval gets neutral manual controls and a conditional draft. The model never gets to choose a post ID. A single eligible AutoModerator removal, the correct member and the same live revision are required. A changed removal history invalidates the action. A moderator must submit any generated reply. Automatic routine replies run separately and use fixed wording.
+
 ### Post review cards
 
 Set `held_digest` to true for a Devvit setup with a private mod channel and moderator roles. Posts still filtered after 15 minutes get regular cards with the reason for review, post preview and the usual controls. A busy discussion with recent removals can surface a specific unresolved comment with two reports and a link to the exchange. Earlier removals alone never generate a card for the parent post. Reports on the same post use the same card. The bot never counts a filter or a discussion check as a user report.
