@@ -1,3 +1,4 @@
+import {mailSignals} from './mail.ts'
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {handleRpc, type RedditLike} from './rpc.ts'
@@ -82,4 +83,18 @@ test('rechecks linked content on submit',async()=>{
   approved=false
   await assert.rejects(run('mailReply',{revision:opened.revision}))
   assert.equal(sent.length,0)
+})
+
+test('mail reconciliation only returns recent local event IDs and excludes notes',async()=>{
+  const {api,thread}=harness()
+  const now = Date.now()
+  thread.lastUpdated = thread.lastUserUpdate = thread.messages.two.date = new Date(now-300000).toISOString()
+  thread.messages.one.date = new Date(now-200000).toISOString()
+  const check = (at=now)=>mailSignals(api.modMail as never,'examplesub',at)
+  assert.deepEqual(await check(),{items:[{cid:'abc',event:'two',at:now-300000,answered:false}]})
+  assert.deepEqual(await check(now+3600000),{items:[]})
+  thread.lastUpdated = thread.messages.one.date
+  assert.deepEqual(await check(),{items:[]})
+  Object.assign(thread.messages.one,{isInternal:false,author:{isMod:true}})
+  assert.equal((await check()).items[0]?.answered,true)
 })

@@ -64,3 +64,27 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
   if (sent.conversation?.id !== id) throw new Error('Unconfirmed reply')
   return {sent:true}
 }
+
+// Recover a missed trigger without sending inbox content or account data
+// to the background poll. Opening a card still requires a linked mail mod.
+export async function mailSignals(api: Mail, sub: string, now = Date.now()) {
+  const items: {cid:string; event:string; at:number; answered:boolean}[] = []
+  for (const state of ['all','appeals'] as const) {
+    const {conversations} = await api.getConversations({subreddits:[sub],state,sort:'user',limit:25})
+    for (const t of Object.values(conversations)) {
+      if (!allowed(t,sub) || !t.id || items.some(x=>x.cid===t.id)) continue
+      const at = Date.parse(t.lastUserUpdate ?? '')
+      if (!(at <= now && at > now-3600000)) continue
+      // Skip incomplete listings. The event route still covers a fresh
+      // thread in that case. Never mark it read or include internal notes.
+      const messages = Object.values(t.messages ?? {})
+      const member = messages.find(m => !m.isInternal && !m.author?.isMod &&
+        m.author?.name?.toLowerCase()===t.participant?.name?.toLowerCase() && Date.parse(m.date??'')===at)
+      if (!member?.id || !/^[a-z0-9]{1,32}$/i.test(member.id)) continue
+      const answered = messages.some(m=>m.author?.isMod && !m.isInternal && Date.parse(m.date??'')>at)
+      if (!answered && Date.parse(t.lastUpdated??'') !== at) continue
+      items.push({cid:t.id,event:member.id,at,answered})
+    }
+  }
+  return {items}
+}

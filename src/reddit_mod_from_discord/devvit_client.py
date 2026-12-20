@@ -187,6 +187,9 @@ class DevvitRedditService:
             raise ValueError("Unexpected review target")
         return raw
 
+    async def mail_signals(self) -> list[dict[str, Any]]:
+        return (await self._call("mailSignals")).get("items", [])
+
     async def review_attention(self) -> dict[str, Any] | None:
         return await self._call("reviewQueue")
 

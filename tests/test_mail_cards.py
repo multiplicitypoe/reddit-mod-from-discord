@@ -71,3 +71,34 @@ def test_incoming_card_lifecycle(tmp_path):
         finally:
             await store.close()
     asyncio.run(run())
+
+
+def test_reconcile_without_mail_content_or_duplicate_cards(tmp_path):
+    import time
+    async def run():
+        store = BotStore(str(tmp_path / "mail.db"))
+        await store.connect()
+        try:
+            card = Obj(id=67,edit=AsyncMock())
+            channel = Obj(get_partial_message=lambda _:card, permissions_for=lambda _:Obj(view_channel=False),
+                          send=AsyncMock(return_value=card))
+            guild = Obj(default_role=1,get_channel=lambda _:channel)
+            cfg = Obj(discord_mail_channel_id=22,reddit_mod_accounts={42:"ExampleMod"},reddit_subreddit="examplesub")
+            signal = dict(cid="abc",event="xyz",at=int(time.time()*1000)-120000,answered=False)
+            client = Obj(inbox=AsyncMock(),mail_signals=AsyncMock(return_value=[signal,dict(signal,cid="old",at=1)]))
+            rt = Obj(setup_id="s",settings=cfg,reddit=client,allowed_role_ids={10})
+            cards = MailCards(Obj(store=store))
+            await cards.reconcile(rt,guild)
+            await cards.reconcile(rt,guild)
+            channel.send.assert_awaited_once()
+            assert channel.send.await_args.kwargs["silent"]
+            client.inbox.assert_not_awaited()
+            assert await store.mail_for_card("s",67) == "abc"
+            signal["answered"]=True
+            await cards.reconcile(rt,guild)
+            await cards.reconcile(rt,guild)
+            card.edit.assert_awaited_once()
+            assert (await store.mail_card("s","abc"))["answered"]
+        finally:
+            await store.close()
+    asyncio.run(run())
