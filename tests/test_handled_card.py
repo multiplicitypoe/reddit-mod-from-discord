@@ -709,3 +709,29 @@ def test_checked_post_advice_and_neutral_preview():
     no=view_for(advice={"action":"review","rule":None,"why":""},user_reports=["Content must feature game"])
     assert "Remove + reason…" in labels(no)
     assert "No verified" in review_guidance(no.payload)
+
+
+def test_game_specific_review_checks_post_and_customizes_only_suggested_notice():
+    from reddit_mod_from_discord.discord_ui.post_advice import choose,checks_for
+    from reddit_mod_from_discord.discord_ui.report_view import reason_form,MessageRef
+    from reddit_mod_from_discord.removal_reasons import RemovalReason,RemovalReasonSet
+    facts=dict(community="pathofexile",title="Second campaign",body="Late game",reports=["general","other"],incomplete=False,unseen_media=False)
+    proposal=dict(action="remove",rule="4",why="This is specific to the other game.",quote="Second campaign")
+    def evaluate(**changed):
+        scores=[dict(type="predicate",name=k,probability=changed.get(k,.98)) for k in checks_for(facts)]
+        return choose(facts,proposal,scores)
+    assert evaluate()["redirect"] and evaluate()["action"]=="remove"
+    assert not evaluate(sequel=.1).get("redirect")
+    assert evaluate(supported=.1)["action"]=="review" and proposal["why"] not in evaluate(supported=.1)["why"]
+    async def notice():
+        v=ReportView(payload(subreddit="pathofexile",advice=evaluate()),store=None,reddit=None,allowed_role_ids=set())
+        rule=RemovalReason("4","Content must feature game","General notice",True,False)
+        rules=RemovalReasonSet("toolbox_wiki","","",[rule])
+        ref=MessageRef(1,2,3)
+        assert "r/PathOfExile2" in reason_form(v,ref,rules,rule,suggested=True).body.default
+        assert reason_form(v,ref,rules,rule).body.default==rule.text
+    asyncio.run(notice())
+    facts["unseen_media"]=True
+    assert not evaluate().get("redirect")
+    facts.update(community="pathofexile2",unseen_media=False)
+    assert not evaluate().get("redirect")

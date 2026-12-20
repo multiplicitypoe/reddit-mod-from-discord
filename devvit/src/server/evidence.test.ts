@@ -21,3 +21,14 @@ test('return only visible top-level replies with no account fields',async()=>{
     assert.deepEqual(r.replies,[{id:'t1_xyz',text:'x'.repeat(650)}])
   }
 })
+
+test('short public replies on small active reports are available for card context only',async()=>{
+  const small={...post,score:2,numberOfComments:3,numberOfReports:1}
+  const c={...reply,body:'This is the other game.'}
+  const api=service(small,[c,{...c,removed:true},{...c,numReports:2}])
+  assert.deepEqual((await discussionEvidence('example',post.id,api,true)).replies,[{id:c.id,text:c.body}])
+  assert.deepEqual((await discussionEvidence('example',post.id,api)).replies,[])
+  for(const flag of [{numberOfReports:0},{nsfw:true},{removed:true},{approved:true}]){
+    assert.deepEqual((await discussionEvidence('example',post.id,service({...small,...flag},[c]),true)).replies,[])
+  }
+})

@@ -82,7 +82,7 @@ const server = createServer(async (req, res) => {
         if (op === 'discussionEvidence') {
           const id = (body as {args?: {id?: unknown}}).args?.id
           try {
-            return send(res, 200, await discussionEvidence(context.subredditName!, id))
+            return send(res, 200, await discussionEvidence(context.subredditName!, id, reddit, (body as {args?:{brief?:boolean}}).args?.brief===true))
           } catch {
             return send(res, 503, {error:'discussion unavailable'})
           }
