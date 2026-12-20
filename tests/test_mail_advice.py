@@ -51,6 +51,7 @@ def test_api_checks_and_refusals(monkeypatch):
         facts=m.evidence(sample(),[])
         a=dict(choices=[dict(finish_reason="stop",message=dict(content=json.dumps(response())))])
         answers=[dict(name=k,type="predicate",probability=.98) for k in m.QUESTIONS]
+        answers.append(dict(name="superseded",type="predicate",probability=.01))
         req=AsyncMock(side_effect=[a,dict(answers=answers)])
         monkeypatch.setattr(m,"request",req)
         result,probs=await m.assess("unused",facts)
@@ -301,3 +302,43 @@ def test_a_test_message_does_not_demonstrate_improved_conduct():
     assert "won’t wear off" in plan.why and not plan.draft and not plan.post
     t["examples"]["t1_a"]="A legitimate question about a test."
     assert m.clear_outcome(t).why==plan.why
+
+
+def test_an_approval_does_not_answer_a_different_question():
+    t = sample()
+    t["messages"][0]["text"] = "What should I change before I post the updated guide?"
+    t["context"][0].update(status="approved", history="AutoModerator removed → approved")
+    for linked in [True,False]:
+        t["context"][0]["linked"]=linked
+        assert m.clear_outcome(t) is None
+        assert not m.plan_for(t).draft
+        assert not m.plan_for(t).close
+    assert m.plan_for(t,just_approved="t3_xyz").draft
+    assert not m.plan_for(dict(t,accountRules=["conduct"]),just_approved="t3_xyz").draft
+
+
+def test_a_replacement_never_promotes_restoring_the_old_copy():
+    from reddit_mod_from_discord.discord_ui.mail_cards import MailCards
+    t=sample()
+    t["messages"].append(dict(mod=False,text="I posted a replacement instead."))
+    checks=dict(grounded=.98,reply=.98,resolve=.97,superseded=.95,mistaken=.99)
+    for action in ("restore","answer"):
+        plan=m.with_options(t,m.choose(t,response(action),checks))
+        assert plan.superseded and not plan.post and not plan.close and not plan.draft
+        async def render():
+            view=MailCards(Obj()).view(plan=plan,tag="a"*20)
+            assert all("Approve" not in str(getattr(getattr(b,"item",b),"label","")) for b in view.children)
+        asyncio.run(render())
+    done=m.choose(t,dict(action="answer",reply="Thanks!",why="They replaced it."),dict(checks,acknowledged=.95))
+    assert done.archive_first and not done.post
+    checks["superseded"]=.05
+    assert m.choose(t,response(),checks).post
+
+
+def test_keep_request_and_last_answer_when_there_are_many_updates():
+    t=sample()
+    t["messages"]=[dict(mod=False,text="First question"),dict(mod=True,text="Earlier reply")]
+    t["messages"].extend(dict(mod=False,text=f"Update {i}") for i in range(11))
+    evidence=m.evidence(t,[])
+    assert evidence["omitted_messages"]==5
+    assert [m["body"] for m in evidence["messages"]]==["First question","Earlier reply"]+[f"Update {i}" for i in range(5,11)]

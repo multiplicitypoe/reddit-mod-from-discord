@@ -55,7 +55,7 @@ def test_incoming_card_lifecycle(tmp_path):
             card=channel.send.await_args.kwargs
             assert card["silent"] and card["view"].is_persistent()
             assert "private example" in card["embed"].description
-            assert [getattr(b,"item",b).label for b in card["view"].children if not isinstance(b,discord.ui.Select)] == ["Custom reply","Reply + close","Close only","Private note","Note + close","Conversation"]
+            assert [getattr(b,"item",b).label for b in card["view"].children if not isinstance(b,discord.ui.Select)] == ["Custom reply","Custom reply + close","Close only","Private note","Note + close","Conversation"]
             client.open_mail.assert_awaited_once_with("abc")
             assert await store.mail_for_card("other",65) is None
             assert await store.mail_for_card("s",65) == "abc"
@@ -577,7 +577,7 @@ def test_notices_and_latest_member_intent(monkeypatch):
         item.update(status="approved", history=" • Log: reddit removed → approved")
         t["subject"] = "Please approve"
         assert (
-            "Reddit itself" in plan_for(t).draft and "approved now" in plan_for(t).draft
+            "Reddit itself" in plan_for(t,just_approved="t3_abc").draft and "approved now" in plan_for(t,just_approved="t3_abc").draft
         )
         item.update(
             id="t1_def",

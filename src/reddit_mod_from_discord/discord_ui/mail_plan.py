@@ -19,6 +19,7 @@ class Plan:
     archive_first: bool = False
     other_reply: str | None = None
     overturn: bool = False
+    superseded: bool = False
 
 
 def first_reply(thread):
@@ -216,17 +217,13 @@ def clear_outcome(thread):
             "Hey, we had to remove comments from several people so the thread locked automatically. "
             + item_url(item),
         )
-    if (
-        item["status"] == "approved"
-        and (item["id"].startswith("t3_") or item.get("path"))
-        and thread.get("single")
-        and (
-            re.search(
-                r"(?i)\b(?:approv\w*|remov\w*|filter\w*|publish\w*|hidden)\b",
-                (thread.get("subject") or "") + " " + last,
-            )
-        )
-    ):
+    return None
+
+
+def confirmed_update(item):
+    # Only after a moderator chose approval on this card. Incoming mail still
+    # needs a decision about what the person is actually asking.
+    if item["status"]=="approved" and (item["id"].startswith("t3_") or item.get("path")):
         kind = "post" if item["id"].startswith("t3_") else "comment"
         link = item_url(item)
         log = (item.get("history") or "").casefold()
@@ -250,7 +247,11 @@ def clear_outcome(thread):
     return None
 
 
-def plan_for(thread):
+def plan_for(thread, *, just_approved=None):
+    items=thread.get("context",[])
+    if (just_approved and thread["canReply"] and len(items)==1 and not restricted(thread)
+            and items[0]["id"]==just_approved and not items[0].get("differentAuthor") and (plan:=confirmed_update(items[0]))):
+        return addressed(thread,plan)
     return addressed(thread, _plan_for(thread))
 
 
@@ -278,14 +279,12 @@ def _plan_for(thread):
     if len(items) == 1:
         item = items[0]
         key = item["id"]
-        if key.startswith("t1_") and item.get("path") and item["status"]=="approved":
-            return Plan("Comment approved. Confirm the link before replying.",
-                        "Hey, your comment is back up. "+item_url(item),close=True)
-        if re.fullmatch(r"t3_[a-z0-9]+", key):
-            url = "https://redd.it/"+key[3:]
-            if item["status"]=="approved":
-                return Plan("The post is approved. Confirm the link and close if this resolves it.",
-                            f"Hey, this post is approved now. Let us know if you still can’t see it. {url}",close=True)
+        if item["status"]=="approved":
+            if not item.get("linked"):
+                return Plan("This one’s up, but they didn’t link it. Is it the one they mean or a repost?")
+            if not thread.get("single"):
+                return Plan("The linked item’s up. I’d answer their follow-up before closing this.")
+            return Plan("The linked item’s up. If they asked about the removal, explain what triggered it.")
         draft = draft_for(thread)
         if draft:
             return Plan("The linked item has a confirmed status. Send an update.", draft)
@@ -299,5 +298,5 @@ def _plan_for(thread):
     if draft:
         return Plan("No matching item found. Ask for the permalink.",draft)
     if any(m["mod"] for m in thread["messages"]):
-        return Plan("Check the follow-up against the last team reply. Close only if nothing needs an answer.")
-    return Plan("No reliable draft. Check the request before replying or choose a quick reply to edit.")
+        return Plan("I couldn’t match their follow-up to a post or comment. The last team reply is above.")
+    return Plan("I couldn’t verify a reply from this message alone.")
