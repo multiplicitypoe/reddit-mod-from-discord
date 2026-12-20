@@ -2,7 +2,7 @@ import type {ConversationUserData} from '@devvit/reddit'
 import type {CommentLike, PostLike} from './rpc.ts'
 
 export type Lookup = (id: string) => Promise<PostLike | CommentLike>
-type Item = {id: string; linked: boolean; label: string; status: string}
+type Item = {id: string; linked: boolean; label: string; status: string; excerpt?:string; path?:string; restorable?:boolean}
 
 // Parse only canonical permalinks. Never follow a URL supplied in modmail.
 function fromLink(link: string, sub: string): string | undefined {
@@ -30,8 +30,7 @@ export async function mailContext(
     if (id) ids.add(id)
   }
   const linked = ids.size > 0
-  // Never substitute a guess for an unrecognized link. Without a link, a recent
-  // item belongs in the mod's context panel only, never in a suggested answer.
+  // Keep a guess labelled as such. Unknown links must never be substituted.
   if (!links.length && user?.name?.toLowerCase() === sender.toLowerCase()) {
     const comments = /\bcomments?\b/i.test(text)
     const recent = Object.values(comments ? user.recentComments ?? {} : user.recentPosts ?? {})
@@ -50,10 +49,21 @@ export async function mailContext(
       const status = category === 'automod_filtered' ? 'filtered' : category || item.removed || item.spam ?
         'removed' : item.approved ? 'approved' : 'no removal shown'
       if (!linked && (Date.now() - item.createdAt.getTime() > 7*86400000 || status === 'no removal shown')) continue
-      results.push({id,linked,label:('title' in item ? item.title : item.body).slice(0,80),status})
+      const detail:Item = {id,linked,label:('title' in item ? item.title : item.body).slice(0,300),status}
+      if (item.permalink && /^\/r\/\w+\/comments\/[a-z0-9]+\/[a-z0-9_/-]*$/i.test(item.permalink)) detail.path=item.permalink
+      if ('title' in item && item.body) detail.excerpt=item.body.slice(0,1300)
+      if ('title' in item && canRestore(item)) detail.restorable=true
+      results.push(detail)
     } catch {
       // Missing content must never block reading the conversation.
     }
   }
   return results
+}
+
+export function canRestore(item:PostLike) {
+  return ['moderator','automod_filtered'].includes(item.removedByCategory??'') && !item.approved && !item.spam &&
+    !item.locked && !item.ignoringReports && item.numberOfReports<=0 && !item.userReportReasons.length &&
+    !item.modReports.length && !item.crosspostParentId && !item.archived && !item.nsfw && !item.edited &&
+    Date.now()-item.createdAt.getTime()<7*86400000
 }

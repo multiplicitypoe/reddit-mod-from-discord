@@ -1,3 +1,4 @@
+import {repostRisk} from './repostRisk.ts'
 import {mailAction, MailError, type MailAPI, type Claim} from './mail.ts'
 // Moderation calls from the Discord bot. The bot posts {op, args} to the app's external endpoint
 // with a managed token (Reddit checks the token before the request gets here), and the app acts
@@ -31,6 +32,7 @@ export type RawItem = {
 
 type Report = {reason: string; author: string}
 export type PostLike = {
+  archived?:boolean; nsfw?:boolean; edited?:boolean
   crosspostParentId?: string | undefined
   id: string; subredditName: string; authorName: string; permalink: string; title: string
   body?: string | undefined; url: string; thumbnail?: {url: string} | undefined; createdAt: Date
@@ -52,6 +54,7 @@ export type CommentLike = {
 }
 type ListingLike<T> = {get(count: number): Promise<T[]>}
 export type RedditLike = {
+  getPostsByUser?(args:{username:string;sort:'new';limit:number;pageSize:number}): ListingLike<PostLike>
   getPostById(id: `t3_${string}`): Promise<PostLike>
   getCommentById(id: `t1_${string}`): Promise<CommentLike>
   getReports(o: {type: 'all'; subreddit: string; limit?: number}): ListingLike<PostLike | CommentLike>
@@ -108,7 +111,7 @@ const secs = (d: Date) => d.getTime() / 1000
 // The Reddit mod permission each action needs.
 const NEEDS: Record<string, string> = {
   approve: 'posts', remove: 'posts', lock: 'posts', ignoreReports: 'posts', reply: 'posts', ban: 'access', modmail: 'mail',
-  feedbackRequest: 'wiki', mailList: 'mail', mailOpen: 'mail', mailReply: 'mail',
+  feedbackRequest: 'wiki', mailList: 'mail', mailOpen: 'mail', mailReply: 'mail', mailResolve: 'mail', repostRisk: 'posts',
 }
 
 // Where the app that keeps the feedback megathread looks for requests. It answers on
@@ -195,13 +198,20 @@ export async function handleRpc(body: unknown, reddit: RedditLike, subreddit: st
   const by = typeof op === 'string' && op in NEEDS ? await actingMod(reddit, subreddit, op, a.actingMod) : ''
 
   switch (op) {
+    case 'repostRisk': {
+      const post = await thing(a.id)
+      if (!isPost(post)) throw new RpcError(400,'a post is required')
+      return repostRisk(reddit,post)
+    }
     case 'mailList':
     case 'mailOpen':
-    case 'mailReply': {
+    case 'mailReply':
+    case 'mailResolve': {
+      if (op === 'mailResolve' && a.post !== undefined) await actingMod(reddit, subreddit, 'approve', a.actingMod)
       ownSub(a.subreddit)
       if (!by || !a.subreddit) throw new RpcError(403, 'missing mail context')
       try {
-        return await mailAction(reddit.modMail, op, a, subreddit, thing, claim)
+        return await mailAction(reddit.modMail, op, a, subreddit, thing, claim, async p=>repostRisk(reddit,p))
       } catch (err) {
         if (err instanceof MailError) throw new RpcError(409, err.message || 'reopen this thread in Reddit')
         throw new RpcError(503, 'mail request unconfirmed')

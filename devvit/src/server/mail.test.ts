@@ -28,7 +28,7 @@ function harness() {
   const run = (op:string, args={}) => handleRpc({op,args:{actingMod:'Mod_Example',id:'abc',
     subreddit:'examplesub',body:'Thanks',revision:'today/2/two',...args}}, api as unknown as RedditLike, 'examplesub',
     undefined, async key => {if(claims.has(key)) return false;claims.add(key);return true})
-  return {run,sent,thread,api,revoke:()=>{perms=['posts']}}
+  return {run,sent,thread,api,both:()=>{perms=["mail","posts"]},revoke:()=>{perms=['posts']}}
 }
 
 test('list and thread are scoped and leave private notes out',async()=>{
@@ -79,7 +79,7 @@ test('rechecks linked content on submit',async()=>{
   Object.assign(api,{getPostById:async()=>({id:'t3_abc',subredditName:'examplesub',
     authorName:'Guest_Example',title:'Sample',approved})})
   const opened=await run('mailOpen') as {revision:string}
-  assert.equal(opened.revision,'today/2/two/t3_abc:approved')
+  assert.ok(opened.revision.startsWith('today/2/two/t3_abc:approved:'))
   approved=false
   await assert.rejects(run('mailReply',{revision:opened.revision}))
   assert.equal(sent.length,0)
@@ -109,4 +109,39 @@ test('older inbox pages omit internal notes and preserve long messages', async (
   assert.equal(first.before,undefined)
   assert.deepEqual(first.messages.map(m=>m.text.length),[5,4100])
   await assert.rejects(run('mailOpen',{before:-1}))
+})
+
+test('archive without sending checks the live conversation and only runs once',async()=>{
+  const {api,run,sent}=harness()
+  Object.assign(api.modMail,{archiveConversation:async(id:string)=>({conversation:{id,state:'Archived'}})})
+  const close=()=>run('mailResolve',{close:true,body:undefined})
+  await assert.rejects(run('mailResolve',{close:true,revision:'stale'}))
+  assert.deepEqual(await close(),{approved:false,sent:false,closed:true})
+  await assert.rejects(close())
+  assert.equal(sent.length,0)
+})
+test('a reply without a confirmed matching last message leaves the case open',async()=>{
+  const {run,sent}=harness()
+  assert.deepEqual(await run('mailResolve',{close:true}),{approved:false,sent:true,closed:false})
+  assert.equal(sent.length,1)
+  await assert.rejects(run('mailReply'))
+})
+test('approval requires both permissions, a stable post and no repost',async()=>{
+  const {api,thread,run,both}=harness()
+  thread.subject='Post removed https://redd.it/xyz'
+  const post={id:'t3_xyz',subredditName:'ExampleSub',authorName:thread.participant.name,
+    removedByCategory:'moderator',title:'Example tip',body:'An example',createdAt:new Date(),
+    numberOfReports:0,userReportReasons:[],modReports:[],approved:false,approve:async()=>{post.approved=true}}
+  let recent:unknown[]=[{...post,id:'t3_duplicate'}]
+  Object.assign(api,{getPostById:async()=>post,getPostsByUser:()=>({get:async()=>recent})})
+  const {revision}=await run('mailOpen') as {revision:string}
+  const go=()=>run('mailResolve',{revision,post:post.id,close:false,body:undefined})
+  await assert.rejects(go())
+  both()
+  await assert.rejects(go())
+  recent=[]
+  post.numberOfReports=1
+  await assert.rejects(go())
+  post.numberOfReports=0
+  assert.deepEqual(await go(),{approved:true,sent:false,closed:false})
 })
