@@ -329,7 +329,7 @@ def _context_permalink(permalink: str, kind: str) -> str:
     if kind != "comment" or not permalink:
         return permalink
     sep = "&" if "?" in permalink else "?"
-    return f"{permalink}{sep}context=1000"
+    return f"{permalink}{sep}context=3"
 
 
 def build_report_embed(payload: ReportViewPayload, *, has_card: bool = False) -> discord.Embed:
@@ -461,7 +461,7 @@ def build_report_embed(payload: ReportViewPayload, *, has_card: bool = False) ->
         report_lines = ["No report reason text returned by Reddit."]
     total = payload.num_reports
     if payload.review_reason:
-        embed.add_field(name="Why this came up", value=payload.review_reason, inline=False)
+        embed.add_field(name="Suggested action" if payload.kind=="comment" else "Why this came up", value=payload.review_reason, inline=False)
     if not payload.review_reason or total > 0 or all_reports:
         embed.add_field(
             name="Report reasons" + (f" ({total} report{'s' if total > 1 else ''})" if total > 0 else ""),
@@ -723,16 +723,7 @@ class RemovalMessageModal(discord.ui.Modal, title="Removal Message"):
 
         action_start = time.monotonic()
         try:
-            row = await self._view.store.get_view(self._message_ref.message_id)
-            if (not row or row.guild_id != interaction.guild_id or row.channel_id != interaction.channel_id
-                    or row.payload.get("fullname") != payload.fullname or row.payload.get("setup_id") != payload.setup_id
-                    or row.payload.get("reopened_at") != payload.reopened_at or row.payload.get("handled")
-                    or payload.handled):
-                await interaction.edit_original_response(content="The card changed or closed. Nothing sent from this form.")
-                return
-            if not await self._view.store.claim_notice(payload.setup_id or str(row.guild_id), payload.fullname):
-                await interaction.edit_original_response(
-                    content="Someone already submitted a notice in the last day. Check the post. No second notice sent.")
+            if not await self._view.reserve_notice(interaction, self._message_ref):
                 return
             await self._view.reddit.send_removal_message(
                 fullname=self._view.payload.fullname,
@@ -866,7 +857,7 @@ class ReplyModal(discord.ui.Modal, title="Reply"):
         default_lock: str | None = None,
         default_body: str | None = None,
     ) -> None:
-        super().__init__()
+        super().__init__(custom_id=_menu_id(self, message_ref))
         self._view = view
         self._message_ref = message_ref
         if default_remove_first is not None:
@@ -877,6 +868,63 @@ class ReplyModal(discord.ui.Modal, title="Reply"):
             self.lock.default = str(default_lock)[:1]
         if default_body is not None:
             self.body.default = str(default_body)[:4000]
+
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        if not await self._view.ensure_mod_from_modal(interaction):
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+
+        body = str(self.body.value or "").strip()
+        if not body:
+            await interaction.followup.send("Reply body is required.", ephemeral=True)
+            return
+
+        remove_raw = str(self.remove_first.value or "y").strip().lower()
+        sticky_raw = str(self.sticky.value or "y").strip().lower()
+        lock_raw = str(self.lock.value or "n").strip().lower()
+
+        remove_first = remove_raw in {"y", "1", "t"}
+        sticky = sticky_raw in {"y", "1", "t"}
+        lock = lock_raw in {"y", "1", "t"}
+
+        if self._view.payload.kind != "submission":
+            sticky = False
+
+        action_start = time.monotonic()
+        try:
+            if remove_first:
+                if not await self._view.reserve_notice(interaction, self._message_ref):
+                    return
+                await self._view.reddit.remove_item(self._view.payload.fullname, spam=False)
+            reply_url = await self._view.reddit.reply(
+                fullname=self._view.payload.fullname,
+                body=body,
+                sticky=sticky,
+                lock=lock,
+            )
+            if remove_first:
+                await self._view.reddit.set_ignore_reports(self._view.payload.fullname, True)
+        except Exception:
+            logger.warning("Could not confirm reply")
+            await interaction.edit_original_response(content="Couldn't confirm the reply. Check the item on Reddit before retrying.")
+            return
+        action_s = time.monotonic() - action_start
+
+        sticky_label = "sticky" if sticky else "no-sticky"
+        lock_label = " + locked" if lock else ""
+        remove_label = "removed + replied" if remove_first else "replied"
+        if reply_url:
+            detail = f"[reply]({reply_url}), {sticky_label}{lock_label}"
+        else:
+            detail = f"{sticky_label}{lock_label}"
+        await self._view.complete_modal_action(
+            interaction,
+            self._message_ref,
+            f"{remove_label} ({detail})",
+            notice=remove_first,
+            action_duration_s=action_s,
+        )
 
 
 def _truncate_select_label(text: str, max_len: int = 100) -> str:
@@ -1159,60 +1207,6 @@ class RemovalReasonPickerView(discord.ui.View):
         except Exception:
             pass
 
-    async def on_submit(self, interaction: discord.Interaction) -> None:
-        if not await self._view.ensure_mod_from_modal(interaction):
-            return
-        await interaction.response.defer(ephemeral=True, thinking=True)
-
-        body = str(self.body.value or "").strip()
-        if not body:
-            await interaction.followup.send("Reply body is required.", ephemeral=True)
-            return
-
-        remove_raw = str(self.remove_first.value or "y").strip().lower()
-        sticky_raw = str(self.sticky.value or "y").strip().lower()
-        lock_raw = str(self.lock.value or "n").strip().lower()
-
-        remove_first = remove_raw in {"y", "1", "t"}
-        sticky = sticky_raw in {"y", "1", "t"}
-        lock = lock_raw in {"y", "1", "t"}
-
-        if self._view.payload.kind != "submission":
-            sticky = False
-
-        action_start = time.monotonic()
-        try:
-            if remove_first:
-                await self._view.reddit.remove_item(self._view.payload.fullname, spam=False)
-            reply_url = await self._view.reddit.reply(
-                fullname=self._view.payload.fullname,
-                body=body,
-                sticky=sticky,
-                lock=lock,
-            )
-            if remove_first:
-                await self._view.reddit.set_ignore_reports(self._view.payload.fullname, True)
-        except Exception as exc:
-            logger.exception("Reply action failed")
-            await interaction.followup.send(f"Reply failed: {exc}", ephemeral=True)
-            return
-        action_s = time.monotonic() - action_start
-
-        sticky_label = "sticky" if sticky else "no-sticky"
-        lock_label = " + locked" if lock else ""
-        remove_label = "removed + replied" if remove_first else "replied"
-        if reply_url:
-            detail = f"[reply]({reply_url}), {sticky_label}{lock_label}"
-        else:
-            detail = f"{sticky_label}{lock_label}"
-        await self._view.complete_modal_action(
-            interaction,
-            self._message_ref,
-            f"{remove_label} ({detail})",
-            action_duration_s=action_s,
-        )
-
-
 class MoreActionsSelect(discord.ui.Select):
     def __init__(self) -> None:
         options = [
@@ -1318,7 +1312,7 @@ class ReportView(discord.ui.View):
         # put back exactly as it was after somebody reopens the alert.
         self._declared_rows = [(item, item.row) for item in self.children]
         self._open_button = discord.ui.Button(
-            label="Open on Reddit",
+            label="Open comment" if payload.kind=="comment" and payload.review_reason else "Open on Reddit",
             style=discord.ButtonStyle.link,
             url=_context_permalink(payload.permalink, payload.kind),
             row=2,
@@ -1361,6 +1355,11 @@ class ReportView(discord.ui.View):
         more = MoreActionsSelect()
         more.row = 1
         self.add_item(more)
+        if self.payload.kind == "comment" and self.payload.review_reason:
+            reply = discord.ui.Button(label="Remove + reply",style=discord.ButtonStyle.secondary,
+                                      custom_id="rmd_review_reply",row=2)
+            reply.callback = self._comment_preview
+            self.add_item(reply)
         # A crosspost can have zero local text and still need its source read.
         # Offer a shortcut, never infer a removal from the length alone.
         if (self.payload.kind == "submission" and self.payload.review_reason and self.payload.held_by
@@ -1370,6 +1369,42 @@ class ReportView(discord.ui.View):
             preview.callback = self._question_preview
             self.add_item(preview)
         self._update_toggle_labels()
+
+    async def _validate_review_reply(self) -> None:
+        p = self.payload
+        if p.kind != "comment" or not p.review_reason:
+            return
+        latest = await self.reddit.review_state(p.fullname)
+        if (latest.get("removed") is not False or latest.get("approved") is not False
+                or latest.get("ignore_reports") is not False or latest.get("removed_by_category")
+                or latest.get("num_reports",0) < 2 or latest.get("author") != p.author
+                or self.reddit.review_item(latest).snippet != p.snippet):
+            raise ValueError("The comment changed. Check Reddit before acting.")
+
+    async def reserve_notice(self, interaction, ref) -> bool:
+        row = await self.store.get_view(ref.message_id)
+        p = self.payload
+        if (not row or row.guild_id != interaction.guild_id or row.channel_id != interaction.channel_id
+                or row.payload.get("fullname") != p.fullname or row.payload.get("setup_id") != p.setup_id
+                or row.payload.get("reopened_at") != p.reopened_at or row.payload.get("handled") or p.handled):
+            await interaction.edit_original_response(content="The card changed or closed. Nothing sent from this form.")
+            return False
+        await self._validate_review_reply()
+        if not await self.store.claim_notice(p.setup_id or str(row.guild_id), p.fullname):
+            await interaction.edit_original_response(
+                content="Someone already submitted a notice in the last day. Check the post. No second notice sent.")
+            return False
+        return True
+
+    async def _comment_preview(self, interaction: discord.Interaction) -> None:
+        if not await self._ensure_mod(interaction):
+            return
+        ref = self._message_ref_from_interaction(interaction)
+        if self.payload.handled or ref is None:
+            await interaction.response.send_message("Check the current card.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        await show_reasons(interaction, self, ref, conduct="Rule 3b" in (self.payload.review_reason or ""))
 
     async def _question_preview(self, interaction: discord.Interaction) -> None:
         if not await self._ensure_mod(interaction):
@@ -1681,6 +1716,8 @@ class ReportView(discord.ui.View):
         """Do the slow Reddit half after the moderator has already been answered."""
         action_start = time.monotonic()
         try:
+            if decision:
+                await self._validate_review_reply()
             await action_coro()
             if decision:
                 await self.reddit.set_ignore_reports(self.payload.fullname, True)
@@ -1935,7 +1972,7 @@ class ReportView(discord.ui.View):
                "Reddit side actions for %s" % self.payload.fullname)
 
 
-async def show_reasons(interaction, view, ref, *, recovered=False, question=False):
+async def show_reasons(interaction, view, ref, *, recovered=False, question=False, conduct=False):
     try:
         reason_set = await view.reddit.fetch_removal_reasons(
             view.payload.subreddit,
@@ -1950,6 +1987,11 @@ async def show_reasons(interaction, view, ref, *, recovered=False, question=Fals
         return
     reasons = reason_set.applicable_reasons(view.payload.kind)
     selected = None
+    if conduct and reason_set.source == "toolbox_wiki":
+        matches = [i for i, reason in enumerate(reasons)
+                   if reason.key.casefold() == "3b" and reason.title.casefold() == "be kind rule"]
+        if len(matches) == 1:
+            selected = matches[0]
     if question and reason_set.source == "toolbox_wiki":
         matches = [i for i, reason in enumerate(reasons)
                    if reason.key.casefold() == "8a" and "short question" in reason.title.casefold()]

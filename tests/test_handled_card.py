@@ -402,3 +402,45 @@ def test_notice_receipt_stale_card_and_duplicate_submit(tmp_path):
         finally:
             await store.close()
     asyncio.run(run())
+
+
+def test_comment_review_targets_reply_and_uses_editable_reason():
+    from types import SimpleNamespace as Obj
+    from unittest.mock import AsyncMock, Mock
+    from reddit_mod_from_discord.discord_ui.report_view import ReplyModal, build_report_embed
+    from reddit_mod_from_discord.removal_reasons import RemovalReasonSet, RemovalReason
+
+    async def run():
+        p=payload(kind="comment",fullname="t1_c",review_reason="Preview Rule 3b",
+                  permalink="https://www.reddit.com/r/example/comments/abc/title/c/")
+        store=AsyncMock()
+        store.get_view.return_value=Obj(payload=p.to_dict(),guild_id=2,channel_id=3)
+        api=AsyncMock()
+        api.review_item=Mock(return_value=Obj(snippet=p.snippet))
+        api.review_state.return_value=dict(removed=False,approved=False,author=p.author,num_reports=2,ignore_reports=False)
+        api.fetch_removal_reasons.return_value=RemovalReasonSet("toolbox_wiki","","",[
+            RemovalReason("3b","Be Kind Rule","The conduct rule",True,True)])
+        view=ReportView(p,store,api,{1})
+        assert {"Approve","Remove + reply","Open comment"} <= set(labels(view))
+        assert "/c/?context=" in build_report_embed(p).url
+        view._ensure_mod=AsyncMock(return_value=True)
+        view.ensure_mod_from_modal=AsyncMock(return_value=True)
+        view.complete_modal_action=AsyncMock()
+        i=Obj(message=Obj(id=42,channel=Obj(id=3),edit=AsyncMock()),guild=Obj(id=2),
+              guild_id=2,channel_id=3,response=AsyncMock(),edit_original_response=AsyncMock())
+        await view._comment_preview(i)
+        picker=i.edit_original_response.await_args.kwargs["view"]
+        assert picker.selected_index==0
+        await picker.open_button.callback(i)
+        modal=i.response.send_modal.await_args.args[0]
+        assert isinstance(modal,ReplyModal) and modal.body.default=="The conduct rule"
+        modal.body._value="Edited reply"
+        api.review_state.return_value["approved"]=True
+        await modal.on_submit(i)
+        api.remove_item.assert_not_awaited()
+        api.reply.assert_not_awaited()
+        api.review_state.return_value["approved"]=False
+        await modal.on_submit(i)
+        api.remove_item.assert_awaited_once_with("t1_c",spam=False)
+        api.reply.assert_awaited_once_with(fullname="t1_c",body="Edited reply",sticky=False,lock=False)
+    asyncio.run(run())
