@@ -162,3 +162,26 @@ def test_ban_reason_request_needs_verified_notice():
     assert "3-day" in plan.draft and "examples" in plan.draft and plan.close
     t["messages"][0]["text"]="Can you explain and reconsider the decision?"
     assert m.clear_outcome(t) is None
+
+
+def test_member_finds_ban_in_requests_without_a_team_reply():
+    t=sample()
+    t.update(subject="Ban question",context=[],appealInfo=dict(banned=True,permanent=False,until="2030-01-01"),
+             banNotice=dict(id="abc",days=2), messages=[
+                 dict(mod=False,text="Can you explain the ban?"),
+                 dict(mod=False,text="Found it in my message requests. Fair enough.")])
+    assert m.clear_outcome(t).archive_first
+    t["messages"][-1]["text"]+=" Could you review the ban anyway?"
+    assert not getattr(m.clear_outcome(t),"archive_first",False)
+
+
+def test_only_promote_close_when_member_is_done():
+    t=sample()
+    t.update(context=[], messages=[dict(mod=False,text="Where is that option?"),
+                                   dict(mod=False,text="I figured it out. All sorted.")])
+    checks=dict(grounded=.95,reply=.91,resolve=.95,acknowledged=.97)
+    proposal=dict(action="answer",why="They found the control.",reply="Glad you found it!")
+    assert m.choose(t,proposal,checks).archive_first
+    assert not m.choose(t,proposal,dict(checks,acknowledged=.6)).archive_first
+    t["messages"][-1]["text"]+=" Can you help with another issue?"
+    assert not m.choose(t,proposal,checks).archive_first

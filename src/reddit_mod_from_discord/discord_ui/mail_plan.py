@@ -102,6 +102,28 @@ def clear_outcome(thread):
     ban = thread.get("appealInfo") or {}
     notice = thread.get("banNotice") or {}
     if (
+        ban.get("banned")
+        and not ban.get("permanent")
+        and ban.get("until")
+        and (len(messages) > 1 or notice)
+        and re.search(
+            r"(?i)\b(?:saw|read|found|got|it was in)\b.{0,40}\b(?:notice|notification|message|requests?)\b",
+            last,
+        )
+        and re.search(
+            r"(?i)\b(?:thanks|thank you|appreciate|understandable|understood|fair enough|fair play|makes sense)\b", last
+        )
+        and not re.search(
+            r"(?i)\?|\b(?:but|except|appeal|however|please|unban|what|review|when|could|can you|would you|help|unfair|disagree|still|why|how|reconsider|mistake)\b",
+            last,
+        )
+    ):
+        return Plan(
+            "They found the temporary ban notice and acknowledged it. No open question. Close, or send a quick thanks.",
+            "Thanks for understanding!",
+            archive_first=True,
+        )
+    if (
         ban.get("banned") and last
         and re.search(r"(?i)\b(?:ban(?:ned)?|suspension)\b", thread.get("subject", "") + " " + last)
         and re.search(r"(?i)\b(?:why|what (?:did|was|caused|triggered|led|rule|is|for)|reason|explanation|explain|no notice|what happened)\b", last)
@@ -116,28 +138,6 @@ def clear_outcome(thread):
                         draft, close=True)
         return Plan("Check the original ban message before answering. We couldn't verify the reason from the member's message.")
 
-    if (
-        ban.get("banned")
-        and not ban.get("permanent")
-        and ban.get("until")
-        and len(messages) > 1
-        and re.search(
-            r"(?i)\b(?:saw|read|found|got)\b.{0,40}\b(?:notice|notification|message)\b",
-            last,
-        )
-        and re.search(
-            r"(?i)\b(?:thanks|thank you|appreciate|understandable|understood)\b", last
-        )
-        and not re.search(
-            r"(?i)\?|\b(?:but|except|appeal|however|please|unban|unfair|disagree|still|why|how|reconsider|mistake)\b",
-            last,
-        )
-    ):
-        return Plan(
-            "They found the temporary ban notice and acknowledged it. No open question. Close, or send a quick thanks.",
-            "Thanks for understanding!",
-            archive_first=True,
-        )
     if len(items) != 1:
         return None
     item = items[0]
