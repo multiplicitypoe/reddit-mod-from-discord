@@ -323,3 +323,33 @@ def test_reason_menu_reopens_after_restart_without_replaying_selection():
         service.send_removal_message.assert_not_awaited()
         service.remove_item.assert_not_awaited()
     asyncio.run(run())
+
+
+def test_short_hold_shortcut_only_previews_the_matching_reason():
+    from types import SimpleNamespace as Obj
+    from unittest.mock import AsyncMock
+    from reddit_mod_from_discord.removal_reasons import RemovalReason, RemovalReasonSet
+    cfg = dict(review_reason="Review",removed_by_category="reddit",removed=True)
+    assert "Short question?" in labels(view_for(**cfg))
+    for patch in [dict(handled=True),dict(snippet='x'*200),dict(num_comments=10),dict(kind="comment"),dict(approved=True,removed_by_category=None)]:
+        assert "Short question?" not in labels(view_for(**{**cfg,**patch}))
+
+    async def run():
+        service = AsyncMock()
+        view = ReportView(payload(**cfg),None,service,{42})
+        view._ensure_mod = AsyncMock(return_value=True)
+        i = Obj(message=Obj(id=45,channel=Obj(id=12)),guild=Obj(id=13),
+                response=AsyncMock(),edit_original_response=AsyncMock())
+        r = RemovalReason("8a","Short questions","Please ask in the pinned thread",True,False)
+        other = RemovalReason("8a","Something else","Other rule",True,False)
+        for rows,idx in [([other],None),([r,r],None),([other]*26+[r],26)]:
+            service.fetch_removal_reasons.return_value = RemovalReasonSet("toolbox_wiki","","",rows)
+            await view._question_preview(i)
+            picker = i.edit_original_response.await_args.kwargs["view"]
+            assert picker.selected_index==idx
+            if idx:
+                assert picker.page==1
+                assert "pinned thread" in picker.build_embed().description
+            service.remove_item.assert_not_awaited()
+            service.send_removal_message.assert_not_awaited()
+    asyncio.run(run())
