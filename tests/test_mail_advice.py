@@ -125,3 +125,27 @@ def test_local_only_account_check_and_independent_restoration(monkeypatch):
     item["filter"] = "Ordinary example"
     item["restorable"] = False
     assert m.choose(thread, response("answer"), checks).post is None
+
+
+def test_one_eligible_match_keeps_approval_distinct_from_the_ordinary_reply():
+    from reddit_mod_from_discord.discord_ui import mail_cards as ui
+
+    async def run():
+        t = sample()
+        normal = m.Plan("Check the details.", "How did you measure it?")
+        plan = m.with_options(t, normal)
+        assert plan.manual and plan.post == "t3_xyz"
+        assert plan.other_reply == normal.draft and "approved" in plan.draft
+        embed, draft = ui.inbox_embed("example", t, None, plan)
+        assert ui.alternative(Obj(embeds=[embed])) == normal.draft
+        assert draft != normal.draft
+        row = dict(answered=False, revision="time/1/event", suggestion=draft, decision=ui.binding(t,plan))
+        cards = ui.MailCards(Obj())
+        buttons = cards.stored_view("abc", row, embed).children
+        labels = {getattr(b,"item",b).label for b in buttons}
+        assert {"Reply","Reply + close","Approve + reply + close"} <= labels
+        assert "Approve only" not in labels
+        t["context"][0]["status"]="approved"
+        assert m.with_options(t, normal) == normal
+
+    asyncio.run(run())

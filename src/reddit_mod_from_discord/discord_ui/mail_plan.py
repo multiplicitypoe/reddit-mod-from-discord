@@ -17,6 +17,7 @@ class Plan:
     close: bool = False
     manual: bool = False
     archive_first: bool = False
+    other_reply: str | None = None
 
 
 def appeal(thread):
@@ -68,7 +69,7 @@ def inspect_removal(thread):
         return None
     kind="comment" if post.startswith("t1_") else "post"
     return Plan(f"Check the matched rule against this {kind}. Approve only if the filter got it wrong.",
-                f"Hey, thanks for flagging this. I’ve reviewed your {kind} and put it back up. "
+                f"Hi! We've approved your {kind}. "
                 +item_url(thread["context"][0]),post,manual=True)
 
 

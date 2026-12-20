@@ -179,7 +179,7 @@ def choose(thread, proposal, checks):
     if target and action!="restore" and checks.get("mistaken",0)>=.85:
         manual=inspect_removal(thread)
         return Plan("Check the removal. The second check flagged a possible false positive. "+why,
-                    manual.draft,target,manual=True)
+                    manual.draft,target,manual=True,other_reply=reply if checks["reply"]>=.8 and not WRITES.search(reply) else None)
     checks={name:checks[name] for name in QUESTIONS}
     if action=="restore" and target and min(checks.values())<.8:
         manual=inspect_removal(thread)
@@ -212,7 +212,20 @@ def choose(thread, proposal, checks):
                 close=green and action in ("answer","uphold"))
 
 
+def with_options(thread, plan):
+    # The suggested answer and the reply that confirms approval are different.
+    # Only the latter is bound to the combined action.
+    if plan.post or plan.archive_first or not eligible_item(thread):
+        return plan
+    approval = inspect_removal(thread)
+    return Plan(plan.why, approval.draft, approval.post, manual=True, other_reply=plan.draft)
+
+
 async def recommend(runtime, store, thread):
+    return with_options(thread, await _suggest(runtime, store, thread))
+
+
+async def _suggest(runtime, store, thread):
     if known:=clear_outcome(thread):
         return known
     key=os.getenv("MAIL_ADVICE_KEY")
