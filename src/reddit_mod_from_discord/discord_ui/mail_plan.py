@@ -55,7 +55,7 @@ def eligible_item(thread):
     if len(items)!=1 or not thread.get("canReply"):
         return None
     item=items[0]
-    if (item.get("restorable") and item.get("filter") and item["status"] in ("removed","filtered")
+    if (not item.get("differentAuthor") and item.get("restorable") and item.get("filter") and item["status"] in ("removed","filtered")
             and not restricted(thread)
             and (re.fullmatch(r"t3_[a-z0-9]+",item["id"]) or
                  (re.fullmatch(r"t1_[a-z0-9]+",item["id"]) and item.get("linked") and item.get("path")))):
@@ -141,6 +141,8 @@ def clear_outcome(thread):
     if len(items) != 1:
         return None
     item = items[0]
+    if item.get("differentAuthor"):
+        return None
     if item.get("notice") and eligible_item(thread) and item["id"].startswith("t1_"):
         match = re.fullmatch(r"(?i).*referral code: ([a-z]{8})", item.get("filter", ""))
         if (
@@ -212,6 +214,8 @@ def plan_for(thread):
         return Plan("This conversation is read only.")
     if known:=clear_outcome(thread):
         return known
+    if any(item.get("differentAuthor") for item in thread.get("context",[])):
+        return Plan("The link works. Answer the content question without assuming the sender owns the other account.")
     account=thread.get("appealInfo",{})
     if account.get("banned") is False:
         return Plan("No current ban shown here. Check whether the member means another community.",

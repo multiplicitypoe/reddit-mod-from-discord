@@ -15,13 +15,13 @@ test('distinguishes linked posts and comments from recent possibilities',async()
     [{id:'t1_xyz',label:'Comment',linked:true,status:'removed'}])
   assert.deepEqual(await check('Any idea?'),[{id:'t3_xyz',label:'Sample',linked:false,status:'approved'}])
 })
-test('no link following, wrong author, other community, private dispute or unreadable item', async()=>{
+test('no link following, other community, private dispute or unreadable item', async()=>{
   for(const msg of ['https://redd.it.evil.invalid/abc', 'https://reddit.com/r/another/comments/xyz/','appeal','threat','report']){
     let reads=0
     assert.deepEqual(await check(msg, async id=>{reads++;return own(id)}),[])
     assert.equal(reads,0)
   }
-  for(const changes of [{authorName:'other'},{subredditName:'another'},{id:'t3_wrong'}]){
+  for(const changes of [{authorName:'[deleted]'},{subredditName:'another'},{id:'t3_wrong'}]){
     assert.deepEqual(await check('https://redd.it/abc', async id=>({...await own(id),...changes}) as PostLike),[])
   }
   assert.deepEqual(await check('https://redd.it/abc', async()=>{throw Error('missing')}),[])
@@ -62,4 +62,15 @@ test('a removal timestamp matters even if the comment flag is false',async()=>{
   assert.equal((await read(false))[0]?.restorable,true)
   assert.equal((await read(true))[0]?.status,'approved')
   assert.ok(!(await read(true))[0]?.restorable)
+})
+
+test('another author only supplies context for a directly linked local post', async()=>{
+  const other:Lookup=async id=>({...await own(id),authorName:'OtherGuest',approved:false,
+    removedByCategory:'automod_filtered',numberOfReports:0,userReportReasons:[],modReports:[],body:'Sample tool'}) as PostLike
+  const result=await check('https://www.reddit.com/r/examplesub/comments/abc/example/',other)
+  assert.equal(result[0]?.differentAuthor,true)
+  assert.equal(result[0]?.excerpt,'Sample tool')
+  assert.equal(result[0]?.restorable,undefined)
+  assert.deepEqual(await check('I did not include a link',other),[])
+  assert.deepEqual(await check('https://www.reddit.com/r/examplesub/comments/abc/example/def/',other),[])
 })
