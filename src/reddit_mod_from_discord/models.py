@@ -31,6 +31,7 @@ class ReportedItem:
     approved: bool
     user_reports: list[str] = field(default_factory=list)
     mod_reports: list[str] = field(default_factory=list)
+    score: int | None = None
     removed_by_category: str | None = None
 
 
@@ -73,7 +74,9 @@ class ReportViewPayload:
     view_version: int = 1
     setup_id: str | None = None
 
+    score: int | None = None
     removed_by_category: str | None = None
+    evidence: dict | None = None
     review_reason: str | None = None
     reopened_at: float | None = None
 
@@ -97,6 +100,7 @@ class ReportViewPayload:
             thumbnail_url=item.thumbnail_url,
             title=item.title,
             snippet=item.snippet,
+            score=item.score,
             num_reports=item.num_reports,
             created_utc=item.created_utc,
             num_comments=item.num_comments,
@@ -131,6 +135,8 @@ class ReportViewPayload:
             "removed": self.removed,
             "removed_by_category": self.removed_by_category,
             "review_reason": self.review_reason,
+            "score": self.score,
+            "evidence": self.evidence,
             "reopened_at": self.reopened_at,
             "approved": self.approved,
             "user_reports": self.user_reports,
@@ -205,6 +211,8 @@ class ReportViewPayload:
             removed=bool(payload.get("removed", False)),
             removed_by_category=payload.get("removed_by_category"),
             review_reason=payload.get("review_reason"),
+            score=payload.get("score"),
+            evidence=payload.get("evidence"),
             reopened_at=payload.get("reopened_at"),
             approved=bool(payload.get("approved", False)),
             user_reports=[str(value) for value in user_reports],

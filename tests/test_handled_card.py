@@ -473,14 +473,13 @@ def test_report_shortcuts_check_the_saved_reason_and_item_type():
     from reddit_mod_from_discord.discord_ui.queue_guidance import rule_hint, matching_reason, review_guidance
     from reddit_mod_from_discord.removal_reasons import RemovalReason, RemovalReasonSet
     rows = [("Content must feature the game","4","Content must feature the game"),
-            ("Misinformation or misleading content","6","Misinformation or misleading content"),
             ("Do not offer, trade, sell, or request items/services","8","Do not trade, sell, or request items/services"),
             ("Item showcases","10","Crafting Showcases"),
             ("AI-generated content and tools must show human effort","11","AI-generated content and tools"),
             ("Explicit content","12","Explicit content")]
     old = RemovalReason("11","NSFW posts","Old rule",True,True)
     for reason, key, title in rows:
-        post = payload(user_reports=[reason])
+        post = payload(user_reports=[reason], title="I built a calculator" if key=="11" else "A post")
         assert rule_hint(post)==key
         assert "Rule "+key in review_guidance(post)
         correct = RemovalReason(key,title,"A reason",True,False)
@@ -492,3 +491,193 @@ def test_report_shortcuts_check_the_saved_reason_and_item_type():
     assert not rule_hint(payload(title="I tried an AI build",user_reports=["AI?"]))
     assert "criticism" in review_guidance(payload(removed_by_category="automod_filtered",
                 action_log=["Possible moderation feedback"]))
+
+
+def test_mixed_reasons_never_choose_a_notice_by_list_order():
+    from reddit_mod_from_discord.discord_ui.report_view import build_report_embed
+    from reddit_mod_from_discord.discord_ui.queue_guidance import rule_hint
+
+    ai = "AI-generated content and tools must show human effort"
+    claim = "Misinformation or misleading content"
+    for reports in ([ai, claim], [claim, ai], [claim], [ai], [ai + " x2", "Spam x1"]):
+        view = view_for(
+            user_reports=reports, title="A menu shows the old value", num_comments=102
+        )
+        assert not rule_hint(view.payload)
+        assert "Remove + reason…" in labels(view)
+        assert ("Ask for evidence…" in labels(view)) == (claim in reports)
+        fields = build_report_embed(view.payload).fields
+        assert not any("Rule 11" in f.value for f in fields)
+        if claim in reports and len(reports) > 1:
+            assert any("split unavailable" in f.name for f in fields)
+    assert not rule_hint(
+        payload(user_reports=[ai], mod_reports=[claim], title="I made a calculator")
+    )
+    assert not rule_hint(payload(user_reports=[claim], title="How do I fix this?"))
+
+
+def test_evidence_limits_and_modal():
+    import time
+    from types import SimpleNamespace as Obj
+    from unittest.mock import AsyncMock, Mock
+    from reddit_mod_from_discord.discord_ui import dispute
+    from reddit_mod_from_discord.discord_ui.report_view import (
+        MessageRef,
+        build_report_embed,
+    )
+
+    async def run():
+        p = payload(user_reports=["Misinformation"], score=500, num_comments=100)
+        assert not dispute.eligible(p)
+        p.score = 501
+        assert dispute.eligible(p)
+        p.score = 0
+        p.num_comments = 101
+        assert dispute.eligible(p)
+        p.evidence = dict(
+            at=int(time.time()),
+            id="t1_def",
+            note="A reply includes a timed test.",
+            question="How did you time this?",
+        )
+        p = ReportViewPayload.from_dict(p.to_dict())
+        assert "/abc/comment/def/" in build_report_embed(p).fields[0].value
+        view = ReportView(p, AsyncMock(), AsyncMock(), {1})
+        view._ensure_mod = AsyncMock(return_value=True)
+        view._message_ref_from_interaction = Mock(return_value=MessageRef(1, 2, 3))
+        view.ensure_mod_from_modal = AsyncMock(return_value=True)
+        i = Obj(response=AsyncMock())
+        await next(
+            c for c in view.children if c.custom_id == "rmd_check_claim"
+        ).callback(i)
+        form = i.response.send_modal.await_args.args[0]
+        assert (
+            "How did you time this?" in form.body.default
+            and "/abc/comment/def/" in form.body.default
+        )
+        assert not form.remove_first
+        view.store.get_view.return_value = Obj(payload=p.to_dict())
+        from reddit_mod_from_discord.devvit_client import DevvitRedditService
+
+        view.reddit.review_item = DevvitRedditService(
+            Obj(devvit_external_url="example", devvit_external_token="test")
+        ).review_item
+        raw = dict(
+            name=p.fullname,
+            kind=p.kind,
+            subreddit=p.subreddit,
+            author=p.author,
+            title=p.title,
+            body=p.snippet,
+            approved=False,
+            removed=False,
+            ignore_reports=False,
+            num_reports=3,
+            user_reports=p.user_reports,
+        )
+        view.reddit.review_state.return_value = raw
+        assert await view.claim_still_open(MessageRef(1, 2, 3))
+        raw["body"] = "Edited text"
+        assert not await view.claim_still_open(MessageRef(1, 2, 3))
+        view.reddit.review_state.return_value = dict(
+            approved=True, removed=False, ignore_reports=True, num_reports=0
+        )
+        view._notify_failure = AsyncMock()
+        form.body._value = form.body.default
+        await form.on_submit(i)
+        view.reddit.reply.assert_not_awaited()
+        view.reddit.remove_item.assert_not_awaited()
+        assert "No reply sent" in view._notify_failure.await_args.args[1]
+        p.evidence["at"] -= 22000
+        assert not dispute.guidance(p)
+        assert "source" in dispute.draft(p)
+        for field in ("removed", "approved", "handled", "reports_ignored"):
+            setattr(p, field, True)
+            assert not dispute.eligible(p) and not dispute.draft(p)
+            setattr(p, field, False)
+
+    asyncio.run(run())
+
+
+def test_only_grounded_replies_are_offered(monkeypatch):
+    import json
+    from reddit_mod_from_discord.discord_ui import dispute
+    from types import SimpleNamespace as Obj
+    from unittest.mock import AsyncMock
+
+    async def run():
+        p = payload(user_reports=["Misinformation and private text"], num_comments=110)
+        data = dict(
+            post=p.fullname,
+            title=p.title,
+            body="u/fakeperson explains",
+            replies=[
+                dict(
+                    id="t1_def",
+                    text="I timed this https://example.com/test with a stopwatch",
+                )
+            ],
+        )
+        proposal = dict(
+            row=1,
+            note="The reply includes a timed test.",
+            question="Could you share your timing method?",
+        )
+        answer = dict(type="predicate", name="grounded", probability=0.95)
+
+        async def request(session, path, body):
+            for hidden in (
+                "fakeperson",
+                "example.com",
+                "private text",
+                p.author,
+                "t1_def",
+            ):
+                assert hidden not in json.dumps(body)
+            if path == "decisions":
+                return dict(answers=[answer])
+            return dict(
+                choices=[
+                    dict(
+                        finish_reason="stop", message=dict(content=json.dumps(proposal))
+                    )
+                ]
+            )
+
+        monkeypatch.setattr(dispute, "request", request)
+        assert (await dispute.assess("test", p, data))["id"] == "t1_def"
+        answer["probability"] = 0.7
+        assert await dispute.assess("test", p, data) is None
+        answer["probability"] = 1
+        for key, value in (
+            ("row", 0),
+            ("row", 2),
+            ("row", True),
+            ("question", "Did you test Jupiter?"),
+            ("note", "Please visit https://example.com"),
+            ("note", "A reply measured 123 seconds."),
+        ):
+            original = proposal[key]
+            proposal[key] = value
+            assert await dispute.assess("test", p, data) is None
+            proposal[key] = original
+        assert not await dispute.assess("test", p, {**data, "title": "Different"})
+        rt = Obj(setup_id="test", reddit=AsyncMock())
+        store = AsyncMock()
+        rt.reddit.discussion_evidence.return_value = data
+        monkeypatch.setenv("MAIL_ADVICE_KEY", "test")
+        monkeypatch.setenv("DISCUSSION_EVIDENCE_SETUPS", "other")
+        await dispute.enrich(p, rt, store)
+        store.reserve_advice.assert_not_awaited()
+        monkeypatch.setenv("DISCUSSION_EVIDENCE_SETUPS", "test")
+        store.reserve_advice.return_value = False
+        await dispute.enrich(p, rt, store)
+        rt.reddit.discussion_evidence.assert_not_awaited()
+        p.evidence = None
+        store.reserve_advice.return_value = True
+        await dispute.enrich(p, rt, store)
+        await dispute.enrich(p, rt, store)
+        rt.reddit.discussion_evidence.assert_awaited_once()
+        assert dispute.selected(p)["id"] == "t1_def"
+
+    asyncio.run(run())

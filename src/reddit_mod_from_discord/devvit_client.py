@@ -159,6 +159,7 @@ class DevvitRedditService:
             thumbnail_url=thumbnail_url,
             title=_truncate(_squash_whitespace(str(raw.get("title") or ("Comment" if kind == "comment" else "Submission"))), 300),
             snippet=_truncate(_squash_body_whitespace(str(raw.get("body") or "")), 800),
+            score=raw.get("score"),
             num_reports=num_reports,
             created_utc=float(raw.get("created_utc") or time.time()),
             num_comments=num_comments,
@@ -184,6 +185,9 @@ class DevvitRedditService:
     async def feedback_answer(self, request_id: str) -> dict[str, Any] | None:
         answer = await self._feedback_page("feedback_request_status")
         return answer if answer and answer.get("id") == request_id else None
+
+    async def discussion_evidence(self, fullname):
+        return await self._call("discussionEvidence", id=fullname)
 
     async def review_state(self, fullname: str) -> dict[str, object]:
         raw = (await self._call("state", id=fullname)).get("item") or {}
