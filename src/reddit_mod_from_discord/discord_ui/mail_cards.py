@@ -323,6 +323,8 @@ class MailCards:
             post = bool(plan and plan.post)
             def decision(op, row, primary=False):
                 button = Decision(op,tag,row)
+                if op=="explain" and not (plan.other_reply or (draft and not plan.post)):
+                    button.item.label="Custom reply + close"
                 if not primary:
                     button.item.style=discord.ButtonStyle.secondary
                 view.add_item(button)
@@ -490,7 +492,7 @@ class MailCards:
             if result.get("closed"):
                 updated=await self.answered(runtime,guild,cid,row["event"],"Private note saved · Closed",thread=thread)
                 return None if updated else "Note saved and closed. Card refresh failed."
-            await self.refresh(runtime,guild,cid,row,approved=False)
+            await self.refresh(runtime,guild,cid,row,approved=None)
             return None if op=="note" else "Private note saved. Archive unconfirmed. No member reply sent."
         if op=="unban":
             if (not decision or not verified_ban(thread) or decision.split("/")[-1]!=thread["banKey"]
@@ -519,10 +521,10 @@ class MailCards:
                     return label+". The card changed. Check the conversation before trying again."
                 return None
             elif result.get("unbanned"):
-                await self.refresh(runtime,guild,cid,row,approved=False)
+                await self.refresh(runtime,guild,cid,row,approved=None)
                 return label+". Reply unconfirmed. Check the conversation before sending again."
             elif result.get("approved"):
-                await self.refresh(runtime,guild,cid,row)
+                await self.refresh(runtime,guild,cid,row,approved=post)
                 if body:
                     return "Approved. The conversation changed so no reply was sent."
                 return None
@@ -530,7 +532,7 @@ class MailCards:
             label += ". Card refresh failed. Check Conversation."
         return label
 
-    async def refresh(self,runtime,guild,cid,row,*,approved=True):
+    async def refresh(self,runtime,guild,cid,row,*,approved=None):
         async with self.lock:
             current = await self.bot.store.mail_card(runtime.setup_id,cid)
             if not current or current["answered"] or current["revision"]!=row["revision"]:
@@ -571,7 +573,7 @@ class MailCards:
                 return
         await interaction.response.send_message("Open the latest conversation with your linked mod account.", ephemeral=True)
 
-    async def content(self, runtime, guild, channel, cid, event, created, *, approved=False, incoming=None):
+    async def content(self, runtime, guild, channel, cid, event, created, *, approved=None, incoming=None):
         cfg = runtime.settings
         # The linked server owner authorizes the background read only. Submit
         # always checks the clicking moderator and current revision in Reddit.
@@ -612,7 +614,7 @@ class MailCards:
                 thread["before"] = previous.get("before")
             finally:
                 acting_discord_user.reset(token)
-        plan = plan_for(thread) if approved or thread.get("privateUpdate") else await recommend(runtime,self.bot.store,thread)
+        plan = plan_for(thread,just_approved=approved) if approved or thread.get("privateUpdate") else await recommend(runtime,self.bot.store,thread)
         if thread.get("privateUpdate") and thread["canReply"]:
             plan=Plan(plan.why,archive_first=True)
         if (plan.draft or plan.post) and thread["canReply"]:
@@ -748,7 +750,7 @@ class MailCards:
                             await self.answered(runtime,guild,cid,row["event"],thread=thread)
                             continue
                         if (not sent and not row["answered"] and thread["canReply"] and not row["duplicate_of"]):
-                            await self.refresh(runtime,guild,cid,row,approved=False)
+                            await self.refresh(runtime,guild,cid,row,approved=None)
                             continue
                     if not thread.get("archived") and (not sent or row["answered"]):
                         continue
