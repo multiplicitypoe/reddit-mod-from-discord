@@ -156,7 +156,7 @@ class RedditModBot(discord.Client):
         await self._register_commands()
         self._ensure_runtimes()
         await self._validate_guild_settings()
-        self.add_view(self.mail_cards.view())
+        self.add_view(self.mail_cards.view(register=True))
         await self._restore_views()
 
         if self.settings.demo_mode:
