@@ -1735,3 +1735,61 @@ def test_question_redirect_link_is_scoped_to_the_chosen_removal():
             settings.devvit_removal_messages = False
             assert "#question-" not in draft()
     asyncio.run(run())
+
+
+def test_native_image_does_not_need_an_extra_context_slot(monkeypatch):
+    import time
+    from types import SimpleNamespace as Obj
+    from unittest.mock import AsyncMock
+    from reddit_mod_from_discord.discord_ui import post_advice as m
+    url="https://i.redd.it/exampleabc123.jpeg"
+    monkeypatch.setenv("DISCUSSION_EVIDENCE_SETUPS",m.SECOND_GAME)
+    monkeypatch.setenv("MAIL_ADVICE_KEY","sample")
+    p=payload(created_utc=time.time(),num_reports=0,removed_by_category="automod_filtered",
+              link_url=url,advice=dict(action="review",rule=None,why="Missing media",checked_evidence=True))
+    raw=dict(body="",is_self=False,nsfw=False,url=url)
+    rt=Obj(setup_id=m.SECOND_GAME,reddit=Obj(review_state=AsyncMock(return_value=raw),review_item=lambda _:p))
+    store=Obj(reserve_advice=AsyncMock(side_effect=lambda scope,**kwargs:scope.startswith("post:")))
+    rules=dict(removal_reasons=[dict(rule="5",title="Screenshots")],public={})
+    monkeypatch.setattr(m,"current_rules",AsyncMock(return_value=rules))
+    read=AsyncMock(return_value=dict(action="review",rule="5",why="A photo of a monitor.",image_reviewed=True))
+    monkeypatch.setattr(m,"assess",read)
+    assert m.missing_review(p,rt)
+    asyncio.run(m.enrich(p,rt,store))
+    store.reserve_advice.assert_awaited_once()
+    assert read.await_args.kwargs["images"]==[url] and not read.await_args.args[1]["unseen_media"]
+    assert p.advice["image_reviewed"] and not m.missing_review(p,rt)
+    for update in [dict(nsfw=True), dict(is_video=True), dict(parent_id="t3_x"),
+                   dict(url="https://example.org/photo.jpg"), dict(body="[removed]"),
+                   dict(gallery_urls=[url,url])]:
+        assert not m.evidence_images(dict(raw,**update),False)
+
+
+def test_unverified_image_ruling_can_retain_corroborated_observations(monkeypatch):
+    from unittest.mock import AsyncMock
+    from reddit_mod_from_discord.discord_ui import post_advice as m
+
+    url="https://i.redd.it/exampleabc123.jpg"
+    facts=dict(title="How long?",body="",community=m.SECOND_GAME,reports=[],rules={},unseen_media=False)
+    observation="The screen says the auction ends in thirty seconds."
+    summary="The auction timer has thirty seconds left."
+    async def focus(call,data):
+        assert data["visual_context"]==observation
+        return data
+    monkeypatch.setattr(m,"focus",focus)
+    monkeypatch.setattr(m,"game_scope",AsyncMock(return_value=None))
+    def answer(text):
+        return dict(choices=[dict(finish_reason="stop",message=dict(content=text))])
+    for score in (1,.01):
+        read=AsyncMock(side_effect=ValueError("missing evidence") if score==1 else None,return_value=None)
+        monkeypatch.setattr(m,"read_post",read)
+        api=AsyncMock(side_effect=[answer(observation),answer(summary),
+            dict(answers=[dict(type="predicate",name="grounded",probability=score)])])
+        monkeypatch.setattr(m,"request",api)
+        result=asyncio.run(m.assess("dummy",facts,images=[url]))
+        assert api.await_args_list[0].args[2]["messages"][1]["content"][0]["image_url"]==dict(url=url,detail="high")
+        assert read.await_args.args[-1]==[url]
+        if score==1:
+            assert result==dict(action="review",rule=None,why=summary,image_reviewed=True)
+        else:
+            assert result is None
