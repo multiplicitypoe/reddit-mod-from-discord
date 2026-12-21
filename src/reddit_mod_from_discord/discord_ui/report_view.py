@@ -37,6 +37,10 @@ logger = logging.getLogger("reddit_mod_from_discord")
 # summary never once reached a card, without a single line in the log.
 _BACKGROUND_TASKS: set[asyncio.Task] = set()
 
+# A successful write can be visible in stages. Read at 0, 1, 4, 10,
+# 20, 40 and 60 seconds without repeating a write or a public notice.
+_CONFIRM_DELAYS = (0, 1, 3, 6, 10, 20, 20)
+
 
 def _spawn(coro, what: str) -> asyncio.Task:
     """Run something after the button has answered, and keep hold of it."""
@@ -1652,6 +1656,56 @@ class ReportView(discord.ui.View):
                 logger.exception("Failed to mark item handled: %s", self.payload.fullname)
         return True
 
+    async def _confirm_decision(self, interaction, ref, decision, *, notice=False):
+        """Return False if a different card revision has taken over."""
+        removing = decision == "remove"
+        self._pending = True
+        try:
+            for attempt, delay in enumerate(_CONFIRM_DELAYS):
+                if attempt == 1:
+                    try:
+                        self.clear_items()
+                        label = ("Notice sent · confirming removal…" if notice else
+                                 "Confirming removal…" if removing else "Confirming approval…")
+                        self.add_item(discord.ui.Button(label=label, disabled=True, row=0))
+                        self._open_button.row=1
+                        self.add_item(self._open_button)
+                        message = await self._fetch_message_for_ref(interaction,ref)
+                        if message:
+                            await message.edit(view=self)
+                    except Exception:
+                        logger.warning("Could not display pending decision")
+                if delay:
+                    await asyncio.sleep(delay)
+                try:
+                    state = await self._refresh_state()
+                except Exception:
+                    logger.warning("Decision read failed on attempt %s",attempt+1)
+                    continue
+                if state.get("author_deleted") or deleted_post(self.payload):
+                    break
+                if self.payload.held_by or (not notice and state.get("reports_ignored") is not True):
+                    continue
+                if (state.get("removed") is removing
+                        and state.get("approved") is (not removing)
+                        and (not removing or self.payload.removed_by_category in (None,"moderator"))):
+                    self.payload.handled = True
+                    break
+            if self.store is not None and attempt:
+                row = await self.store.get_view(ref.message_id)
+                if (not row or row.payload.get("handled")
+                        or row.payload.get("fullname") != self.payload.fullname
+                        or row.payload.get("setup_id") != self.payload.setup_id
+                        or row.payload.get("reopened_at") != self.payload.reopened_at):
+                    return False
+            return True
+        finally:
+            self._pending = False
+            if self.payload.handled:
+                self._collapse_to_handled()
+            else:
+                self._restore_actions()
+
     async def complete_modal_action(
         self,
         interaction: discord.Interaction,
@@ -1666,13 +1720,11 @@ class ReportView(discord.ui.View):
         refresh_start = time.monotonic()
         refresh_failed = False
         try:
-            await self._refresh_state()
-            if notice and self.payload.held_by:
-                await asyncio.sleep(1)
+            if notice:
+                if not await self._confirm_decision(interaction,ref,"remove",notice=True):
+                    return
+            else:
                 await self._refresh_state()
-            if notice and self.payload.removed and not self.payload.held_by and not self.payload.approved:
-                self.payload.handled = True
-                self._collapse_to_handled()
         except Exception:
             refresh_failed = True
             logger.exception("Failed to refresh Reddit state after modal action")
@@ -1698,7 +1750,7 @@ class ReportView(discord.ui.View):
             refresh_failed=refresh_failed,
         )
         if notice and not self.payload.handled:
-            await self._notify_failure(interaction,"Notice sent. Removal unconfirmed. Check Reddit before taking another action.")
+            await self._notify_failure(interaction,"Notice sent once. Removal is still unconfirmed after a minute. Don’t resend the notice. The queue will keep checking.")
 
     async def _notify_failure(self, interaction: discord.Interaction, content: str) -> None:
         """Tell the moderator that something did not work.
@@ -1756,19 +1808,11 @@ class ReportView(discord.ui.View):
         refresh_start = time.monotonic()
         refresh_failed = False
         try:
-            state = await self._refresh_state()
-            if decision and self.payload.held_by:
-                await asyncio.sleep(1)
-                state = await self._refresh_state()
-            if (
-                decision in ("approve", "remove")
-                and state.get("reports_ignored") is True
-                and not self.payload.held_by
-                and state.get("approved") is (decision == "approve")
-                and state.get("removed") is (decision == "remove")
-            ):
-                self.payload.handled = True
-                self._collapse_to_handled()
+            if decision:
+                if not await self._confirm_decision(interaction,ref,decision):
+                    return
+            else:
+                await self._refresh_state()
         except Exception:
             refresh_failed = True
             logger.exception("Failed to refresh Reddit state after action")
@@ -1778,7 +1822,7 @@ class ReportView(discord.ui.View):
         if not self.payload.handled:
             self._restore_actions()
             if decision:
-                await self._notify_failure(interaction,"Reddit accepted the request but the final status is unconfirmed. Refresh before retrying.")
+                await self._notify_failure(interaction,"Reddit accepted the request. The queue will keep checking the result. Don’t repeat the action.")
         update_start = time.monotonic()
         try:
             await self._apply_message_update(interaction, ref)
