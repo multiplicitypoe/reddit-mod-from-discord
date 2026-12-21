@@ -303,3 +303,38 @@ def test_only_retry_preclaim_conflict_on_same_eligible_post(monkeypatch):
         assert not result.get("sent") and len(calls)==3
     result,calls=deliver(original,"turn already claimed")
     assert result=={"claimed":True} and len(calls)==3
+
+
+def test_rate_limited_receipt_rechecks_without_duplicate_reply(monkeypatch, caplog):
+    from reddit_mod_from_discord import mail_metrics
+    caplog.set_level("INFO", logger="reddit_mod_from_discord")
+    monkeypatch.setattr("reddit_mod_from_discord.devvit_client.RETRY_DELAY_S", 0)
+    private = "A private draft for one member"
+    state = dict(id="xyz", revision="later/2/team", lastMemberId="turn",
+                 messages=[dict(mod=True, text=private)], archived=True)
+    async def exercise(s):
+        async with mail_metrics.measure(None, "explain", card=123456789):
+            return await s.resolve_mail("xyz", "earlier/1/turn", close=True, body=private)
+    result, calls = run(exercise, {
+        "mailResolve": (502, {"error": "private server error"}),
+        "mailOpen": ([429, 429, 200], [{}, {}, state]),
+    })
+    assert result == {"sent": True, "closed": True}
+    assert [c["op"] for c in calls] == ["mailResolve", "mailOpen", "mailOpen", "mailOpen"]
+    assert "case=456789" in caplog.text and "status=429" in caplog.text
+    assert "stage=outcome" in caplog.text and "flags=sent,closed" in caplog.text
+    for secret in [private, "123456789", "private server error", "earlier/1/turn", "Erin_Example"]:
+        assert secret not in caplog.text
+
+
+def test_busy_verification_stops_without_another_write(monkeypatch, caplog):
+    from reddit_mod_from_discord import mail_metrics
+    monkeypatch.setattr("reddit_mod_from_discord.devvit_client.RETRY_DELAY_S", 0)
+    async def exercise(s):
+        async with mail_metrics.measure(None, "reply"):
+            await s.reply_to_mail("xyz", "earlier/1/turn", "Hello")
+    with pytest.raises(DevvitApiError):
+        run(exercise, {"mailReply": (429, {}), "mailOpen": (429, {})})
+    assert caplog.text.count("stage=mailReply ") == 1
+    assert caplog.text.count("stage=mailOpen ") == 4
+    assert not mail_metrics.active()

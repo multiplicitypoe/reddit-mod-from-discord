@@ -231,16 +231,17 @@ async def dispatch(bot, interaction, sub: str, owner: int, *, appeals=False, con
                         or interaction.channel_id != (card_id if room else runtime.settings.discord_mail_channel_id)):
                     await interaction.followup.send("This card changed. Nothing sent.",**saved_text(body),**PRIVATE)
                     return
-            async with mail_metrics.measure(getattr(bot,"store",None),"reply",usage):
+            async with mail_metrics.measure(getattr(bot,"store",None),"reply",usage,card=card_id):
                 sent = await runtime.reddit.reply_to_mail(conversation, revision, body)
-            if sent and getattr(runtime.settings, "discord_mail_channel_id", None):
-                try:
-                    updated = await bot.mail_cards.answered(runtime, interaction.guild, conversation, revision.split("/")[2],body=body)
-                    if updated and card_id:
-                        return
-                except Exception:
-                    # A stale Discord card should never suggest the reply failed.
-                    logging.getLogger("reddit_mod_from_discord").warning("Reply sent, card update failed")
+                if sent and getattr(runtime.settings, "discord_mail_channel_id", None):
+                    try:
+                        updated = await bot.mail_cards.answered(runtime, interaction.guild, conversation, revision.split("/")[2],body=body)
+                        if updated and card_id:
+                            return
+                    except Exception as exc:
+                        mail_metrics.event("unsynced", error=exc)
+                        # A stale Discord card should never suggest the reply failed.
+                        logging.getLogger("reddit_mod_from_discord").warning("Reply sent, card update failed")
             text = ("Reply sent. Card refresh failed. Don’t resend." if card_id else
                     "Replied as the mod team. The thread stays open.") if sent else UNCERTAIN
             view = None
