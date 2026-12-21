@@ -790,8 +790,12 @@ class MailCards:
             if result.get("changed"):
                 await self.refresh(runtime,guild,cid,row)
                 return "Reddit changed while I was checking. I stopped to avoid sending a duplicate."
+            if result.get("claimed"):
+                return "This action was already started. I couldn’t confirm the outcome. Don’t send it again."
             if result.get("blocked"):
-                return "Reddit blocked this action. I checked again and couldn’t confirm it went through."
+                if post and body:
+                    return "The post still isn’t approved. I found no new reply and the conversation is open. Your draft is below."
+                return "The action didn’t go through. Reddit still shows the conversation open."
             return "I checked Reddit after retrying. The action still isn’t confirmed. Don’t resubmit yet."
         label = " · ".join(done)
         try:

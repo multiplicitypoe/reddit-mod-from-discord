@@ -155,7 +155,8 @@ test('approval requires both permissions, a stable post and no repost',async()=>
   await assert.rejects(go())
   recent=[]
   post.numberOfReports=1
-  await assert.rejects(go())
+  await assert.rejects(go(), /approval preflight conflict/)
+  assert.equal(post.approved,false)
   post.numberOfReports=0
   assert.deepEqual(await go(),{approved:true,sent:false,closed:false})
 })

@@ -284,3 +284,22 @@ def test_reply_and_close_only_recovery(monkeypatch):
     assert result=={"unconfirmed":True} and len(calls)==4
     result,calls=run(close,{"mailResolve":(503,{}),"mailOpen":(200,sent)})
     assert result=={"changed":True} and len(calls)==2
+
+
+def test_only_retry_preclaim_conflict_on_same_eligible_post(monkeypatch):
+    monkeypatch.setattr("reddit_mod_from_discord.devvit_client.RETRY_DELAY_S", 0)
+    original = dict(id="abc",revision="d/1/m",lastMemberId="m",canReply=True,archived=False,
+                    context=[dict(id="t3_p1",restorable=True)])
+    def deliver(live, reason="approval preflight conflict"):
+        return run(lambda s: s.resolve_mail("abc","d/1/m",close=True,body="Done!",post="t3_p1"),
+                   {"mailResolve":([409,200],[dict(error=reason),dict(approved=True,sent=True,closed=True)]),
+                    "mailOpen":(200,live),"state":(200,{"item":dict(POST,removed_by_category="moderator")})})
+    result,calls=deliver(original)
+    assert result.get("closed") and calls[0]==calls[-1] and len(calls)==4
+    for live in [dict(original,revision="d/2/new"),dict(original,lastMemberId="other"),
+                 dict(original,context=[]),dict(original,context=[dict(id="t3_other",restorable=True)]),
+                 dict(original,context=[dict(id="t3_p1",restorable=True,restoreBlock="duplicate")])]:
+        result,calls=deliver(live)
+        assert not result.get("sent") and len(calls)==3
+    result,calls=deliver(original,"turn already claimed")
+    assert result=={"claimed":True} and len(calls)==3
