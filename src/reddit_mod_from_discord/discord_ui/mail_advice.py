@@ -32,7 +32,8 @@ for those separate questions. A related-history flag does not prove independent 
 For conduct appeals say who or what the words target, and which evidence would change the call.
 Do not disclose internal history to the member or infer misconduct from a ban alone.
 Read the subject too. The last message may correct or withdraw an earlier request. Acknowledge that
-directly. Distinguish the original removal from a new submission. A member who reposted
+directly. A repeat filter problem does not imply an unlinked second post. If the member supplied
+one current link, use it unless they explicitly identify a different item. Distinguish the original removal from a new submission. A member who reposted
 or edited may be asking about the new version. Don't restore an earlier version just because
 it's still in the context. If they're asking how to fix it, explain the specific missing detail
 and where to put it, even if there's no approval decision yet. If we made a mistake,
@@ -143,9 +144,15 @@ def evidence(thread, rules, *, post_text=None):
     focus=review_focus(thread)
     items=[]
     for item in [*thread.get("context",[])[:2], *thread.get("sources",[])[:2]]:
+        # Source gathering records who supplied the link, including the current message.
+        match = "linked" if item["linked"] else "inferred"
+        if item.get("cited_by_mod"):
+            match = "earlier team link"
+        elif "cited_by_mod" in item and not (thread.get("single") and item.get("linked")
+                                             and item in thread.get("context", [])):
+            match = "earlier member link"
         items.append(dict(kind="post" if item["id"].startswith("t3_") else "comment",
-                          match=("earlier team link" if item["cited_by_mod"] else "earlier member link")
-                          if "cited_by_mod" in item else "linked" if item["linked"] else "inferred",
+                          match=match,
                           status=item["status"],edited=bool(item.get("edited")),
                           different_author=bool(item.get("differentAuthor")),
                           title_or_comment=clean(item["label"]),excerpt=clean(post_text,18000) if post_text and item is thread["context"][0] else
