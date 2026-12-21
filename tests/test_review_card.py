@@ -123,3 +123,36 @@ def test_one_full_card_for_hold_and_reports(tmp_path):
         finally:
             await bot.store.close()
     asyncio.run(run())
+
+
+def test_quiet_holds_wait_for_final_review_attempt_only():
+    from reddit_mod_from_discord.discord_ui.review import awaiting_retries
+    pending=[NOW-900,"AutoMod",False,""]
+    state=dict(HELD,num_reports=0,num_comments=0,score=1)
+    assert awaiting_retries(pending,state,NOW)
+    assert awaiting_retries(pending,state,NOW+299)
+    assert not awaiting_retries(pending,state,NOW+300)
+    for patch in (dict(num_reports=1),dict(num_comments=1),dict(score=2),
+                  dict(num_reports=-1),dict(mod_reports=["rule"]),dict(user_reports=["spam"])):
+        assert not awaiting_retries(pending,{**state,**patch},NOW)
+    assert not awaiting_retries([NOW-900,"AutoMod",True,""],state,NOW)
+    assert not awaiting_retries([NOW-900,"Reported",False,""],state,NOW)
+
+
+def test_final_read_catches_a_decision_or_edit_during_generation():
+    from reddit_mod_from_discord.discord_ui.review import still_pending
+    from reddit_mod_from_discord.devvit_client import DevvitRedditService
+    from reddit_mod_from_discord.models import ReportViewPayload
+    async def run():
+        api=object.__new__(DevvitRedditService)
+        raw=dict(HELD,name="t3_a",subreddit="examplesub",title="Title",body="Original",num_reports=0)
+        p=ReportViewPayload.from_reported_item(api.review_item(raw))
+        api.review_state=AsyncMock(return_value=raw)
+        assert await still_pending(api,p)
+        for patch in (dict(approved=True),dict(removed_by_category="moderator"),dict(body="Changed"),
+                      dict(author="[deleted]"),dict(num_reports=2)):
+            api.review_state.return_value={**raw,**patch}
+            assert not await still_pending(api,p)
+        api.review_state.side_effect=TimeoutError()
+        assert await still_pending(api,p)
+    asyncio.run(run())

@@ -112,7 +112,7 @@ def test_held_post_still_has_actions_and_says_why():
     from reddit_mod_from_discord.discord_ui.report_view import build_report_embed
     for category in ("automod_filtered", "reddit"):
         view = view_for(removed=True, removed_by_category=category)
-        status = str(build_report_embed(view.payload).to_dict()["fields"])
+        status = build_report_embed(view.payload).title
         assert "needs review" in status and "removed" not in status
         assert "Approve" in labels(view)
 
@@ -333,9 +333,9 @@ def test_short_hold_shortcut_only_previews_the_matching_reason():
     from unittest.mock import AsyncMock
     from reddit_mod_from_discord.removal_reasons import RemovalReason, RemovalReasonSet
     cfg = dict(review_reason="Review",removed_by_category="reddit",removed=True,title="How do I equip this?")
-    assert "Remove · Rule 8a" in labels(view_for(**cfg))
+    assert "Remove under Rule 8a…" in labels(view_for(**cfg))
     for patch in [dict(handled=True),dict(snippet='x'*300),dict(num_comments=10),dict(kind="comment"),dict(title="A short rant")]:
-        assert "Remove · Rule 8a" not in labels(view_for(**{**cfg,**patch}))
+        assert "Remove under Rule 8a…" not in labels(view_for(**{**cfg,**patch}))
 
     async def run():
         service = AsyncMock()
@@ -425,7 +425,7 @@ def test_comment_review_targets_reply_and_uses_editable_reason():
         api.fetch_removal_reasons.return_value=RemovalReasonSet("toolbox_wiki","","",[
             RemovalReason("3b","Be Kind Rule","The conduct rule",True,True)])
         view=ReportView(p,store,api,{1})
-        assert {"Approve","Remove · Rule 3b","Open comment"} <= set(labels(view))
+        assert {"Approve","Remove under Rule 3b…","Open comment"} <= set(labels(view))
         assert "/c/?context=" in build_report_embed(p).url
         view._ensure_mod=AsyncMock(return_value=True)
         view.ensure_mod_from_modal=AsyncMock(return_value=True)
@@ -455,7 +455,7 @@ def test_mobile_rule_preview_and_compact_receipt():
     async def run():
         p=payload(title="You are idiots",snippet="A short angry post",created_utc=123)
         view=ReportView(p,None,Obj(settings=Obj(devvit_removal_messages=True)),{1})
-        assert "Remove · Rule 3b" in labels(view) and "Remove · Rule 8a" not in labels(view)
+        assert "Remove under Rule 3b…" in labels(view) and "Remove under Rule 8a…" not in labels(view)
         ref=MessageRef(1,2,3)
         reason=RemovalReason("3b","Be Kind Rule","Public text",True,True)
         form=reason_form(view,ref,RemovalReasonSet("toolbox_wiki","Intro","Footer",[reason]),reason)
@@ -541,7 +541,7 @@ def test_evidence_limits_and_modal():
             question="How did you time this?",
         )
         p = ReportViewPayload.from_dict(p.to_dict())
-        assert "/abc/comment/def/" in build_report_embed(p).fields[0].value
+        assert "/abc/comment/def/" in next(f.value for f in build_report_embed(p).fields if f.name=="Suggested action")
         view = ReportView(p, AsyncMock(), AsyncMock(), {1})
         view._ensure_mod = AsyncMock(return_value=True)
         view._message_ref_from_interaction = Mock(return_value=MessageRef(1, 2, 3))
@@ -694,15 +694,15 @@ def test_checked_post_advice_and_neutral_preview():
         choose(facts,plan,checks)
     plan["quote"]="You had to be there"
     result=choose(facts,plan,checks)
-    assert "Remove · Rule 4" in labels(view_for(advice=result))
+    assert "Remove under Rule 4…" in labels(view_for(advice=result))
     for k in ("unseen_media","incomplete"):
         assert choose(dict(facts,**{k:True}),plan,checks)["action"]=="review"
     checks[-1]["probability"]=.4
     view=view_for(advice=choose(facts,plan,checks))
-    assert "Preview Rule 4" in labels(view)
+    assert "Remove under Rule 4…" in labels(view)
     assert view.approve_button.style==discord.ButtonStyle.secondary
     again=ReportViewPayload.from_dict(view.payload.to_dict())
-    assert rule_hint(again)=="4" and "Check Rule 4" in review_guidance(again)
+    assert rule_hint(again)=="4" and "Rule 4" in review_guidance(again) and "Remove under" not in review_guidance(again)
     assert choose(facts,dict(plan,action="approve",rule="none",quote=""),checks)["rule"]=="4"
     checks[1]["probability"]=.2
     assert choose(facts,plan,checks) is None
@@ -764,3 +764,677 @@ def test_post_inflammatory_reason_uses_exact_variant_and_proof():
     assert not check(wrong)["rule"]
     facts["flair"]="Guide"
     assert check(wrong)["action"]=="review" and check(wrong)["rule"]=="5a"
+
+
+def test_advice_reassesses_new_concerns_without_charging_for_repeat_counts():
+    from reddit_mod_from_discord.discord_ui.post_advice import needs_refresh
+    a = payload(user_reports=["Wrong topic x1", "Spam x2"])
+    b = payload(user_reports=["Spam x3", "Wrong topic x1"], num_reports=4)
+    assert not needs_refresh(a, b)
+    b.user_reports.append("Different concern x1")
+    assert needs_refresh(a, b)
+    assert needs_refresh(a, payload(user_reports=a.user_reports, snippet="Edited"))
+    assert needs_refresh(a, payload(user_reports=a.user_reports, link_url="https://example.org"))
+    a.handled = True
+    assert not needs_refresh(a, b)
+
+
+def test_parent_via_verified_peer_only(monkeypatch):
+    from types import SimpleNamespace as Obj
+    from unittest.mock import AsyncMock
+    import time
+    from reddit_mod_from_discord.discord_ui import post_advice as mod
+    async def run():
+        # Use the deployed routing keys, with synthetic content only.
+        first, second = mod.FIRST_GAME, mod.SECOND_GAME
+        raw = dict(parent_id='t3_parent', subreddit=first, body='', is_self=False)
+        parent = dict(name='t3_parent', subreddit=second, title='A shared mechanic', kind='submission',
+                      body='Which options do I have in the sequel?', author='sample_author', removed=False, is_self=True)
+        peer = Obj(settings=Obj(reddit_subreddit=second), reddit=Obj(review_state=AsyncMock(return_value=parent)))
+        item = payload(subreddit=first, created_utc=time.time(), num_comments=0, num_reports=0,
+                       link_url='https://www.reddit.com/comments/parent/')
+        service = Obj(review_state=AsyncMock(return_value=raw), review_item=lambda _:item,
+                      fetch_removal_reasons=AsyncMock(return_value=Obj(source="toolbox_wiki",
+                          applicable_reasons=lambda _: [Obj(key="4",title="Scope",text="Stay on topic.")])),
+                      _call=AsyncMock(return_value=dict(rules=[dict(short_name='Scope')])))
+        runtime = Obj(setup_id='alpha', reddit=service,pending_advice={})
+        store = Obj(reserve_advice=AsyncMock(return_value=True))
+        monkeypatch.setenv('DISCUSSION_EVIDENCE_SETUPS','alpha')
+        monkeypatch.setenv('MAIL_ADVICE_KEY','test')
+        async def assess(_,facts):
+            assert facts['original']['body']==parent['body']
+            assert not facts['unseen_media']
+            proposal=dict(action='remove',rule='4',quote='in the sequel',why='The question is specifically about the sequel.')
+            answers=[dict(type='predicate',name=k,probability=.98) for k in mod.checks_for(facts)]
+            return mod.choose(facts,proposal,answers)
+        monkeypatch.setattr(mod,'assess',assess)
+        await mod.enrich(item,runtime,store,lambda:[peer])
+        assert item.advice.get('redirect') and item.advice['action']=='remove'
+        item.advice=None
+        await mod.enrich(item,runtime,store,lambda:[peer])
+        assert item.advice['action']=='remove'
+        store.reserve_advice.assert_awaited_once()
+        parent['body']+=' More details.'
+        await mod.enrich(item,runtime,store,lambda:[peer])
+        assert store.reserve_advice.await_count==2
+        parent['removed']=True
+        assert not await mod.original_post(raw,[peer])
+        parent.update(removed=False,subreddit='wrong_sub')
+        assert not await mod.original_post(raw,[peer])
+        assert not await mod.original_post(dict(raw,parent_id='https://example.org'),[peer])
+        assert not await mod.original_post(raw,[])
+    asyncio.run(run())
+
+
+def test_manual_rule_picker_stays_available_alongside_shortcut():
+    from types import SimpleNamespace as Obj
+    from unittest.mock import AsyncMock
+    from reddit_mod_from_discord.discord_ui.report_view import build_report_embed
+    from reddit_mod_from_discord.removal_reasons import RemovalReasonSet, RemovalReason
+
+    async def exercise():
+        rules = [RemovalReason(str(n),f"Reason {n}",f"Notice {n}",True,True) for n in range(1,28)]
+        for kind in ("submission","comment"):
+            for action in ("review","remove"):
+                api=AsyncMock()
+                api.fetch_removal_reasons.return_value=RemovalReasonSet("toolbox_wiki","","",rules)
+                p=payload(kind=kind,fullname="t3_example" if kind=="submission" else "t1_example",
+                          user_reports=["Be kind"] if kind=="comment" else [],
+                          advice={"action":action,"rule":"5","why":"Check the item"} if kind=="submission" else None)
+                v=ReportView(p,None,api,{42})
+                assert labels(v)[:1]==["Approve"]
+                key="3b" if kind=="comment" else "5"
+                assert [c.label for c in v.children if c.row==0][:3]==["Approve","Remove + reason…",f"Remove under Rule {key}…"]
+                assert not build_report_embed(p).footer.text
+                picker_button=next(c for c in v.children if getattr(c,"label",None)=="Remove + reason…")
+                v._ensure_mod=AsyncMock(return_value=False)
+                i=Obj(message=Obj(id=45,channel=Obj(id=12)),guild=Obj(id=13),
+                      response=AsyncMock(),edit_original_response=AsyncMock())
+                await picker_button.callback(i)
+                api.fetch_removal_reasons.assert_not_awaited()
+                v._ensure_mod.return_value=True
+                await picker_button.callback(i)
+                picker=i.edit_original_response.await_args.kwargs["view"]
+                assert len(picker.select.options)==25
+                assert len(picker.reasons)==27
+                i.response.send_modal.assert_not_awaited()
+                await picker.next_button.callback(i)
+                more=i.response.edit_message.await_args.kwargs["view"]
+                assert len(more.select.options)==2
+                i.message=None
+                await more.select_index(i,26)
+                assert "Notice 27" in i.response.send_modal.await_args.args[0].body.default
+                api.remove_item.assert_not_awaited()
+                api.send_removal_message.assert_not_awaited()
+                api.reply.assert_not_awaited()
+    asyncio.run(exercise())
+
+
+def test_channel_ad_is_proved_by_title_not_report_or_unseen_video(monkeypatch):
+    from types import SimpleNamespace as Obj
+    from unittest.mock import AsyncMock, Mock
+    from reddit_mod_from_discord.discord_ui import post_advice as a, stream_promo as promo
+    from reddit_mod_from_discord.discord_ui.queue_guidance import matching_reason
+    from reddit_mod_from_discord.removal_reasons import RemovalReason, RemovalReasonSet
+    import time
+    title="Streaming today’s final boss without gear! Follow me on twitch.tv/sample"
+    assert not promo.is_channel_ad(title)
+    for other in ["How to follow me on maps", "Follow me on the trail", "Should I follow me on Twitch?",
+                  "Follow me on youtube.com/watch?v=example", "My stream crashed at the boss. Follow me on twitch.tv/demo",
+                  "Follow me on twitch.tv/example for a crafting guide", "Watch my stream!"]:
+        assert not promo.is_channel_ad(other)
+    for plug in ["Follow me on twitch.tv/example", "A clip from my stream! Subscribe to my channel: https://youtube.com/@sample"]:
+        assert promo.is_channel_ad(plug)
+    monkeypatch.setenv("MAIL_ADVICE_KEY","unused")
+    monkeypatch.setenv("DISCUSSION_EVIDENCE_SETUPS",a.SECOND_GAME)
+    p=payload(title=plug,created_utc=time.time()-80,user_reports=["spam"],removed_by_category="automod_filtered")
+    from dataclasses import replace
+    fresh=replace(p,user_reports=[])
+    store=Obj(reserve_advice=AsyncMock())
+    client=Obj(review_state=AsyncMock(return_value={}),review_item=Mock(return_value=fresh))
+    asyncio.run(a.enrich(p,Obj(setup_id=a.SECOND_GAME,reddit=client),store))
+    store.reserve_advice.assert_not_awaited()
+    assert p.advice["action"]=="remove" and p.advice["rule"]=="9"
+    freq=RemovalReason("9","Self-Promotion Policy: too frequent or new user","frequency",True,False)
+    catalog=RemovalReasonSet("toolbox_wiki","","",[freq])
+    assert not matching_reason(catalog,"submission","9")
+    extended=promo.with_title_reason(catalog)
+    assert promo.with_title_reason(extended)==extended
+    assert matching_reason(extended,"submission","9").text==promo.TITLE_NOTICE
+    assert extended.applicable_reasons("comment")==[]
+    assert "Remove under Rule 9…" in labels(view_for(advice=p.advice))
+
+
+def test_pending_post_gets_one_first_review_not_one_per_poll(monkeypatch):
+    import time
+    from types import SimpleNamespace
+    from reddit_mod_from_discord.discord_ui.post_advice import missing_review
+    runtime=SimpleNamespace(setup_id="sample")
+    monkeypatch.setenv("MAIL_ADVICE_KEY","test")
+    monkeypatch.setenv("DISCUSSION_EVIDENCE_SETUPS","sample")
+    def check(**kw):
+        return missing_review(payload(created_utc=time.time()-100,**kw),runtime)
+    assert check()
+    assert check(removed_by_category="automod_filtered")
+    assert check(advice={"action":"review","rule":None,"why":""})
+    assert not check(advice={"action":"review","rule":None,"why":"","checked":True})
+    assert not check(approved=True)
+    assert not check(removed=True,removed_by_category="moderator")
+    assert not check(handled=True)
+    assert not check(kind="comment")
+    assert not check(reports_ignored=True)
+    assert not missing_review(payload(),runtime)
+    monkeypatch.delenv("MAIL_ADVICE_KEY")
+    assert not check()
+
+
+def test_warning_beats_generic_approval_on_held_post():
+    from reddit_mod_from_discord.discord_ui.report_view import build_report_embed
+    for item,expected in [(dict(author="[deleted]"),"author is unavailable"),
+                          (dict(action_log=["u/reddit: removelink [modlog] (Ban Evasion)",
+                                            "u/reddit: removelink [modlog] (Reputation Filter)"]),"possible ban evasion")]:
+        v=view_for(**item,removed_by_category="reddit",advice={"action":"approve","why":"Ordinary post"})
+        assert v.approve_button.style==discord.ButtonStyle.secondary
+        card=build_report_embed(v.payload)
+        assert expected in card.fields[-1].value
+        assert "Ordinary post" not in str(card.to_dict())
+        assert "Remove + reason…" in labels(v)
+
+
+def test_quote_wrappers_never_substitute_for_verbatim_evidence():
+    import pytest
+    from reddit_mod_from_discord.discord_ui.post_advice import validate
+    facts=dict(title="A different game",body="The author said “in the sequel”")
+    plan=dict(action="remove",rule="4",why="The question concerns the other game.")
+    for quote in ('“A different game”','"A different game"','A different game'):
+        result=dict(plan,quote=quote)
+        validate(facts,result)
+        assert result["quote"]==facts["title"]
+    exact=dict(plan,quote="“in the sequel”")
+    validate(facts,exact)
+    assert exact["quote"]=="“in the sequel”"
+    for quote in ("","“other”","“A different…”","“game”","“A Different game”"):
+        with pytest.raises(ValueError):
+            validate(facts,dict(plan,quote=quote))
+
+
+def test_native_title_and_confirmed_deletion_are_distinct_from_missing_author():
+    from reddit_mod_from_discord.discord_ui.report_view import report_title
+    title=report_title(payload(title="**Guide**\n@everyone https://example.com"))
+    assert "Guide" in title and "@everyone" not in title and "https://" not in title and "\n" not in title
+    assert not report_title(payload(kind="comment")) and not report_title(payload(handled=True))
+    assert "Approve" in labels(view_for(author="[deleted]",snippet="Existing text"))
+    assert "Approve" not in labels(view_for(author="[deleted]",snippet="[deleted]"))
+    assert "Remove + reason…" not in labels(view_for(removed_by_category="author"))
+
+
+def test_notice_only_rechecks_post_and_never_removes_twice():
+    from unittest.mock import AsyncMock, Mock
+    from reddit_mod_from_discord.discord_ui.report_view import RemovalMessageModal, MessageRef
+    async def run():
+        view=ReportView(payload(removed=True,removed_by_category="moderator"),None,None,set())
+        assert "Add reason…" in labels(view) and "Remove + reason…" not in labels(view)
+        assert "Remove + reason…" in labels(ReportView(payload(removed=True,removed_by_category="automod_filtered"),None,None,set()))
+        view.reddit=AsyncMock()
+        view.reserve_notice=AsyncMock(return_value=True)
+        view.ensure_mod_from_modal=AsyncMock(return_value=True)
+        view.complete_modal_action=AsyncMock()
+        view.ignore_after_notice=AsyncMock()
+        view._notify_failure=AsyncMock()
+        i=Mock(response=AsyncMock())
+        modal=RemovalMessageModal(view,MessageRef(1,2,3))
+        assert modal.mod_note not in modal.children and "Add reason" in modal.title
+        modal.body._value="Here’s the reason."
+        view.reddit.refresh_state.return_value={"approved":True}
+        await modal.on_submit(i)
+        view.reserve_notice.assert_not_awaited()
+        view.reddit.reply.assert_not_awaited()
+        view.reddit.refresh_state.return_value={"removed":True,"removed_by_category":"moderator"}
+        await modal.on_submit(i)
+        view.reddit.reply.assert_awaited_once()
+        view.reddit.send_removal_message.assert_not_awaited()
+        view.reddit.remove_item.assert_not_awaited()
+        view.ignore_after_notice.assert_not_awaited()
+    asyncio.run(run())
+
+
+def test_deletion_signal_requires_both_fields_and_preserves_escalations():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from reddit_mod_from_discord.devvit_client import DevvitRedditService
+    async def run():
+        raw=dict(author="[deleted]",body="Visible text",name="t3_example",subreddit="example")
+        api=SimpleNamespace(settings=SimpleNamespace(reddit_subreddit="example"),_call=AsyncMock(return_value={"item":raw}))
+        async def check():
+            return await DevvitRedditService.refresh_state(api,raw["name"])
+        assert not (await check()).get("author_deleted")
+        raw.update(body="[deleted]",num_reports=3)
+        assert (await check())["author_deleted"] and not (await check())["escalated"]
+        for field,value in (("mod_reports",["flag"]),("score",501),("num_comments",101),("num_reports",5)):
+            raw[field]=value
+            assert (await check())["escalated"]
+            raw.pop(field)
+    asyncio.run(run())
+
+
+def test_post_policy_context_reaches_every_pass_and_late_filter_rechecks_once(monkeypatch):
+    import json
+    import time
+    from types import SimpleNamespace as Obj
+    from unittest.mock import AsyncMock
+    from reddit_mod_from_discord.discord_ui import post_advice as a
+    from reddit_mod_from_discord.removal_reasons import RemovalReason, RemovalReasonSet
+
+    async def run():
+        monkeypatch.setenv("DISCUSSION_EVIDENCE_SETUPS", "sample")
+        monkeypatch.setenv("MAIL_ADVICE_KEY", "sample")
+        notice = "Send individual lockouts to help@example.com. General policy discussion is welcome."
+        rules = RemovalReasonSet("toolbox_wiki", "", "", [
+            RemovalReason("1d", "Account issues", notice, True, False),
+            RemovalReason("2a", "Evidence", "Screenshots required for accusations.", True, False),
+            RemovalReason("2a", "More evidence", "An exception for public figures.", True, False),
+            RemovalReason("3a", "Behavior", "No abuse.", True, False),
+            RemovalReason("3b", "Comments", "Comment-only notice.", False, True),
+        ])
+        p = payload(created_utc=time.time(), user_reports=["Evidence x2", "See u/example"],
+                    title="Locked out", snippet="My account is locked. Help!",
+                    advice=dict(action="approve", rule=None, why="On topic."))
+        client = Obj(review_state=AsyncMock(return_value=dict(body=p.snippet, is_self=True)),
+                     review_item=lambda _:p, fetch_removal_reasons=AsyncMock(return_value=rules),
+                     _call=AsyncMock(return_value=dict(rules=[
+                         dict(short_name="General"), dict(short_name="Evidence")])))
+        rt = Obj(setup_id="sample", reddit=client, pending_advice={})
+        store = Obj(reserve_advice=AsyncMock(return_value=True))
+        assert not a.missing_review(p, rt)
+        p.action_log = ["u/someone: removed (private note)",
+                        "2025-01-02 10:20 UTC - u/AutoModerator: removelink [modlog] ([Filter] Account: raw match)",
+                        "u/reddit: removed (Reputation Filter)"]
+        assert a.missing_review(p, rt)
+        seen = []
+        async def request(session, path, body):
+            encoded=json.dumps(body)
+            for hidden in ("private note","u/example","raw match","help@example.com","Comment-only"):
+                assert hidden not in encoded
+            last = path=="decisions"
+            obj = json.loads(body["input" if last else "messages"][-1]["content"])
+            facts = obj["post"] if last else obj
+            seen.append(facts)
+            assert facts["reports"] == ["evidence", "see [redacted]"]
+            assert facts["report_rules"] == {"evidence":"2"}
+            assert facts["triggers"] == ["AutoModerator · [Filter] Account","reddit · Reputation Filter"]
+            if last:
+                return dict(answers=[dict(type="predicate",name=k,probability=.99 if k!="scope" else 0)
+                                     for k in a.checks_for(facts)])
+            # The router misses both the exact report and the account concern.
+            answer = (dict(keys=[]) if len(seen)==1 else
+                      dict(action="remove",rule="1d",why="They are asking for help with their own lockout.",
+                           quote="My account is locked"))
+            return dict(choices=[dict(finish_reason="stop", message=dict(content=json.dumps(answer)))])
+        monkeypatch.setattr(a, "request", request)
+        await a.enrich(p, rt, store)
+        # Conflicting reports keep the case in review with a specific rule shortcut.
+        assert len(seen)==3 and p.advice["action"]=="review" and p.advice["rule"]=="1d"
+        for facts in seen[1:]:
+            details = facts["rules"]["removal_reasons"]
+            assert [r["rule"] for r in details]==["1d","2a","2a"]
+            assert "General policy discussion is welcome" in details[0]["policy"]
+        assert not a.missing_review(p, rt)
+        p.action_log.append("u/AutoModerator: removelink [modlog] ([Filter] Account: another match)")
+        assert not a.missing_review(p, rt)
+        assert not a.needs_refresh(p, payload(**dict(p.to_dict(),user_reports=["Evidence x4","See u/example"])))
+        p.action_log.append("u/AutoModerator: removelink [modlog] ([Filter] Something else)")
+        assert a.missing_review(p, rt)
+        p.handled=True
+        assert not a.missing_review(p, rt)
+    asyncio.run(run())
+
+
+def test_account_review_distinguishes_individual_help_from_general_discussion():
+    from reddit_mod_from_discord.discord_ui import post_advice as a
+    facts=dict(title="Discussing lockouts",body="The service went down.",reports=[],
+               rules=dict(removal_reasons=[dict(rule="1d")]),unseen_media=False,incomplete=False)
+    approve=dict(action="approve",rule="none",why="The whole service was affected.",quote="")
+    remove=dict(action="remove",rule="1d",why="A personal support request.",quote=facts["title"])
+    def decide(plan, account, covered=.99):
+        scores=dict(account=account,covered=covered,scope=0)
+        return a.choose(facts,plan,[dict(name=k,type="predicate",probability=scores.get(k,.99))
+                                    for k in a.checks_for(facts)])
+    assert decide(approve,.01)["action"]=="approve"
+    assert decide(approve,.99)["action"]=="review"
+    assert decide(approve,.01,.1)["action"]=="review"
+    assert decide(remove,.01)["rule"] is None
+    assert decide(remove,.99,.1)["action"]=="review"
+    assert decide(remove,.99)["action"]=="remove"
+
+
+def test_verifier_sees_policy_missed_in_lookup():
+    from reddit_mod_from_discord.discord_ui.post_rules import verification_input
+    entry=dict(rule="3b",title="Conduct",policy="Be nice.")
+    facts=dict(rules=dict(removal_reasons=[]))
+    info=verification_input(facts,dict(rule="3b_inflammatory"),dict(removal_reasons=[entry]))
+    assert info["post"]["rules"]["removal_reasons"]==[entry]
+    assert not facts["rules"]["removal_reasons"]
+
+
+def test_valuation_images_require_an_intact_native_post():
+    from reddit_mod_from_discord.discord_ui.post_advice import pricing_images
+    url = "https://i.redd.it/ring.png"
+    other = "https://preview.redd.it/prefix.png?width=100"
+    post = dict(title="How do I price this?", body="", nsfw=False, is_self=False, url=url)
+    assert pricing_images(post) == [url]
+    assert pricing_images(dict(post, gallery_urls=[other,url])) == [other,url]
+    for change in (dict(nsfw=True),dict(nsfw=None),dict(is_self=True),dict(parent_id="t3_previous"),
+                   dict(title="My new shield"),dict(gallery_urls=[url,url]),dict(body="[removed]"),
+                   dict(url="https://i.redd.it.example.com/price.png"),dict(gallery_urls=[other,None]),
+                   dict(gallery_urls=[url]*5)):
+        assert not pricing_images(dict(post,**change))
+
+
+def test_old_pricing_advice_is_revisited_only_while_pending(monkeypatch):
+    import time
+    from types import SimpleNamespace
+    from reddit_mod_from_discord.discord_ui.post_advice import missing_review
+    monkeypatch.setenv("MAIL_ADVICE_KEY","test")
+    monkeypatch.setenv("DISCUSSION_EVIDENCE_SETUPS","sample")
+    runtime=SimpleNamespace(setup_id="sample")
+    p=payload(created_utc=time.time()-600,title="How do I price my belt?",
+              advice=dict(rule="8a",action="review",why="Only the text was reviewed. Open the media to check the reported issue."))
+    assert missing_review(p,runtime)
+    p.handled=True
+    assert not missing_review(p,runtime)
+    p.handled=False
+    p.advice["why"]="They want a valuation of this belt."
+    assert not missing_review(p,runtime)
+
+
+def test_item_advice_reads_images_once_and_remains_advisory(monkeypatch):
+    import json
+    from reddit_mod_from_discord.discord_ui import post_advice as mod
+    urls=["https://i.redd.it/one.png","https://i.redd.it/two.jpg"]
+    quote="How much should I sell my belt for?"
+    rules=dict(public={},removal_reasons=[dict(rule="8a",title="Short question",policy="Ask in the daily thread.")])
+    facts=dict(title=quote,community="examplesub",body="",reports=[],report_rules={},rules=rules,
+               triggers=[],unseen_media=False,incomplete=False,pricing_images=2)
+    async def request(session,method,data):
+        if method=="decisions":
+            assert "i.redd.it" not in str(data)
+            return dict(answers=[dict(name=k,type="predicate",probability=.97) for k in mod.checks_for(facts)])
+        name=data["response_format"]["json_schema"]["name"]
+        answer=dict(keys=[])
+        if name=="post_review":
+            content=data["messages"][1]["content"]
+            assert [c["image_url"]["url"] for c in content[1:]]==urls
+            assert json.loads(content[0]["text"])["rules"]["removal_reasons"]==rules["removal_reasons"]
+            answer=dict(action="remove",rule="8a",why="They want help pricing the belt shown. Use the Questions Thread.",quote=quote)
+        return dict(choices=[dict(finish_reason="stop",message=dict(content=json.dumps(answer)))])
+    monkeypatch.setattr(mod,"request",request)
+    result=asyncio.run(mod.assess("test",facts,images=urls))
+    assert result["rule"]=="8a" and result["action"]=="review"
+    assert "belt" in result["why"] and "quote" not in result
+    from reddit_mod_from_discord.discord_ui.queue_guidance import review_guidance
+    assert review_guidance(payload(advice=result)).startswith("Remove under Rule 8a and redirect to the Questions Thread")
+    assert "Remove under Rule 8a…" in labels(view_for(advice=result))
+
+
+def test_accusation_notice_needs_verified_direct_attribution():
+    from reddit_mod_from_discord.discord_ui.post_advice import choose,checks_for
+    from reddit_mod_from_discord.discord_ui.queue_guidance import matching_reason
+    from reddit_mod_from_discord.discord_ui.report_view import reason_form,MessageRef
+    from reddit_mod_from_discord.removal_reasons import RemovalReason,RemovalReasonSet
+    facts=dict(community="examplesub",title="The team are liars",body="This took hours.",reports=[],incomplete=False,unseen_media=True)
+    plan=dict(action="remove",rule="3b",why="Direct accusation.",quote=facts["title"])
+    def evaluate(n):
+        return choose(facts,plan,[dict(type="predicate",name=k,probability=n if k=="accusation" else .98)
+                                 for k in {**checks_for(facts),"accusation":""}])
+    from unittest.mock import patch
+    with patch("reddit_mod_from_discord.discord_ui.post_advice.SECOND_GAME","examplesub"):
+        verdict=evaluate(.99)
+        assert verdict["variant"]=="accusation" and verdict["action"]=="review"
+        assert not evaluate(.01).get("variant")
+    async def run():
+        v=ReportView(payload(advice=verdict),store=None,reddit=None,allowed_role_ids=set())
+        rule=RemovalReason("3b","Be kind (accusation)","Standard",True,False)
+        rules=RemovalReasonSet("toolbox_wiki","","",[rule])
+        assert matching_reason(rules,"submission","3b",verdict)==rule
+        assert "repost" in reason_form(v,MessageRef(1,2,3),rules,rule,suggested=True).body.default
+        assert reason_form(v,MessageRef(1,2,3),rules,rule).body.default=="Standard"
+    asyncio.run(run())
+
+
+def test_related_holds_link_only_the_same_authors_open_near_copy(tmp_path):
+    from dataclasses import asdict
+    from reddit_mod_from_discord.discord_ui.post_advice import related_hold
+    from reddit_mod_from_discord.store import BotStore,ViewRecord
+    async def run():
+        store=BotStore(str(tmp_path/"views.db"))
+        await store.connect()
+        try:
+            words=" ".join(f"sample{i}" for i in range(80))
+            args=dict(setup_id="local",removed_by_category="automod_filtered",created_utc=20)
+            old=payload(**args,snippet=words)
+            await store.should_alert(old,"local",1)
+            await store.set_discord_message(old.fullname,"local",2,3)
+            await store.save_view(ViewRecord(3,2,1,asdict(old),20))
+            new=payload(**args,fullname="t3_xyz",snippet=words+" again")
+            new.created_utc=300
+            assert "channels/1/2/3" in (await related_hold(new,store))[0]
+            assert not await related_hold(old,store)
+            new.author="other"
+            assert not await related_hold(new,store)
+            new.author=old.author
+            await store.mark_handled(old.fullname,"local")
+            assert not await related_hold(new,store)
+        finally:
+            await store.close()
+    asyncio.run(run())
+
+
+def test_repeat_keeps_its_evidence_and_controls_and_expands_after_resolution():
+    from dataclasses import asdict
+    from unittest.mock import AsyncMock
+    from reddit_mod_from_discord.discord_ui.post_advice import sync_related
+    from reddit_mod_from_discord.discord_ui.report_view import build_report_message
+    async def run():
+        advice=dict(action="review",rule="3b",recommendation="remove",quote="direct quote",why="Reason")
+        body="direct quote "+" ".join("word"+str(i) for i in range(65))
+        base=dict(setup_id="here",removed_by_category="automod_filtered",num_reports=0)
+        old=payload(**base,snippet=body+" Last line!",created_utc=20,advice=advice.copy())
+        new=payload(**base,snippet=body,created_utc=320,fullname="t3_new",advice=advice.copy(),
+                    link_url="https://www.reddit.com/gallery/new")
+        store=AsyncMock()
+        store.related_holds.return_value=[(1,2,3,asdict(old))]
+        assert await sync_related(new,store)
+        assert not await sync_related(new,store)
+        (embed,),file=build_report_message(new)
+        assert file is None and "Last line!" in embed.description and "View gallery" in embed.description
+        assert "channels/1/2/3" in embed.description
+        assert any("direct quote" in field.value for field in embed.fields)
+        view=ReportView(new,store=None,reddit=None,allowed_role_ids=set())
+        assert {"Approve","Remove + reason…","Remove under Rule 3b…"} <= {getattr(b,"label",None) for b in view.children}
+        for different in (body+" A much more substantial edit",body[:200]+" addition "+body[200:]+" more"):
+            new.snippet=different
+            await sync_related(new,store)
+            assert "change" not in new.advice
+        new.snippet=body
+        await sync_related(new,store)
+        new.num_reports=1
+        assert build_report_message(new)[1] is not None
+        store.related_holds.return_value=[]
+        assert await sync_related(new,store)
+        assert new.advice==advice
+    asyncio.run(run())
+
+
+def test_unknown_count_never_auto_approves_and_still_reads_held_text(monkeypatch):
+    import time
+    from types import SimpleNamespace as Obj
+    from unittest.mock import AsyncMock
+    from reddit_mod_from_discord.discord_ui import post_advice as a
+    monkeypatch.setenv("DISCUSSION_EVIDENCE_SETUPS","sample")
+    monkeypatch.setenv("MAIL_ADVICE_KEY","sample")
+    async def run():
+        p=payload(created_utc=time.time(),num_reports=0,removed_by_category="automod_filtered",
+                  advice=dict(action="review",why="Reddit didn’t supply a complete report list for this review."))
+        api=Obj(review_state=AsyncMock(return_value=dict(body=p.snippet,is_self=True)),
+                review_item=lambda _:payload(**dict(p.to_dict(),num_reports=-1)))
+        rt=Obj(setup_id="sample",reddit=api)
+        store=Obj(reserve_advice=AsyncMock(return_value=True))
+        monkeypatch.setattr(a,"current_rules",AsyncMock(return_value=dict(removal_reasons=["rule"],public={})))
+        review=AsyncMock(return_value=dict(action="approve",rule=None,why="Ordinary question."))
+        monkeypatch.setattr(a,"assess",review)
+        assert a.missing_review(p,rt)
+        await a.enrich(p,rt,store)
+        assert review.await_args.args[1]["report_count_unavailable"]
+        assert p.advice["action"]=="review" and not a.missing_review(p,rt)
+        p.num_reports=2
+        await a.enrich(p,rt,store)
+        assert "complete report list" in p.advice["why"]
+        review.assert_awaited_once()
+    asyncio.run(run())
+
+
+def test_related_refresh_edits_saved_discord_card_once(tmp_path):
+    from types import SimpleNamespace as Obj
+    from unittest.mock import AsyncMock,Mock
+    from reddit_mod_from_discord.bot import RedditModBot
+    from reddit_mod_from_discord.store import BotStore,ViewRecord
+    async def run():
+        bot=object.__new__(RedditModBot)
+        bot.settings=Obj(demo_mode=False)
+        bot.store=BotStore(str(tmp_path/"store.db"))
+        await bot.store.connect()
+        try:
+            rt=Obj(setup_id="local",reddit=None,allowed_role_ids=set(),settings=Obj(modlog_fetch_limit=0))
+            guild=Mock(id=1)
+            channel=Mock(spec=discord.TextChannel)
+            guild.get_channel.return_value=channel
+            msg=Obj(id=4,guild=guild,edit=AsyncMock())
+            channel.fetch_message=AsyncMock(return_value=msg)
+            for mid in (3,4):
+                p=payload(setup_id="local",fullname=f"t3_{mid}",num_reports=0,created_utc=mid,
+                          snippet="direct quote "+"word "*50,removed_by_category="automod_filtered",
+                          advice=dict(action="remove",rule="3b",why="Direct accusation.",quote="direct quote"))
+                await bot.store.should_alert(p,"local",1)
+                await bot.store.set_discord_message(p.fullname,"local",2,mid)
+                await bot.store.save_view(ViewRecord(mid,2,1,p.to_dict(),mid))
+            async def refresh():
+                assert await bot._edit_alert_message(guild,rt,fullname="t3_4",channel_id=2,message_id=4)
+            await refresh()
+            await refresh()
+            msg.edit.assert_awaited_once()
+            assert msg.edit.await_args.kwargs["attachments"]==[]
+            assert "channels/1/2/3" in msg.edit.await_args.kwargs["embeds"][0].description
+            await bot.store.mark_handled("t3_3","local")
+            await refresh()
+            assert msg.edit.await_count==2 and msg.edit.await_args.kwargs["attachments"]
+        finally:
+            await bot.store.close()
+    asyncio.run(run())
+
+
+def test_help_redirect_requires_both_reads_and_specific_policy(monkeypatch):
+    import json
+    from reddit_mod_from_discord.discord_ui import post_advice as mod,queue_guidance as q
+    from unittest.mock import AsyncMock
+    title="How do I see the controls on console?"
+    facts=dict(title=title,community=mod.SECOND_GAME,body="I tried changing my settings.",reports=[],
+               report_rules={},rules=dict(public={},removal_reasons=[dict(rule="8a",title="Short questions")]),
+               triggers=[],unseen_media=False,incomplete=False)
+    plan=dict(action="remove",rule="8a",quote=title,why="They need one console setting.")
+    async def send(session,method,data):
+        if method=="decisions":
+            assert "8a" in data["input"][0]["content"]
+            return dict(answers=[dict(type="predicate",name=k,probability=v) for k,v in scores.items()])
+        response=plan if data["response_format"]["json_schema"]["name"]=="post_review" else dict(keys=[])
+        return dict(choices=[dict(finish_reason="stop",message=dict(content=json.dumps(response)))])
+    scores={k:0 if k in ("account","scope","inflammatory","accusation") else .99 for k in mod.checks_for(facts)}
+    monkeypatch.setattr(mod,"request",send)
+    extra=AsyncMock(return_value=None)
+    result=asyncio.run(mod.assess("fake",facts,followup=extra))
+    assert result["action"]=="review" and result["variant"]=="short_help"
+    assert q.review_guidance(payload(advice=result)).startswith("Remove under Rule 8a and redirect")
+    extra.assert_not_called()
+    scores["short_help"]=.2
+    assert "recommendation" not in asyncio.run(mod.assess("fake",facts,followup=extra))
+    extra.assert_awaited_once()
+    scores["short_help"]=.98
+    plan.update(action="approve",rule="none",quote="")
+    assert asyncio.run(mod.assess("fake",facts))["action"]=="review"
+
+
+def test_context_second_read_is_bounded_and_does_not_inherit_first_verdict(monkeypatch):
+    from reddit_mod_from_discord.discord_ui import post_advice as m
+    from unittest.mock import AsyncMock
+    from types import SimpleNamespace as Obj
+    p=payload(title="A question",num_reports=2,num_comments=10)
+    api=Obj(_call=AsyncMock(return_value=dict(post=p.fullname,title=p.title,
+        replies=[dict(text="Same answer"),dict(text="I tested the original claim.")])))
+    rt=Obj(setup_id=m.SECOND_GAME,reddit=api)
+    store=Obj(reserve_advice=AsyncMock(return_value=True))
+    rules=dict(removal_reasons=[dict(rule="3b"),dict(rule="4")],public={})
+    facts=dict(community=m.SECOND_GAME,replies=["Same answer"],unseen_media=True,rules=rules)
+    raw=dict(nsfw=False,is_self=False,url="https://i.redd.it/a.png")
+    first=dict(action="review",rule=None,why="First read.")
+    second=dict(action="remove",rule="4",why="Wrong game.")
+    monkeypatch.setattr(m,"focus",AsyncMock(return_value=facts))
+    read=AsyncMock(side_effect=[first,second])
+    monkeypatch.setattr(m,"read_post",read)
+    async def expand(selected):
+        return await m.more_context(selected,rules,rt,store,p,raw)
+    answer=asyncio.run(m.assess("fake",facts,followup=expand))
+    api._call.assert_awaited_once_with("discussionEvidence",id=p.fullname,brief=True,followup=True)
+    store.reserve_advice.assert_awaited_once()
+    assert read.await_count==2 and read.await_args.kwargs["second"]
+    assert read.await_args.args[1]["replies"]==["Same answer","I tested the original claim."]
+    assert read.await_args.args[3]==[raw["url"]] and "First read" not in str(read.await_args.args[1])
+    assert answer["action"]=="review" and answer["recommendation"]=="remove"
+    assert not m.reconcile(dict(first,rule="3b"),second).get("recommendation")
+    store.reserve_advice.return_value=False
+    assert asyncio.run(expand(facts)) is None
+    store.reserve_advice.return_value=True
+    api._call.return_value["post"]="t3_changed"
+    raw["nsfw"]=True
+    assert asyncio.run(expand(facts)) is None
+    read.side_effect=[first,TimeoutError()]
+    raw["nsfw"]=False
+    assert asyncio.run(m.assess("fake",facts,followup=expand))==first
+
+
+def test_rule_two_shows_identity_vs_evidence_only_with_matching_media_checks():
+    import json
+    from reddit_mod_from_discord.discord_ui import post_advice as m,queue_guidance as q
+    from reddit_mod_from_discord.discord_ui.report_view import reason_form,MessageRef
+    from reddit_mod_from_discord.removal_reasons import RemovalReason,RemovalReasonSet
+    from types import SimpleNamespace as Obj
+    url="https://example.org/abcdefg/public.png"
+    raw=dict(nsfw=False,is_self=False,url=url,gallery_urls=["https://external-preview.redd.it/preview.jpg?auto=webp&s="+"a"*40])
+    assert m.evidence_images(raw,True)==raw["gallery_urls"]
+    assert not m.evidence_images(raw,False)
+    preview=raw["gallery_urls"][0]
+    for change in (dict(nsfw=True),dict(parent_id="t3_abc"),dict(url=url+"?x"),
+                   dict(gallery_urls=[raw["gallery_urls"][0].replace(".it/",".it.example/")]),dict(gallery_urls=[url,url])):
+        assert not m.evidence_images(dict(raw,**change),True)
+    facts=dict(title="Watch out for this scam",body="",reports=["Accusations & Incitement","custom"],
+               replies=["A comment"],report_rules={"accusations & incitement":"2"},
+               rules=dict(public={},removal_reasons=[dict(rule="2a",title="Accusations require media evidence")]))
+    async def run():
+        findings=iter(["identity_only","event","identity_only","identity_only"])
+        async def call(method,**kwargs):
+            assert kwargs["messages"][1]["content"][1]["image_url"]["url"]==preview
+            return dict(choices=[dict(finish_reason="stop",message=dict(content=json.dumps(dict(finding=next(findings)))))])
+        assert m.accusation_report(facts)
+        assert not m.accusation_report(dict(facts,report_rules={}))
+        assert "recommendation" not in await m.accusation_advice(call,facts,[preview])
+        result=m.reconcile(None,await m.accusation_advice(call,facts,[preview]))
+        p=payload(advice=result,user_reports=facts["reports"])
+        assert result["action"]=="review" and q.review_guidance(p).startswith("Remove under Rule 2a")
+        p.score=501
+        assert not q.suggests_removal(p)
+        p.score=2
+        reasons=RemovalReasonSet(source="toolbox_wiki",header="",footer="",reasons=[
+            RemovalReason(remove_posts=True,remove_comments=False,key="2a",title="Accusations require media evidence - TFT",text="Other"),
+            RemovalReason(remove_posts=True,remove_comments=False,key="2a",title="Accusations require media evidence",text="Usual")])
+        choice=q.matching_reason(reasons,p.kind,"2a",result)
+        modal=reason_form(Obj(payload=p,reddit=None),MessageRef(1,2,3),reasons,choice,suggested=True)
+        assert "general warning" in modal.body.default and choice.text=="Usual"
+    asyncio.run(run())

@@ -27,8 +27,9 @@ class BotStore:
 
     async def connect(self) -> None:
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
-        self._conn = await aiosqlite.connect(self.db_path)
+        self._conn = await aiosqlite.connect(self.db_path, timeout=12)
         self._conn.row_factory = aiosqlite.Row
+        await self._conn.execute_fetchall("PRAGMA journal_mode=WAL")
         from .report_preview import SCHEMA
         await self._ensure_schema()
         await self._conn.executescript(SCHEMA)
@@ -44,14 +45,20 @@ class BotStore:
             raise RuntimeError("BotStore is not connected")
         return self._conn
 
-    async def reserve_advice(self, setup, limit=50):
+    async def reserve_advice(self, setup, limit=50, *, partner=None):
         """A bounded daily budget, including failed checks. No message data."""
         conn=self._require_conn()
         day=int(time.time()//86400)
+        # Check and book in one statement even if two relays race for the last slot.
+        # A paired inbox keeps at least a fifth of its own allowance.
+        cap=2*limit-max(1,limit//5) if partner else limit
         async with conn.execute(
-            """INSERT INTO advice_usage VALUES (?,?,1)
+            """INSERT INTO advice_usage
+               SELECT ?,?,1 WHERE ? > 0 AND
+                   (SELECT COALESCE(SUM(calls),0) FROM advice_usage
+                    WHERE day=? AND setup IN (?,?)) < ?
                ON CONFLICT(setup,day) DO UPDATE SET calls=calls+1 WHERE calls < ?""",
-            (setup,day,limit),
+            (setup,day,cap,day,setup,partner,limit*2 if partner else limit,cap),
         ) as cursor:
             ok=cursor.rowcount==1
         await conn.execute("DELETE FROM advice_usage WHERE day<?",(day-30,))
@@ -140,6 +147,22 @@ class BotStore:
                 setup TEXT NOT NULL, day INTEGER NOT NULL, calls INTEGER NOT NULL,
                 PRIMARY KEY(setup,day)
             );
+            CREATE TABLE IF NOT EXISTS mail_topics (
+                setup TEXT NOT NULL, cid TEXT NOT NULL, starter INTEGER UNIQUE NOT NULL,
+                panel INTEGER, tail TEXT, notice INTEGER, PRIMARY KEY(setup,cid)
+            );
+            CREATE TABLE IF NOT EXISTS appeal_routes (
+                participant TEXT NOT NULL, cid TEXT NOT NULL, stamp TEXT NOT NULL,
+                PRIMARY KEY(participant,cid)
+            );
+            CREATE TABLE IF NOT EXISTS note_events (
+                message INTEGER PRIMARY KEY, created REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS mail_action_counts (
+                day TEXT NOT NULL, action TEXT NOT NULL, edit TEXT NOT NULL, duration TEXT NOT NULL,
+                path TEXT NOT NULL, result TEXT NOT NULL, total INTEGER NOT NULL,
+                PRIMARY KEY(day,action,edit,duration,path,result)
+            );
             CREATE TABLE IF NOT EXISTS mail_cards (
                 setup TEXT NOT NULL, cid TEXT NOT NULL, event TEXT NOT NULL,
                 source INTEGER NOT NULL, card INTEGER NOT NULL, changed REAL NOT NULL,
@@ -172,7 +195,7 @@ class BotStore:
 
         async with conn.execute("PRAGMA table_info(mail_cards)") as cur:
             columns = {row["name"] for row in await cur.fetchall()}
-        for column in ("revision", "suggestion", "decision", "initial_digest", "closed", "duplicate_of"):
+        for column in ("revision", "suggestion", "decision", "initial_digest", "closed", "duplicate_of", "note_kind"):
             if column not in columns:
                 await conn.execute(f"ALTER TABLE mail_cards ADD COLUMN {column} TEXT")
         cursor = await conn.execute("PRAGMA table_info(reported_items)")
@@ -401,6 +424,19 @@ class BotStore:
             created_at=row["created_at"],
         )
 
+    async def related_holds(self, setup_id, author, created):
+        """Only other open submissions from this author in the same setup."""
+        async with self._require_conn().execute(
+            """SELECT av.message_id, av.channel_id, av.guild_id, av.payload_json FROM reported_items ri
+               JOIN alert_views av ON av.message_id=ri.discord_message_id
+               WHERE ri.setup_id=? AND ri.handled=0 AND ri.fullname LIKE 't3_%'
+                 AND json_extract(av.payload_json,'$.author')=? COLLATE NOCASE
+                 AND abs(json_extract(av.payload_json,'$.created_utc')-?)<=3600
+               ORDER BY av.message_id DESC LIMIT 6""", (setup_id,author,created)
+        ) as cursor:
+            return [(r["guild_id"],r["channel_id"],r["message_id"],json.loads(r["payload_json"]))
+                    for r in await cursor.fetchall()]
+
     async def list_unhandled_alerts(
         self, setup_id: str
     ) -> list[tuple[str, int, int]]:
@@ -589,6 +625,41 @@ class BotStore:
         )
         await conn.commit()
 
+    async def mail_topic(self,setup,cid):
+        async with self._require_conn().execute(
+                "SELECT * FROM mail_topics WHERE setup=? AND cid=?",(setup,cid)) as cursor:
+            return await cursor.fetchone()
+
+    async def set_topic(self,setup,cid,starter,panel=None,tail=None):
+        conn=self._require_conn()
+        await conn.execute("INSERT INTO mail_topics(setup,cid,starter,panel,tail) VALUES(?,?,?,?,?) "
+                           "ON CONFLICT(setup,cid) DO UPDATE SET starter=excluded.starter,panel=excluded.panel,tail=excluded.tail",
+                           (setup,cid,starter,panel,tail))
+        await conn.commit()
+
+    async def topic_notice(self,setup,cid,mid):
+        conn=self._require_conn()
+        await conn.execute("UPDATE mail_topics SET notice=? WHERE setup=? AND cid=?",(mid,setup,cid))
+        await conn.commit()
+
+    async def claim_note(self,mid):
+        conn=self._require_conn()
+        await conn.execute("DELETE FROM note_events WHERE created<?",(time.time()-30*86400,))
+        async with conn.execute("INSERT OR IGNORE INTO note_events VALUES(?,?)",(mid,time.time())) as cur:
+            claimed=cur.rowcount==1
+        await conn.commit()
+        return claimed
+
+    async def notice_ids(self,key):
+        async with self._require_conn().execute(
+                "SELECT cid FROM appeal_routes WHERE participant=? ORDER BY stamp DESC LIMIT 8",(key,)) as cur:
+            return [row["cid"] for row in await cur.fetchall()]
+
+    async def remember_notice(self,key,cid,date):
+        conn=self._require_conn()
+        await conn.execute("INSERT OR IGNORE INTO appeal_routes VALUES(?,?,?)",(key,cid,date))
+        await conn.commit()
+
     async def mail_card(self, setup, cid):
         async with self._require_conn().execute("SELECT * FROM mail_cards WHERE setup=? AND cid=?",
                                                (setup, cid)) as cursor:
@@ -600,12 +671,12 @@ class BotStore:
             row = await cursor.fetchone()
             return row["cid"] if row else None
 
-    async def save_mail_card(self, setup, cid, event, source, card, *, revision=None, suggestion=None, decision=None, duplicate_of=None):
+    async def save_mail_card(self, setup, cid, event, source, card, *, revision=None, suggestion=None, decision=None, duplicate_of=None, note_kind=None):
         conn = self._require_conn()
         now = time.time()
         await conn.execute("DELETE FROM mail_cards WHERE changed < ?", (now - 30*86400,))
-        await conn.execute("INSERT OR REPLACE INTO mail_cards(setup,cid,event,source,card,changed,revision,suggestion,decision,duplicate_of) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                           (setup, cid, event, source, card, now, revision, suggestion, decision, duplicate_of))
+        await conn.execute("INSERT OR REPLACE INTO mail_cards(setup,cid,event,source,card,changed,revision,suggestion,decision,duplicate_of,note_kind) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                           (setup, cid, event, source, card, now, revision, suggestion, decision, duplicate_of,note_kind))
         await conn.commit()
 
     async def find_repeat(self,setup,cid,digest,source):
@@ -622,16 +693,29 @@ class BotStore:
                            (digest,setup,cid,event))
         await conn.commit()
 
+    async def count_mail_action(self,action,edit,duration,path,result):
+        conn=self._require_conn()
+        await conn.execute("DELETE FROM mail_action_counts WHERE day<date('now','-29 days')")
+        await conn.execute("""INSERT INTO mail_action_counts VALUES(date('now'),?,?,?,?,?,1)
+                            ON CONFLICT DO UPDATE SET total=total+1""",(action,edit,duration,path,result))
+        await conn.commit()
+
+    async def recently_closed_mail(self,setup):
+        async with self._require_conn().execute(
+            "SELECT * FROM mail_cards WHERE setup=? AND closed IS NOT NULL AND changed>? ORDER BY card DESC",
+            (setup,time.time()-14*86400)) as cursor:
+            return await cursor.fetchall()
+
     async def tracked_mail(self,setup):
         async with self._require_conn().execute(
             "SELECT * FROM mail_cards WHERE setup=? AND closed IS NULL AND changed>? ORDER BY answered ASC,card DESC",
             (setup,time.time()-14*86400)) as cursor:
             return await cursor.fetchall()
 
-    async def update_mail_plan(self,setup,cid,event,revision,draft,decision):
+    async def update_mail_plan(self,setup,cid,event,revision,draft,decision,note_kind=None):
         conn=self._require_conn()
-        await conn.execute("UPDATE mail_cards SET revision=?,suggestion=?,decision=? WHERE setup=? AND cid=? AND event=? AND answered=0",
-                           (revision,draft,decision,setup,cid,event))
+        await conn.execute("UPDATE mail_cards SET revision=?,suggestion=?,decision=?,note_kind=? WHERE setup=? AND cid=? AND event=? AND answered=0",
+                           (revision,draft,decision,note_kind,setup,cid,event))
         await conn.commit()
 
     async def mark_mail_answered(self, setup, cid, event, *, closed=False, revision=None):

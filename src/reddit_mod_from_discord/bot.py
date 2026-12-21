@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 from datetime import datetime, timezone
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import discord
 import prawcore
@@ -19,11 +20,12 @@ from reddit_mod_from_discord.discord_ui import dispute, post_advice
 from reddit_mod_from_discord.discord_ui.topics import check_topics
 from reddit_mod_from_discord.discord_ui.held import held_command
 from reddit_mod_from_discord.discord_ui.report_list import reports_command
-from reddit_mod_from_discord.discord_ui.review import review_alerts
+from reddit_mod_from_discord.discord_ui.review import review_alerts, still_pending
 from reddit_mod_from_discord.discord_ui.mail import mail_command
+from reddit_mod_from_discord.discord_ui.mail_topics import Inbox
 from reddit_mod_from_discord.discord_ui.mail_cards import Decision, MailCards, MARKER as MAIL_MARKER
 from reddit_mod_from_discord.discord_ui.condense import PreviewButton, PublishDraftButton, condense_command
-from reddit_mod_from_discord.discord_ui.report_view import ReportView, build_report_message, expired_menu, MessageRef, show_reasons
+from reddit_mod_from_discord.discord_ui.report_view import ReportView, deleted_post, report_title, build_report_message, expired_menu, MessageRef, show_reasons
 from reddit_mod_from_discord.logging_filters import install_discord_reconnect_log_compaction
 from reddit_mod_from_discord.models import ReportViewPayload, ReportedItem
 from reddit_mod_from_discord.permissions import is_allowed_moderator
@@ -115,6 +117,7 @@ class SetupRuntime:
     topic_window: int = -1
     review_cursor: int = 0
     mail_check: float = 0
+    pending_advice: dict = field(default_factory=dict)
 
 
 def refresh_batch(
@@ -136,6 +139,7 @@ class RedditModBot(discord.Client):
     def __init__(self, settings: Settings) -> None:
         intents = discord.Intents.default()
         intents.guilds = True
+        intents.message_content = os.getenv("DISCORD_MAIL_MIRROR") == "1"
         super().__init__(intents=intents)
         self.settings = settings
         self.tree = app_commands.CommandTree(self)
@@ -160,6 +164,7 @@ class RedditModBot(discord.Client):
         self._ensure_runtimes()
         await self._validate_guild_settings()
         self.add_view(self.mail_cards.view(register=True))
+        self.add_view(Inbox())
         await self._restore_views()
 
         if self.settings.demo_mode:
@@ -208,6 +213,10 @@ class RedditModBot(discord.Client):
 
     async def on_message(self, message: discord.Message) -> None:
         """Turn an alert posted by the Devvit app into this bot's own card."""
+        if message.webhook_id is None and message.guild and isinstance(message.channel,discord.Thread):
+            if not message.author.bot and message.type in (discord.MessageType.default,discord.MessageType.reply):
+                await self.mail_cards.discussion(message)
+            return
         if message.webhook_id is None or message.guild is None or not message.embeds:
             return
         if message.webhook_id in self._devvit_webhook_ids():
@@ -432,6 +441,7 @@ class RedditModBot(discord.Client):
         embeds, attachment = build_report_message(payload)
         send_kwargs: dict[str, object] = {
             "embeds": embeds,
+            "content": report_title(payload),
             "view": view,
             "allowed_mentions": discord.AllowedMentions.none(),
             "silent": runtime.settings.discord_silent_notifications,
@@ -787,8 +797,7 @@ class RedditModBot(discord.Client):
             by_id.update({key: value[0] for key, value in reviews.items()})
             if requested:
                 raw = await runtime.reddit.review_state(requested)
-                if (not raw.get("num_reports") or raw.get("removed") or raw.get("ignore_reports")
-                        or raw.get("kind")!="submission" or time.time()-raw.get("created_utc",0)>14*86400):
+                if not report_preview.open_report(raw):
                     return 0
                 by_id = {requested:runtime.reddit.review_item(raw)}
                 reviews = {requested:(by_id[requested],"A moderator opened this post from the reported posts list.")}
@@ -797,6 +806,11 @@ class RedditModBot(discord.Client):
                 if report.fullname in reviews:
                     payload.review_reason = reviews[report.fullname][1]
                 elif not self._passes_age(payload, runtime.settings) or not self._passes_threshold(payload, runtime.settings):
+                    continue
+                # Leave old copies to the state refresh below. A fresh Reddit read
+                # must confirm deletion before we retire a Discord alert.
+                if deleted_post(payload) and not requested and not (payload.mod_reports or
+                    (payload.score or 0)>500 or (payload.num_comments or 0)>100 or payload.num_reports>=5):
                     continue
                 seen_fullnames.add(report.fullname)
                 should_alert = await self.store.should_alert(report, runtime.setup_id, guild.id)
@@ -837,7 +851,11 @@ class RedditModBot(discord.Client):
                             setattr(payload, key, value)
 
                 await dispute.enrich(payload, runtime, self.store)
-                await post_advice.enrich(payload, runtime, self.store)
+                await post_advice.enrich(payload, runtime, self.store, lambda: self._get_runtimes_for_guild(guild.id))
+                if (payload.kind == "submission" and payload.held_by and payload.review_reason
+                        and not requested and not payload.num_reports
+                        and not await still_pending(runtime.reddit, payload)):
+                    continue
                 view = ReportView(
                     payload=payload,
                     store=self.store,
@@ -849,6 +867,7 @@ class RedditModBot(discord.Client):
                 embeds, attachment = build_report_message(payload)
                 send_kwargs: dict[str, object] = {
                     "embeds": embeds,
+                    "content": report_title(payload),
                     "view": view,
                     "allowed_mentions": discord.AllowedMentions.none(),
                     "silent": bool(payload.review_reason) or runtime.settings.discord_silent_notifications,
@@ -998,6 +1017,10 @@ class RedditModBot(discord.Client):
                             raise
                         await self.store.mark_handled(fullname, runtime.setup_id)
                         continue
+                    if state.get("author_deleted") and not state.get("escalated"):
+                        record = await self.store.get_view(message_id)
+                        if record and not record.payload.get("reopened_at") and not record.payload.get("mod_reports"):
+                            resolved_action="deleted by author"
                     # A confirmed final removal is different from a hold.
                     # Older bridges send only a boolean. Leave those open.
                     if (fullname.startswith("t3_") and state.get("removed")
@@ -1044,15 +1067,9 @@ class RedditModBot(discord.Client):
             payload.setup_id = runtime.setup_id
 
         changed = False
+        refresh_advice = False
         if new_report is not None:
-            if payload.advice and (payload.title, payload.snippet, payload.author, payload.link_url,
-                    payload.media_url, payload.user_reports, payload.mod_reports, payload.num_reports,
-                    payload.approved, payload.removed_by_category) != (
-                    new_report.title, new_report.snippet, new_report.author, new_report.link_url,
-                    new_report.media_url, new_report.user_reports, new_report.mod_reports, new_report.num_reports,
-                    new_report.approved, new_report.removed_by_category):
-                payload.advice = {"action":"review", "rule":None, "why":"The post or reports changed. Recheck before deciding."}
-                changed = True
+            refresh_advice = post_advice.needs_refresh(payload, new_report)
             previous_busy = dispute.busy(payload)
             payload.score = new_report.score
             if previous_busy != dispute.busy(payload):
@@ -1177,6 +1194,9 @@ class RedditModBot(discord.Client):
             payload.removed, payload.approved = status
             changed = True
 
+        if resolved_action=="deleted by author":
+            payload.author=payload.snippet="[deleted]"
+            payload.advice=payload.evidence=None
         if resolved_action and not payload.handled:
             # Someone dealt with this in Reddit's own queue. Mark the card as
             # well as the tracking, otherwise it sits there looking live.
@@ -1187,6 +1207,22 @@ class RedditModBot(discord.Client):
             note = "%s - Marked Handled: %s on Reddit" % (stamp, resolved_action)
             if note not in payload.action_log:
                 payload.action_log.append(note)
+            changed = True
+
+        if ((new_report is not None or refreshed_state) and not resolved_action
+                and post_advice.missing_review(payload, runtime)):
+            refresh_advice = True
+        if refresh_advice and not payload.handled:
+            # Never retain an unsupported recommendation after a substantive edit.
+            payload.advice = None
+            await post_advice.enrich(payload, runtime, self.store, lambda: self._get_runtimes_for_guild(guild.id))
+            if await self.store.get_view(message_id) != view_record:
+                return False
+            changed = True
+
+        elif await post_advice.sync_related(payload, self.store):
+            if await self.store.get_view(message_id) != view_record:
+                return False
             changed = True
 
         previous = payload.evidence
@@ -1238,7 +1274,7 @@ class RedditModBot(discord.Client):
         )
         try:
             embeds, attachment = build_report_message(payload)
-            edit_kwargs: dict[str, object] = {"embeds": embeds, "view": view}
+            edit_kwargs: dict[str, object] = {"embeds": embeds, "view": view, "content":report_title(payload), "allowed_mentions":discord.AllowedMentions.none()}
             edit_kwargs["attachments"] = [attachment] if attachment else []
             await message.edit(**edit_kwargs)
         except discord.NotFound:

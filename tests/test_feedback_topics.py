@@ -114,7 +114,10 @@ def test_review_stays_on_the_alert_and_skips_locked_and_hidden(monkeypatch):
                     locked=key=="t3_fff",removed=key=="t3_eee")
     runtime=SimpleNamespace(reddit=SimpleNamespace(review_state=AsyncMock(side_effect=state)))
     monkeypatch.setattr(review.asyncio,"sleep",AsyncMock())
-    card=asyncio.run(review.review_topic(runtime,"Login errors",ids))
+    rows=asyncio.run(review.open_posts(runtime,ids))
+    cards,files=review.preview("Login errors",rows,len(ids))
+    assert not files
+    card=cards[0]
     assert runtime.reddit.review_state.await_count==6
     assert "/ddd)" in card.fields[0].value
     assert "4 of 6 open" in card.footer.text
@@ -122,17 +125,29 @@ def test_review_stays_on_the_alert_and_skips_locked_and_hidden(monkeypatch):
     assert "wiki" not in str(card.to_dict())
 
 
-def test_preview_text_only_contains_matching_public_lines():
-    from reddit_mod_from_discord.discord_ui.topic_review import preview_text
-    link = "https://www.reddit.com/r/example/comments/abc/fruit/"
-    line = f"- [More fruit]({link})"
-    page = ("**This is a dry run.**\n## Food\n"+line+"\n- [Soup](https://redd.it/def)\n"
-            "AITOMOD-DUPLICATES-START: private notes\n* [ ] "+link+"\n* [ ] "
-            "https://www.reddit.com/r/example/comments/ghi/other/\nAITOMOD-DUPLICATES-END")
-    assert preview_text(page,["abc","ghi"])[0].description=="**Food**\n"+line
-    assert preview_text(page,["abc","xyz"])==[]
-    assert preview_text(page.replace("START","missing"),["abc"])==[]
-    assert "No text" in preview_text(page,["ghi"])[0].title
+def test_topic_only_draft_keeps_all_links_and_updates_in_place():
+    from reddit_mod_from_discord.discord_ui import topic_review as review
+    async def run():
+        rows=[(str(i+100),"Title "*50,i) for i in range(50)]
+        for n in (5,7,25,26,50):
+            cards,files=review.preview("Lag",rows[:n],n)
+            text=files[0].fp.read().decode()
+            assert text.count("https://redd.it/")==n and "No changes" not in text
+            assert sum(len(e) for e in cards)<6000
+            assert len(cards[0].fields)==3
+        allowed=AsyncMock(side_effect=[False,True])
+        view=review.Focus("Lag",rows[:7],7,allowed)
+        selector=view.children[0]
+        selector._values=["105","103"]
+        click=SimpleNamespace(response=SimpleNamespace(defer=AsyncMock()),edit_original_response=AsyncMock())
+        await selector.callback(click)
+        click.edit_original_response.assert_not_awaited()
+        await selector.callback(click)
+        out=click.edit_original_response.await_args.kwargs
+        assert len(out["embeds"][0].fields)==2
+        text=out["attachments"][0].fp.read().decode()
+        assert text.count("https://redd.it/")==7 and "/105)" in text.split("**More from")[0]
+    asyncio.run(run())
 
 
 def test_model_only_gets_excerpts_and_must_choose_real_distinct_authors(monkeypatch):
@@ -184,3 +199,17 @@ def test_skip_model_after_restart_or_recent_alert(tmp_path):
             await store.close()
 
     asyncio.run(exercise())
+
+
+def test_picks_across_menus_survive():
+    from reddit_mod_from_discord.discord_ui import topic_review
+    async def run():
+        rows=[(str(100+n),"A post",3) for n in range(28)]
+        view=topic_review.Focus("Lag",rows,28,AsyncMock(return_value=True))
+        click=SimpleNamespace(response=SimpleNamespace(defer=AsyncMock()),edit_original_response=AsyncMock())
+        for selector,choice in zip(view.children,["105","126"]):
+            selector._values=[choice]
+            await selector.callback(click)
+        featured=click.edit_original_response.await_args.kwargs["embeds"][0].fields
+        assert len(featured)==2 and "/105)" in featured[0].value and "/126)" in featured[1].value
+    asyncio.run(run())

@@ -503,6 +503,7 @@ def test_close_after_team_reply_is_bound_to_exact_visible_turn(tmp_path):
             assert {x.custom_id for x in buttons} == {
                 "inbox:open",
                 "case:archive:" + tag,
+                "case:follow:" + tag, "case:waitnote:" + tag,
             }
             assert row["suggestion"] is None
             i = Obj(
@@ -528,7 +529,7 @@ def test_close_after_team_reply_is_bound_to_exact_visible_turn(tmp_path):
             closed = await store.mail_card("a", "cid")
             assert [
                 x.custom_id for x in cards.stored_view("cid", closed, None).children
-            ] == ["inbox:open"]
+            ] == ["inbox:open", "case:reopen:"+fingerprint("cid","userturn",None,"closed")]
         finally:
             await store.close()
 
@@ -706,4 +707,103 @@ def test_close_only_follows_the_member_turn_not_sample_or_private_note():
             api.open_mail.return_value=dict(current,**change)
             assert "changed" in await cards.apply_decision(rt,None,"abc",original,"close",None)
         assert api.resolve_mail.await_count==1
+    asyncio.run(run())
+
+
+def test_lifted_appeal_followup_and_fresh_questions():
+    from reddit_mod_from_discord.discord_ui import mail_advice, mail_cards, mail_plan
+    from reddit_mod_from_discord.discord_ui.mail_topics import analysis
+    prior = [{"mod":False,"text":"Can I appeal?"},
+             {"mod":True,"text":"We took another look and lifted your ban."}]
+    ack = {"mod":False,"text":"Thanks everyone! I'll be more careful next time."}
+    thread = dict(member="Member",subject="Ban appeal",canReply=True,
+                  messages=prior+[ack],appealInfo=dict(banned=False),id="abc")
+    plan = asyncio.run(mail_advice.recommend(Obj(setup_id="sample"), None, thread))
+    assert plan.archive_first and not plan.draft
+    assert plan == mail_plan.plan_for(thread)
+    card=analysis(mail_cards.inbox_embed("sample", thread, None, plan)[0])
+    assert [f.name for f in card.fields]==["Recommendation","Appeal context"]
+    for messages in [prior+[ack,dict(mod=False,text="Please restore my comment too")],
+                     prior+[dict(mod=False,text="Thanks, I still cannot post")],
+                     prior+[dict(mod=False,text="Thanks. What about the strike?")],
+                     prior[:1]+[ack]]:
+        plan=mail_plan.plan_for(dict(thread,messages=messages))
+        assert not plan.archive_first and "another community" not in plan.why
+    assert not mail_plan.unban_ack(dict(thread,appealInfo={"banned":True}))
+
+
+def test_live_replacement_does_not_offer_second_approval():
+    from reddit_mod_from_discord.discord_ui.mail_plan import plan_for
+    item=dict(id="t3_old",status="removed",linked=False,filter="Price Check Thread",
+              label="Trading works",restoreBlock="duplicate",replacement="t3_new",match="title")
+    thread=dict(canReply=True,context=[item],messages=[dict(text="My submission was hidden",mod=False)])
+    plan=plan_for(thread)
+    assert not plan.post and plan.close and "https://redd.it/new" in plan.draft
+    assert "different text" in plan.why and plan.draft.startswith("Hey!")
+    item.pop("replacement")
+    assert not plan_for(thread).draft and not plan_for(thread).post
+
+
+def test_recover_late_member_once_even_when_listing_is_down(tmp_path):
+    from datetime import timedelta
+
+    async def run():
+        store=BotStore(str(tmp_path/"reopen.db"))
+        await store.connect()
+        try:
+            now=datetime.now(timezone.utc)
+            original=discord.utils.time_snowflake(now-timedelta(days=7))
+            await store.save_mail_card("s","abc","first",original,22,revision="a/1/first")
+            await store.mark_mail_answered("s","abc","first",closed=True)
+            member=dict(mod=False,date=(now-timedelta(hours=2)).isoformat(),text="Another question")
+            thread=dict(id="abc",member="Guest",subject="Question",archived=False,lastMemberId="second",
+                        canReply=True,revision="b/3/second",messages=[member])
+            api=Obj(mail_signals=AsyncMock(side_effect=TimeoutError),open_mail=AsyncMock(return_value=thread),inbox=AsyncMock())
+            ch=Obj(permissions_for=lambda _:Obj(view_channel=False),send=AsyncMock(return_value=Obj(id=22)))
+            guild=Obj(get_channel=lambda _:ch,default_role=1)
+            authorize(guild,ch)
+            rt=Obj(setup_id="s",reddit=api,allowed_role_ids={10},
+                   settings=Obj(discord_mail_channel_id=11,reddit_mod_accounts={42:"Mod"},reddit_subreddit="examplesub"))
+            cards=MailCards(Obj(user=Obj(id=41),store=store))
+            cards.content=AsyncMock(return_value=(discord.Embed(),None,"b/3/second",None,None))
+            for invalid in [dict(id="other"),dict(archived=True),dict(canReply=False),dict(revision="b/3/first"),
+                            dict(messages=[dict(member,mod=True)]),dict(messages=[dict(member,date=(now-timedelta(days=8)).isoformat())]),
+                            dict(lastMemberId="first",privateUpdate=True)]:
+                api.open_mail.return_value=dict(thread,**invalid)
+                await cards.reconcile(rt,guild)
+            ch.send.assert_not_awaited()
+            api.open_mail.return_value=thread
+            await asyncio.gather(cards.reconcile(rt,guild),cards.reconcile(rt,guild))
+            ch.send.assert_awaited_once()
+            row=await store.mail_card("s","abc")
+            assert row["event"]=="second" and not row["answered"] and not row["closed"]
+        finally:
+            await store.close()
+    asyncio.run(run())
+
+
+def test_mail_counts_have_no_identifiers_or_content(tmp_path):
+    import time
+    from reddit_mod_from_discord import mail_metrics
+
+    async def run():
+        store=BotStore(str(tmp_path/"counts.db"))
+        await store.connect()
+        try:
+            assert mail_metrics.form_usage(time.monotonic(),None,"body")==("custom","lt10")
+            assert mail_metrics.form_usage(time.monotonic()-80,"body"," body ")==("unchanged","60+")
+            usage=mail_metrics.form_usage(time.monotonic()-25,"draft","private edit")
+            for _ in range(2):
+                async with mail_metrics.measure(store,"reply",usage):
+                    mail_metrics.checking()
+                    mail_metrics.checking(retry=True)
+                    mail_metrics.delivery(True)
+            async with store._require_conn().execute("SELECT * FROM mail_action_counts") as cur:
+                assert [tuple(row)[1:] for row in await cur.fetchall()]==[("reply","edited","10-29","retry","confirmed",2)]
+            broken=Obj(count_mail_action=AsyncMock(side_effect=RuntimeError))
+            async with mail_metrics.measure(broken,"close"):
+                mail_metrics.delivery(True)
+            broken.count_mail_action.assert_awaited_once()
+        finally:
+            await store.close()
     asyncio.run(run())

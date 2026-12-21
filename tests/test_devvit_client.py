@@ -241,3 +241,46 @@ def test_crosspost_preview_links_to_the_source_but_actions_stay_local():
     embed=build_report_embed(payload,has_card=True)
     assert "Crosspost" in embed.description and "/comments/xyz/" in embed.description
     assert payload.fullname==POST["name"] and embed.url==payload.permalink
+
+
+def test_mail_delivery_reconciles_lost_response_before_any_retry(monkeypatch):
+    monkeypatch.setattr("reddit_mod_from_discord.devvit_client.RETRY_DELAY_S", 0)
+    old=dict(id="abc",revision="d/1/m",lastMemberId="m",canReply=True,archived=False)
+    sent=dict(old,revision="e/2/team",canReply=False,canArchive=True,messages=[dict(mod=True,text="Done!")])
+    def send(s):
+        return s.resolve_mail("abc","d/1/m",close=True,body="Done!",post="t3_p1")
+    approved={"item":dict(POST,approved=True)}
+    done=dict(approved=True,sent=True,closed=True)
+    result,calls=run(send,{"mailResolve":(503,{}),"mailOpen":(200,dict(sent,archived=True)),"state":(200,approved)})
+    assert result==done and [c["op"] for c in calls]==["mailResolve","mailOpen","state"]
+    result,calls=run(send,{"mailResolve":([502,200],[{},done]),"mailOpen":(200,old),"state":(200,{"item":POST})})
+    assert result==done and calls[0]==calls[-1] and len(calls)==4
+    result,calls=run(send,{"mailResolve":([502,200],[{},{"closed":True}]),"mailOpen":(200,sent),"state":(200,approved)})
+    assert result==done
+    assert calls[-1]["args"]["revision"]=="e/2/team"
+    assert "post" not in calls[-1]["args"] and "body" not in calls[-1]["args"]
+    result,calls=run(send,{"mailResolve":(503,{}),"mailOpen":(200,old),"state":(200,approved)})
+    assert result=={"approved":True} and len(calls)==3
+    for changed in [dict(sent,lastMemberId="new"),dict(sent,privateUpdate=True),
+                    dict(sent,messages=[dict(mod=True,text="Another answer")]),
+                    dict(sent,revision="e/4/team")]:
+        result,calls=run(send,{"mailResolve":(503,{}),"mailOpen":(200,changed),"state":(200,{"item":POST})})
+        assert result=={"changed":True} and len(calls)==3
+    result,calls=run(send,{"mailResolve":(409,{}),"mailOpen":(200,old),"state":(200,{"item":POST})})
+    assert result=={"blocked":True} and len(calls)==3
+
+
+def test_reply_and_close_only_recovery(monkeypatch):
+    monkeypatch.setattr("reddit_mod_from_discord.devvit_client.RETRY_DELAY_S", 0)
+    state=dict(id="abc",revision="d/1/m",lastMemberId="m",canReply=True,archived=False)
+    sent=dict(state,revision="e/2/team",canReply=False,messages=[dict(mod=True,text="Thanks")])
+    ok,calls=run(lambda s:s.reply_to_mail("abc","d/1/m","Thanks"),
+                 {"mailReply":(502,{}),"mailOpen":([503,200],[{},sent])})
+    assert ok and [c["op"] for c in calls]==["mailReply","mailOpen","mailOpen"]
+    close=lambda s:s.resolve_mail("abc","d/1/m",close=True)
+    result,calls=run(close,{"mailResolve":(503,{}),"mailOpen":(200,dict(state,archived=True))})
+    assert result=={"closed":True} and len(calls)==2
+    result,calls=run(close,{"mailResolve":(503,{}),"mailOpen":(200,state)})
+    assert result=={"unconfirmed":True} and len(calls)==4
+    result,calls=run(close,{"mailResolve":(503,{}),"mailOpen":(200,sent)})
+    assert result=={"changed":True} and len(calls)==2

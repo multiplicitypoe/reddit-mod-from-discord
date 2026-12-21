@@ -1,13 +1,46 @@
+import {priorNotices,citedComments,noticeSummary,teamMessage} from './appealHistory.ts'
 import {createHash} from 'node:crypto'
 import type {PostLike,CommentLike,RedditLike} from './rpc.ts'
 import {accountQuestion,accountRules,postDigest, canRestore, canRestoreComment, mailContext, visibilitySample, type Lookup} from './mailContext.ts'
 import type {ConversationData, ConversationUserData, RedditClient} from '@devvit/reddit'
 
-type Mail = Pick<RedditClient['modMail'], 'getConversations' | 'getConversation' | 'reply' | 'archiveConversation'>
-export type Claim = (key: string) => Promise<boolean>
+export const appealCommunities: readonly string[] = ['pathofexile','pathofexile2']
+
+type Mail = Pick<RedditClient['modMail'], 'getConversations' | 'getConversation' | 'reply' | 'archiveConversation'> & Partial<Pick<RedditClient['modMail'],'unarchiveConversation'>>
+export type Claim = ((key: string) => Promise<boolean>) & {
+  generation?: (key:string) => Promise<string>
+  rotate?: (key:string) => Promise<void>
+}
 export type MailAPI = Mail
 // The SDK currently spreads the wire object, which uses owner rather than subreddit.
 export type Thread = ConversationData & {owner?: {displayName?: string}; isRepliable?: boolean}
+
+// Only walk upward from a reply already verified in the current sample.
+// An incomplete exchange can be inspected by a moderator, never used for a denial.
+async function replyContext(reddit: RedditLike, reply: CommentLike) {
+  const postId=reply.postId
+  if (!/^t3_[a-z0-9]+$/.test(postId)) return null
+  const post=await reddit.getPostById(postId as `t3_${string}`)
+  const unavailable=/^\s*\[(?:deleted|removed)\]/i
+  if (post.id!==postId || post.subredditName!==reply.subredditName || post.removed ||
+      post.removedByCategory || post.spam || post.nsfw || !post.title ||
+      unavailable.test(post.title) || unavailable.test(post.body||'') ||
+      (post.body||'').length>3000 || post.edited) return null
+  const parents=[]
+  const seen=new Set([reply.id])
+  let parent=reply.parentId
+  while (parent!==postId) {
+    if (!/^t1_[a-z0-9]+$/.test(parent) || seen.has(parent) || parents.length>=3) return null
+    seen.add(parent)
+    const c=await reddit.getCommentById(parent as `t1_${string}`)
+    if (c.id!==parent || c.postId!==postId || c.subredditName!==reply.subredditName ||
+        c.spam || c.removed || c.bannedAtUtc || c.edited || !c.body?.trim() ||
+        unavailable.test(c.body) || c.body.length>1500) return null
+    parents.unshift({byMember:c.authorName.toLowerCase()===reply.authorName.toLowerCase(),text:c.body})
+    parent=c.parentId
+  }
+  return {title:post.title,text:post.body||'',parents}
+}
 
 // Reddit keeps the automatic flag on a notice even after the member replies.
 // Require the actual public participant message, including on the inbox poll.
@@ -125,7 +158,12 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
   if (!t || t.id !== id) throw new MailError('thread not found')
   // participantSubreddit can be an empty protobuf wrapper on member threads.
   // Check the conversation type and the owning subreddit on the thread itself.
-  if (!allowed(t, sub, op==='mailOpen')) throw new MailError('unavailable thread')
+  if (op==='mailOpen' && typeof a.noticeFor==='string') {
+    const notice=noticeSummary(t,sub,a.noticeFor.toLowerCase(),id,Date.now())
+    if (!notice) throw new MailError('unavailable notice')
+    return {notice}
+  }
+  if (!allowed(t, sub, op==='mailOpen' || op==='mailReopen')) throw new MailError('unavailable thread')
   const all = Object.values(t.messages).sort((a,b) => (a.date ?? '').localeCompare(b.date ?? ''))
   const latest = all.at(-1)
   // A private note changes the revision but never answers the participant.
@@ -144,9 +182,68 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
       : []
   const checked = context.map(item => item.id + ':' + item.status + ':' +
     createHash('sha256').update(JSON.stringify(item)).digest('hex').slice(0,20))
-  const current = checked.length ? revision + '/' + checked.join(',') : revision
+  // Closing without a reply leaves the last message ID unchanged. Opening a
+  // new session must invalidate old forms without clearing a prior send claim.
+  const generationKey='mail-session:'+id+':'+latest?.id
+  const generation=await claim?.generation?.(generationKey) || ''
+  const session=generation ? ':session:'+generation : ''
+  const current=(checked.length ? revision + '/' + checked.join(',') : revision)
+    +(generation ? '/session:'+generation : '')
+  const turn=id+':'+latest?.id+session
+  if (op==='mailReopen') {
+    if (!claim?.rotate || !api.unarchiveConversation || t.state!=='Archived' ||
+        !last?.id || !latest?.id || !t.lastUpdated || all.length!==t.numMessages ||
+        current!==a.revision || a.event!==last.id || a.body!==undefined ||
+        a.note!==undefined || a.post!==undefined || a.close!==undefined || a.banKey!==undefined ||
+        !await claim('mail-reopen:'+turn)) throw new MailError()
+    const before=(await api.getConversation({conversationId:id,markRead:false})).conversation as Thread|undefined
+    if (!before || !allowed(before,sub,true) || before.state!=='Archived' || before.id!==id ||
+        before.lastUpdated!==t.lastUpdated || before.lastUserUpdate!==t.lastUserUpdate ||
+        before.numMessages!==all.length || before.participant?.name!==sender) throw new MailError()
+    await claim.rotate(generationKey)
+    const result=await api.unarchiveConversation(id)
+    return {reopened:result.conversation?.id===id && !!allowed(result.conversation,sub)}
+  }
   const appeal = t.state==='Appeals' || initialUser?.banStatus?.isBanned===true || /\b(?:ban(?:ned|s)?|unban(?:ned)?|muted)\b/i.test(t.subject+' '+(last?.bodyMarkdown||last?.body||''))
   if (op === 'mailOpen') {
+    // A moderator reviewing an eligible permanent ban can check subsequent
+    // conduct. The caller can never supply the account or the cutoff.
+    if (a.conduct===true) {
+      if (!canReply || a.revision!==current || !reddit?.getCommentsByUser ||
+          !initialUser?.banStatus?.isPermanent || !initialUser.banStatus.isBanned ||
+          initialUser.name?.toLowerCase()!==sender.toLowerCase() ||
+          !appealCommunities.includes(sub.toLowerCase()) ||
+          !a.banKey || a.banKey!==await banKey(reddit,sub,sender,initialUser)) throw new MailError()
+      const row=await activeBan(reddit,sub,sender)
+      if (!row) throw new MailError()
+      const since=row.date
+      const eligible=new Date(since)
+      eligible.setUTCFullYear(since.getUTCFullYear()+1)
+      if (Date.now()<eligible.getTime()) throw new MailError()
+      const sample=await reddit.getCommentsByUser({username:sender,sort:'new',limit:200,pageSize:100}).get(200)
+      const seen=new Set<string>()
+      const comments=[]
+      let cited: CommentLike|undefined
+      for (const c of sample) {
+        if (c.authorName?.toLowerCase()!==sender.toLowerCase() ||
+            !c.subredditName || appealCommunities.includes(c.subredditName.toLowerCase()) ||
+            !(c.createdAt>since) || c.removed || c.spam || c.bannedAtUtc ||
+            !c.body?.trim() || /^\s*\[(?:removed|deleted)\]/i.test(c.body) ||
+            !/^t1_[a-z0-9]+$/.test(c.id) || seen.has(c.id)) continue
+        seen.add(c.id)
+        const path=/^t3_[a-z0-9]+$/.test(c.postId) ? '/comments/'+c.postId.slice(3)+'/_/'+c.id.slice(3)+'/' : null
+        if (path && path===a.cite) cited=c
+        comments.push({path,date:c.createdAt.toISOString().slice(0,10),body:c.body.slice(0,1200),cut:c.body.length>1200})
+        if (comments.length===50) break
+      }
+      if (a.cite!==undefined) {
+        const selected=comments.find(c=>c.path && c.path===a.cite)
+        if (!selected || !cited || cited.edited || selected.cut) throw new MailError()
+        const context=await replyContext(reddit,cited)
+        return {id,revision:current,selected,context}
+      }
+      return {id, revision:current, since:since.toISOString().slice(0,10), comments}
+    }
     const visible = all.filter(m => !m.isInternal)
     const request=visible.filter(m=>!m.author?.isMod && m.author?.name?.toLowerCase()===sender.toLowerCase())
       .map(m=>m.bodyMarkdown || m.body || '').join('\n')
@@ -175,8 +272,21 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
     if (typeof end !== 'number' || !Number.isInteger(end) || end < 0 || end > visible.length) throw new MailError()
     const start = Math.max(0, end-6)
     const messages = visible.slice(start,end).map(m => ({
-      mod: !!m.author?.isMod, date:m.date, text:m.bodyMarkdown || m.body || ''
+      mod: teamMessage(m), date:m.date,
+      ...(teamMessage(m) && m.author && !m.author.isDeleted && /^[a-z0-9_-]{1,32}$/i.test(m.author.name??'') ? {moderator:m.author.name}:{}), text:m.bodyMarkdown || m.body || ''
     }))
+    if (a.history===true && canReply && initialUser?.banStatus?.isBanned &&
+        initialUser.name?.toLowerCase()===sender.toLowerCase()) {
+      const first=visible[0]
+      const text=t.isAuto && first && teamMessage(first) ? first.bodyMarkdown || first.body || '' : ''
+      let recent:CommentLike[]=[]
+      if (reddit?.getCommentsByUser && text.includes('"')) {
+        try { recent=await reddit.getCommentsByUser({username:sender,sort:'new',limit:100,pageSize:100}).get(100) }
+        catch { /* use the modmail sample */ }
+      }
+      return {id,revision:current,prior:await priorNotices(api,sub,t,initialUser),
+              cited:citedComments(initialUser,sub,text,recent)}
+    }
     const status = appeal && a.before===undefined ? await appealInfo(reddit,sub,sender,initialUser) : {}
     const notice = appeal && a.before===undefined ? await findBanNotice(api,sub,t,initialUser) : undefined
     let key
@@ -186,7 +296,8 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
     }
     return {id,subject:t.subject,member:sender,...(latest?.isInternal?{privateUpdate:true}:{}),
       ...(filters ? {accountRules:filters} : {}), ...(Object.keys(examples).length ? {examples} : {}),...(sample.length?{visibilitySample:sample}:{}),...(key ? {banKey:key} : {}),...(notice ? {banNotice:notice} : {}),revision:current,canReply,messages,context,...status,...(start ? {before:start} : {}),
-      ...(canArchive ? {canArchive:true} : {}),lastMemberId:last?.id, archived:t.state==='Archived',
+      ...(canArchive ? {canArchive:true} : {}),
+      ...(canArchive && !initialUser?.muteStatus?.isMuted && t.isRepliable ? {canFollowup:true} : {}),lastMemberId:last?.id, archived:t.state==='Archived',
       single:all.length === 1 && t.state !== 'Appeals'}
   }
   if (op==='mailNote') {
@@ -195,7 +306,7 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
     if ((!canReply && !(canArchive && a.close===false)) || !claim || a.revision!==current || typeof a.close!=='boolean' ||
         a.body!==undefined || a.post!==undefined || a.banKey!==undefined ||
         typeof a.note!=='string' || !a.note.trim() || a.note.length>10000) throw new MailError()
-    if (!await claim('mail-reply:'+id+':'+latest.id)) throw new MailError()
+    if (!await claim('mail-reply:'+turn)) throw new MailError()
     const note=a.note.trim()
     const memberUpdate=t.lastUserUpdate
     const read=async()=> (await api.getConversation({conversationId:id,markRead:false})).conversation as Thread|undefined
@@ -256,10 +367,10 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
     }
     if (lift && (await banKey(reddit!,sub,sender,initialUser))!==a.banKey)
       throw new MailError('ban changed')
-    const key='mail-reply:'+id+':'+latest.id
-    if (!await claim(a.close ? key : 'mail-approve:'+id+':'+latest.id)) throw new MailError()
+    const key='mail-reply:'+turn
+    if (!await claim(a.close ? key : 'mail-approve:'+turn)) throw new MailError()
     if (post) {
-      if (a.close && !await claim('mail-approve:'+id+':'+latest.id)) throw new MailError()
+      if (a.close && !await claim('mail-approve:'+turn)) throw new MailError()
       if ('title' in post) {
         const fresh=await lookup(post.id)
         if (!('title' in fresh) || fresh.id!==post.id || fresh.authorName!==post.authorName ||
@@ -316,10 +427,21 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
     } catch { /* Keep the confirmed send separate from an unconfirmed archive. */ }
     return result
   }
-  if (op !== 'mailReply' || !canReply || !claim || current !== a.revision ||
+  const followup=op==='mailFollowup' && canArchive && !initialUser?.muteStatus?.isMuted &&
+    t.isRepliable===true && last?.id===a.event && a.post===undefined && a.note===undefined &&
+    a.close===undefined && a.banKey===undefined
+  if (!(followup || (op==='mailReply' && canReply)) || !claim || current !== a.revision ||
       typeof a.body !== 'string' || !a.body.trim() || a.body.length > 1800) throw new MailError()
   // Two moderators may submit against the same last message. Keep the claim on timeout.
-  if (!await claim('mail-reply:' + id + ':' + latest.id)) throw new MailError()
+  if (!await claim('mail-reply:'+turn)) throw new MailError()
+  if (followup) {
+    const before=await api.getConversation({conversationId:id,markRead:false})
+    const check=before.conversation as Thread|undefined
+    if (!check || !allowed(check,sub) || check.id!==id || !check.isRepliable ||
+        before.user?.muteStatus?.isMuted || check.lastUpdated!==t.lastUpdated ||
+        check.lastUserUpdate!==t.lastUserUpdate || check.numMessages!==all.length ||
+        check.participant?.name!==sender) throw new MailError()
+  }
   const sent = await api.reply({conversationId:id, body:a.body.trim(), isAuthorHidden:true, isInternal:false})
   if (sent.conversation?.id !== id) throw new Error('Unconfirmed reply')
   return {sent:true}

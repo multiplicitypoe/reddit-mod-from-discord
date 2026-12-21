@@ -32,3 +32,14 @@ test('short public replies on small active reports are available for card contex
     assert.deepEqual((await discussionEvidence('example',post.id,service({...small,...flag},[c]),true)).replies,[])
   }
 })
+
+test('a second look uses new public replies under the same restrictions',async()=>{
+  const sorts:string[]=[]
+  const api={getPostById:async()=>post,getComments:({sort}:{sort:string})=>{
+    sorts.push(sort);return {get:async()=>[reply,{...reply,removed:true}]}
+  }} as never
+  for(const follow of [false,true]){
+    assert.equal((await discussionEvidence('example',post.id,api,true,follow)).replies.length,1)
+  }
+  assert.deepEqual(sorts,['top','new'])
+})

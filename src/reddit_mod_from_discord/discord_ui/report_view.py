@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 import discord
 
 from . import dispute
-from .queue_guidance import review_guidance, rule_hint, matching_reason, disputed, reasons
+from .queue_guidance import hold_warning, review_guidance, suggests_removal, rule_hint, matching_reason, disputed, reasons
 from reddit_mod_from_discord.discord_ui.reddit_card import render_reddit_card
 from reddit_mod_from_discord.models import ReportViewPayload
 from reddit_mod_from_discord.acting import acting_discord_user
@@ -319,11 +319,30 @@ def _context_permalink(permalink: str, kind: str) -> str:
     return f"{permalink}{sep}context=3"
 
 
+def report_title(payload: ReportViewPayload) -> str | None:
+    """Plain Discord content is searchable and scales with phone accessibility settings."""
+    if payload.kind!="submission" or payload.handled or not payload.title:
+        return None
+    title=" ".join(payload.title.split())[:300]
+    title=discord.utils.escape_mentions(discord.utils.escape_markdown(title,ignore_links=False))
+    title=re.sub(r"(?i)https?://",lambda m:m[0][:-2]+"\u200b//",title)
+    return f"**{title}**" if title else None
+
+
+def notice_only(p):
+    return p.kind=="submission" and p.removed and p.removed_by_category=="moderator" and not p.approved
+
+
+def deleted_post(p):
+    return p.kind=="submission" and (p.removed_by_category in ("author","deleted")
+           or (p.author=="[deleted]" and (p.snippet or "").strip()=="[deleted]"))
+
+
 def build_report_embed(payload: ReportViewPayload, *, has_card: bool = False) -> discord.Embed:
     thing_label = "Post" if payload.kind == "submission" else "Comment"
     if payload.handled:
         color = discord.Color.green()
-    elif payload.held_by:
+    elif payload.held_by or (payload.locked and not payload.removed):
         color = discord.Color.orange()
     elif payload.removed:
         color = discord.Color.red()
@@ -337,15 +356,22 @@ def build_report_embed(payload: ReportViewPayload, *, has_card: bool = False) ->
 
     subreddit = _escape_discord_text(payload.subreddit)
     author = _escape_discord_text(payload.author or "[deleted]")
-    label = "Review" if payload.review_reason else "Reported"
-    title = f"{label} {thing_label} in /r/{subreddit} by {author}"
-    embed = discord.Embed(title=_truncate(title, 256), color=color, url=embed_url)
+    embed = discord.Embed(color=color, url=embed_url)
     summary = _escape_discord_text(payload.title if payload.title else thing_label)
     if payload.handled:
         item = payload.title if payload.kind=="submission" else payload.snippet
         last = _format_audit_log_line(_normalize_audit_log_entry(payload.action_log[-1])) if payload.action_log else "Marked handled"
+        for verb, name in _MODLOG_ACTION_NAMES.items():
+            last=last.replace("Marked Handled: "+verb+" on Reddit", name.capitalize()+" on Reddit")
+        if deleted_post(payload):
+            last="Deleted by the author"
         embed.title = f"Handled · r/{subreddit} · u/{author}"[:250]
         embed.description = _truncate(_escape_discord_text(" ".join((item or "").split())),145)+"\n"+_truncate(last,320)
+        return embed
+    if deleted_post(payload):
+        embed.title=f"Deleted post · r/{subreddit}"[:250]
+        embed.description="The author deleted this post. Mark handled to clear the card."
+        embed.colour=discord.Colour.dark_grey()
         return embed
     status: list[str] = []
     if payload.approved:
@@ -353,7 +379,7 @@ def build_report_embed(payload: ReportViewPayload, *, has_card: bool = False) ->
     if payload.held_by:
         status.append(f"held by {payload.held_by}, needs review")
     elif payload.removed:
-        status.append("removed")
+        status.append("already removed" if notice_only(payload) else "removed")
     if payload.locked:
         status.append("locked")
     if payload.reports_ignored:
@@ -385,14 +411,15 @@ def build_report_embed(payload: ReportViewPayload, *, has_card: bool = False) ->
         if re.fullmatch(r"https://www\.reddit\.com/comments/[a-z0-9]+/", safe_link_url):
             link_line = f"**Crosspost** · [Read the original post]({safe_link_url})"
 
-    # Status is deliberately not here: after reading what was reported, the
-    # next thing worth knowing is *why* (Report reasons), not the current
-    # state - that's a wrap-up, not a headline. It's added as the last
-    # field, below.
-    if has_card:
-        # A rendered Reddit-style card carries the title and body (and for
-        # a comment, its context) directly, so there's nothing left for the
-        # description to add beyond an optional link line.
+    embed.title = _truncate(f"{status_value[0].upper()+status_value[1:]} · r/{subreddit} · u/{author}",256)
+    if change:=_repeat_change(payload):
+        related=payload.advice["related_hold"]
+        description_lines=[f"{related} · {_escape_discord_text(change)}"]
+        if link_line:
+            description_lines.append(f"[View gallery]({safe_link_url})" if re.fullmatch(
+                r"https://www\.reddit\.com/gallery/[a-z0-9]+/?",safe_link_url) else link_line)
+    elif has_card:
+        # The message carries the post title. The attachment carries its body.
         description_lines = [link_line] if link_line else []
     elif payload.kind == "submission":
         description_lines = [f"**Title:** {_truncate(summary, 300)}"]
@@ -452,16 +479,17 @@ def build_report_embed(payload: ReportViewPayload, *, has_card: bool = False) ->
         report_lines = ["No report reason text returned by Reddit."]
     total = payload.num_reports
     suggestion = dispute.guidance(payload) or review_guidance(payload)
+    if notice_only(payload):
+        suggestion="This post is already down. Restore it if the removal was wrong, or add a reason if the author hasn't received one."
     if disputed(payload) and dispute.busy(payload):
         stats = [f"{payload.score:,} points"] if payload.score is not None else []
         if payload.num_comments is not None:
             stats.append(f"{payload.num_comments:,} comments")
         suggestion = " · ".join(stats) + "\n" + suggestion
-    embed.add_field(name="Suggested action", value=suggestion, inline=False)
     heading = "Report reasons" + (f" ({total} report{'s' if total > 1 else ''})" if total > 0 else "")
     if total > len(all_reports) > 1 and any(not _REPORT_COUNT_RE.match(r) for r in all_reports):
         heading = f"Report reasons ({total} reports · split unavailable)"
-    if not payload.review_reason or total > 0 or all_reports:
+    if total > 0 or all_reports:
         embed.add_field(
             name=heading,
             value=_truncate("\n".join(report_lines), 1024),
@@ -479,7 +507,12 @@ def build_report_embed(payload: ReportViewPayload, *, has_card: bool = False) ->
             inline=False,
         )
 
-    embed.add_field(name="Status", value=status_value, inline=False)
+    if suggestion and not (payload.advice and not payload.advice.get("why") and not hold_warning(payload)):
+        pending=(payload.advice or {}).get("action")=="review" and not suggests_removal(payload)
+        embed.add_field(name="Decision needed" if pending else "Suggested action", value=suggestion, inline=False)
+
+    if not change and payload.held_by and (link:=(payload.advice or {}).get("related_hold")):
+        embed.add_field(name="Same author, similar text", value=link, inline=False)
 
     if payload.created_utc > 0:
         embed.description=(embed.description or "")+f"\nPosted <t:{int(payload.created_utc)}:R>"
@@ -536,6 +569,13 @@ def build_report_attachment(payload: ReportViewPayload) -> discord.File | None:
     return discord.File(io.BytesIO(png_bytes), filename=filename, description=alt_text)
 
 
+def _repeat_change(p):
+    advice=p.advice or {}
+    if (p.held_by and not p.handled and not p.num_reports and not p.num_comments
+            and advice.get("related_hold") and suggests_removal(p)):
+        return advice.get("change")
+
+
 def build_report_message(payload: ReportViewPayload) -> tuple[list[discord.Embed], discord.File | None]:
     """The embed plus the optional Reddit-card attachment, built together so
     the embed always correctly reflects whether a card is actually coming.
@@ -547,7 +587,7 @@ def build_report_message(payload: ReportViewPayload) -> tuple[list[discord.Embed
     looked like two separate things rather than one card. A bare
     attachment that no embed references renders full-width, above every
     embed in the message: still content-first, just not framed."""
-    attachment = None if payload.handled else build_report_attachment(payload)
+    attachment = None if payload.handled or deleted_post(payload) or _repeat_change(payload) else build_report_attachment(payload)
     embed = build_report_embed(payload, has_card=attachment is not None)
     return [embed], attachment
 
@@ -699,7 +739,9 @@ class RemovalMessageModal(discord.ui.Modal, title="Removal Message"):
         self._view = view
         self._message_ref = message_ref
         self.template=template
-        self.title=f"Remove · {default_title or 'notice'} · u/{view.payload.author}"[:45]
+        self.notice_only=notice_only(view.payload)
+        verb="Add reason" if self.notice_only else "Remove"
+        self.title=f"{verb} · {default_title or 'notice'} · u/{view.payload.author}"[:45]
         self.title_text.default=(default_title or "")[:50]
         self.remove_item(self.mod_note)
         self.remove_item(self.title_text)
@@ -708,6 +750,9 @@ class RemovalMessageModal(discord.ui.Modal, title="Removal Message"):
             default_body=template[1].text
             self.body.label="Notice · standard intro and footer added"
         self.body.default=(default_body or "")[:4000]
+        if self.notice_only:
+            self.body.label="Send public notice · post stays removed"
+            return
         if not getattr(getattr(view.reddit,"settings",None),"devvit_removal_messages",False):
             self.add_item(self.title_text)
         self.add_item(self.mod_note)
@@ -732,16 +777,26 @@ class RemovalMessageModal(discord.ui.Modal, title="Removal Message"):
             return
         start=time.monotonic()
         try:
+            if self.notice_only:
+                state=await self._view.reddit.refresh_state(payload.fullname)
+                if (not notice_only(payload) or not state.get("removed") or state.get("approved")
+                        or state.get("removed_by_category")!="moderator"):
+                    await self._view._notify_failure(interaction,"The post changed. No notice sent.")
+                    return
             if not await self._view.reserve_notice(interaction,self._message_ref):
                 return
-            await self._view.reddit.send_removal_message(
-                fullname=payload.fullname,message_body=body,message_title=str(self.title_text.value or "").strip(),
-                mod_note=str(self.mod_note.value or "").strip(),public_as_subreddit=True)
+            if self.notice_only:
+                await self._view.reddit.reply(fullname=payload.fullname,body=body,sticky=True,lock=False)
+            else:
+                await self._view.reddit.send_removal_message(
+                    fullname=payload.fullname,message_body=body,message_title=str(self.title_text.value or "").strip(),
+                    mod_note=str(self.mod_note.value or "").strip(),public_as_subreddit=True)
         except Exception:
             logger.warning("Could not confirm notice")
             await self._view._notify_failure(interaction,"Couldn't confirm the removal and notice. Check Reddit before retrying.")
             return
-        await self._view.ignore_after_notice(interaction)
+        if not self.notice_only:
+            await self._view.ignore_after_notice(interaction)
         label=self.template[1].key if self.template else None
         await self._view.complete_modal_action(interaction,self._message_ref,
             "sent the removal notice"+(f" · Rule {label}" if label else ""),notice=True,
@@ -892,6 +947,34 @@ def reason_form(view,ref,reason_set,reason,*,suggested=False):
             and reason.key=="4" and (p.advice or {}).get("redirect")):
         from dataclasses import replace
         reason=replace(reason,text="Hey! This looks like a Path of Exile 2 post. Could you repost it in r/PathOfExile2? We keep this sub focused on Path of Exile 1 under [Rule 4](https://www.reddit.com/r/pathofexile/wiki/rules/#wiki_4._content_must_feature_path_of_exile_1).")
+    if (suggested and p.kind=="submission" and reason.key=="2a"
+            and (p.advice or {}).get("variant")=="identity_only"):
+        from dataclasses import replace
+        reason=replace(reason,text=(
+            "Hey! We removed this under Rule 2a because the image shows who the player is, but it "
+            "doesn’t show what happened. You’re welcome to repost as a general warning without "
+            "identifying anyone, or include screenshots or video that show what happened."))
+    if (suggested and p.kind=="submission" and reason.key=="3b"
+            and (p.advice or {}).get("variant")=="accusation"):
+        from dataclasses import replace
+        reason=replace(reason,text=(
+            "Hey! It’s fine to explain what you expected and how it turned out differently. "
+            "We removed this under Rule 3b because it accuses the developers of deliberately lying. "
+            "You’re welcome to repost your feedback without that accusation."))
+    if (suggested and p.kind=="submission" and reason.key=="8a"
+            and (p.advice or {}).get("variant") in ("valuation","short_help")):
+        from dataclasses import replace
+        # Use only the community's own Questions Thread destination.
+        destination=re.search(r"\]\((https://www\.reddit\.com/r/"+re.escape(p.subreddit)+r"/search\?q=Questions\+Thread[^)\s]*)\)",reason.text,re.I)
+        if destination and p.advice["variant"]=="short_help":
+            reason=replace(reason,text=(
+                "Hey! Could you ask this in the [Questions Thread]("+destination[1]+") instead? "
+                "We keep quick help questions there under Rule 8a."))
+        elif destination:
+            reason=replace(reason,text=(
+                "Hey! Could you ask in the [Questions Thread]("+destination[1]+") instead? "
+                "We keep individual price checks there under Rule 8a. Include your league and the item stats "
+                "so people can help you price it."))
     body=render_removal_message(reason_set,reason,kind=p.kind,subreddit_name=p.subreddit,
                                 title=p.title or p.fullname,url=p.permalink)
     if p.kind=="submission":
@@ -987,9 +1070,10 @@ class RemovalReasonPickerView(discord.ui.View):
             return embed
 
         pages=max(1,(len(self.reasons)+self.page_size-1)//self.page_size)
+        submit="Submit to send a notice" if notice_only(self.report_view.payload) else "Submit to remove and reply"
         return discord.Embed(title="Choose a reason to edit",
             description=_escape_discord_text(_truncate(self.report_view.payload.title,120))+
-                        f"\n{self._source_label()} · {self.page+1}/{pages} · Submit to remove and reply",
+                        f"\n{self._source_label()} · {self.page+1}/{pages} · {submit}",
             colour=discord.Colour.blurple())
 
     async def select_index(self, interaction, idx):
@@ -1181,6 +1265,12 @@ class ReportView(discord.ui.View):
         """The working card: every action on its declared row, the menu, the link."""
         for child in list(self.children):
             self.remove_item(child)
+        if deleted_post(self.payload):
+            self.handled_button.row=0
+            self._open_button.row=0
+            self.add_item(self.handled_button)
+            self.add_item(self._open_button)
+            return
         for item, row in self._declared_rows:
             if item in (self.unhandle_button,self.spam_button,self.lock_button,self.remove_button):
                 continue
@@ -1195,19 +1285,26 @@ class ReportView(discord.ui.View):
         key=rule_hint(self.payload)
         advice=self.payload.advice or {}
         undecided=advice.get("action")=="review"
-        label=f"Preview Rule {key}" if key and undecided else f"Remove · Rule {key}" if key else "Remove + reason…"
-        button=discord.ui.Button(label=label,
-                                 style=discord.ButtonStyle.primary if key and not undecided else discord.ButtonStyle.secondary,
-                                 custom_id="rmd_explain",row=0)
-        neutral = undecided or key or disputed(self.payload) or len(reasons(self.payload)) > 1
-        self.approve_button.style=discord.ButtonStyle.secondary if neutral else discord.ButtonStyle.success
-        if dispute.can_ask(self.payload):
+        neutral = (undecided or key or disputed(self.payload) or hold_warning(self.payload)
+                   or (self.payload.kind=="submission" and advice.get("action")!="approve"))
+        ask_first = dispute.can_ask(self.payload)
+        self.approve_button.style=discord.ButtonStyle.secondary if neutral or ask_first else discord.ButtonStyle.success
+        # Keep rmd_explain attached to what the previous version displayed on existing cards.
+        down=notice_only(self.payload)
+        picker=discord.ui.Button(label="Add reason…" if down else "Remove + reason…",style=discord.ButtonStyle.secondary,
+                                 custom_id="rmd_pick_rule" if key else "rmd_explain",row=0)
+        picker.callback=self._choose_rule
+        self.add_item(picker)
+        if key:
+            shortcut=discord.ui.Button(label=f"Rule {key} notice…" if down else f"Remove under Rule {key}…",row=0,custom_id="rmd_explain",
+                                       style=discord.ButtonStyle.primary if suggests_removal(self.payload) and not down and not ask_first else discord.ButtonStyle.secondary)
+            shortcut.callback=self._preview
+            self.add_item(shortcut)
+        if ask_first:
             ask = discord.ui.Button(label="Ask for evidence…", style=discord.ButtonStyle.primary,
                                     custom_id="rmd_check_claim", row=0)
             ask.callback = self._ask
             self.add_item(ask)
-        button.callback=self._preview
-        self.add_item(button)
         self._update_toggle_labels()
 
     async def _ask(self, interaction):
@@ -1218,6 +1315,16 @@ class ReportView(discord.ui.View):
             await interaction.response.send_message("Check the current card.", ephemeral=True)
             return
         await interaction.response.send_modal(ReplyModal(self, ref, default_body=dispute.draft(self.payload)))
+
+    async def _choose_rule(self, interaction):
+        if not await self._ensure_mod(interaction):
+            return
+        ref=self._message_ref_from_interaction(interaction)
+        if not ref or self.payload.handled:
+            await interaction.response.send_message("Check the current card.",ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True,thinking=True)
+        await show_reasons(interaction,self,ref)
 
     async def _preview(self, interaction):
         if not await self._ensure_mod(interaction):
@@ -1491,7 +1598,7 @@ class ReportView(discord.ui.View):
         if msg is None:
             return False
         embeds, attachment = build_report_message(self.payload)
-        edit_kwargs: dict[str, object] = {"embeds": embeds, "view": self}
+        edit_kwargs: dict[str, object] = {"embeds": embeds, "view": self, "content":report_title(self.payload), "allowed_mentions":discord.AllowedMentions.none()}
         edit_kwargs["attachments"] = [attachment] if attachment else []
         try:
             await msg.edit(**edit_kwargs)
@@ -1878,14 +1985,12 @@ async def show_reasons(interaction, view, ref, *, recovered=False):
         )
         return
     reasons = reason_set.applicable_reasons(view.payload.kind)
-    match=matching_reason(reason_set,view.payload.kind,rule_hint(view.payload),view.payload.advice)
-    selected=reasons.index(match) if match else None
     picker = RemovalReasonPickerView(
         report_view=view,
         message_ref=ref,
         reason_set=reason_set,
         reasons=reasons,
-        page=(selected or 0) // 25,
+        page=0,
     )
     await interaction.edit_original_response(
         content="That menu expired. Nothing was sent from this click. Choose the reason again." if recovered else None,

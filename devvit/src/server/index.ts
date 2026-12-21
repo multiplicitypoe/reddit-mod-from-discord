@@ -26,6 +26,13 @@ async function claimReply(key:string) {
   return Boolean(await redis.set(key, '1', {nx:true, expiration:new Date(Date.now() + 86400000)}))
 }
 
+claimReply.generation = async (key:string) => (await redis.get(key)) || ''
+claimReply.rotate = async (key:string) => {
+  // A form lives five minutes and a claim lasts one day.
+  const saved=await redis.set(key,String(Date.now()),{expiration:new Date(Date.now()+30*86400000)})
+  if (!saved) throw new Error('Could not create a new mail session')
+}
+
 const server = createServer(async (req, res) => {
   try {
     if (req.method !== 'POST') return send(res, 404, {error: 'not found'})
@@ -80,9 +87,9 @@ const server = createServer(async (req, res) => {
           }
         }
         if (op === 'discussionEvidence') {
-          const id = (body as {args?: {id?: unknown}}).args?.id
+          const args = (body as {args?: {id?: unknown;brief?:boolean;followup?:boolean}}).args
           try {
-            return send(res, 200, await discussionEvidence(context.subredditName!, id, reddit, (body as {args?:{brief?:boolean}}).args?.brief===true))
+            return send(res, 200, await discussionEvidence(context.subredditName!, args?.id, reddit, args?.brief===true, args?.followup===true))
           } catch {
             return send(res, 503, {error:'discussion unavailable'})
           }

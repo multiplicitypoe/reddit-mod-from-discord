@@ -1,8 +1,12 @@
 """Offer a rule to review. Never take an action based on a report."""
 import re
 
+from .stream_promo import TITLE_REASON
+
 RULES = {
+    "9": (TITLE_REASON, "The title needs to explain what makes this clip worth watching."),
     "1d": ("Path of Exile account issues", "Check whether this is a personal account issue for support."),
+    "2a": ("Accusations require media evidence", "A player name alone doesn’t show what happened."),
     "3b": ("Be Kind Rule", "Check for a personal attack. Leave criticism of the game up."),
     "3a": ("Harassment", "Check the surrounding replies for targeted harassment."),
     "7": ("Duplicate topics", "Check the earlier thread. Keep posts that add new information."),
@@ -38,7 +42,20 @@ def creation_context(text):
         r"(?:new )?(?:tool|app|calculator|planner|website|extension|overlay)|my (?:tool|app|website))\b", text))
 
 
+def hold_warning(p):
+    if p.kind!="submission":
+        return ""
+    if p.held_by and any(re.search(r"(?i)u/reddit: remove(?:link|d)? .*?\(ban evasion\)",line)
+                         for line in p.action_log):
+        return "Reddit flagged possible ban evasion. Check the account history before restoring the post."
+    if not p.author or p.author=="[deleted]":
+        return "The author is unavailable. Check whether the post still exists before taking action."
+    return ""
+
+
 def rule_hint(p):
+    if hold_warning(p):
+        return None
     if p.kind=="submission" and p.advice:
         return p.advice["rule"] if p.advice.get("rule") in RULES and not disputed(p) else None
     text=p.title+" "+(p.snippet or "") if p.kind=="submission" else p.snippet or ""
@@ -85,6 +102,8 @@ def matching_reason(reason_set,kind,key,advice=None):
     def matches(title):
         title=title.strip().casefold()
         expected=RULES[key][0].casefold()
+        if key=="3b" and (advice or {}).get("variant")=="accusation":
+            return title=="be kind (accusation)"
         if key=="3b" and (advice or {}).get("variant")=="inflammatory":
             return title=="be kind (inflammatory)"
         if key=="8a":
@@ -98,8 +117,20 @@ def matching_reason(reason_set,kind,key,advice=None):
              matches(r.title) and r.text.strip()]
     return choices[0] if len(choices)==1 else None
 
+def suggests_removal(p):
+    advice=p.advice or {}
+    if not rule_hint(p) or p.handled or busy(p):
+        return False
+    if len(reasons(p))>1 and not (advice.get("variant")=="identity_only" and advice.get("image_reviewed") and advice.get("context_checked")):
+        return False
+    return (advice.get("action")=="remove" or advice.get("recommendation")=="remove"
+            or (advice.get("variant")=="accusation" and bool(advice.get("quote"))))
+
+
 def review_guidance(p):
     """Give a concrete next check without treating a report as proof."""
+    if warning:=hold_warning(p):
+        return warning
     if disputed(p):
         if p.held_by or p.removed:
             return "Check the disputed claim against the discussion before deciding whether to restore it."
@@ -108,18 +139,20 @@ def review_guidance(p):
         if not p.advice.get("why"):
             return "No verified recommendation. Check the post against the rules before deciding."
         key = rule_hint(p)
-        if key and p.advice["action"]=="remove":
-            label=f"Suggest removing under Rule {key}"
-        elif p.advice["action"]=="approve":
-            label="Suggest approving"
+        if suggests_removal(p):
+            label=f"Remove under Rule {key}"
+            if key=="8a":
+                label+=" and redirect to the Questions Thread"
+        elif p.advice["action"]=="approve" or p.advice.get("recommendation")=="approve":
+            label="Approve"
         else:
-            label=f"Check Rule {key}" if key else "Review needed"
+            label=f"Rule {key}" if key else "Review needed"
         from discord.utils import escape_markdown
         quote=p.advice.get("quote")
         detail="\n> "+escape_markdown(quote,ignore_links=False) if quote else ""
         return label + " · " + p.advice["why"] + detail
     if len(reasons(p)) > 1:
-        return "Reports cite different issues. Check the content against each reason before deciding. No rule preselected."
+        return ""
     key = rule_hint(p)
     if not key and any("ai-generated content" in r for r in reasons(p)):
         return "No clear sign of a tool release or AI creation in the text. Check any media. Approve if there’s no violation."
@@ -144,5 +177,5 @@ def review_guidance(p):
     if p.review_reason and "Check the filter in the audit log" not in p.review_reason:
         return p.review_reason
     if p.held_by:
-        return "Check the hold below. Approve if the filter caught a legitimate contribution."
+        return ""
     return "Review the reported text in context. Approve if the report doesn’t apply."

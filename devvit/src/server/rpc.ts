@@ -61,6 +61,7 @@ export type CommentLike = {
 }
 type ListingLike<T> = {get(count: number): Promise<T[]>}
 export type RedditLike = {
+  getCommentsByUser?(args:{username:string;sort:'new';limit:number;pageSize:number}): ListingLike<CommentLike>
   getPostsByUser?(args:{username:string;sort:'new';limit:number;pageSize:number}): ListingLike<PostLike>
   getPostById(id: `t3_${string}`): Promise<PostLike>
   getCommentById(id: `t1_${string}`): Promise<CommentLike>
@@ -125,7 +126,7 @@ const secs = (d: Date) => d.getTime() / 1000
 // The Reddit mod permission each action needs.
 const NEEDS: Record<string, string> = {
   approve: 'posts', remove: 'posts', lock: 'posts', ignoreReports: 'posts', reply: 'posts', ban: 'access', modmail: 'mail',
-  feedbackRequest: 'wiki', mailNote: 'mail', mailList: 'mail', mailOpen: 'mail', mailReply: 'mail', mailResolve: 'mail', mailUnban: 'mail', repostRisk: 'posts',
+  feedbackRequest: 'wiki', mailFollowup: 'mail', mailReopen: 'mail', mailNote: 'mail', mailList: 'mail', mailOpen: 'mail', mailReply: 'mail', mailResolve: 'mail', mailUnban: 'mail', repostRisk: 'posts',
 }
 
 // Where the app that keeps the feedback megathread looks for requests. It answers on
@@ -223,6 +224,8 @@ export async function handleRpc(body: unknown, reddit: RedditLike, subreddit: st
     case 'mailList':
     case 'mailOpen':
     case 'mailReply':
+    case 'mailFollowup':
+    case 'mailReopen':
     case 'mailNote':
     case 'mailUnban':
     case 'mailResolve': {

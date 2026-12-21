@@ -6,6 +6,7 @@ import pytest
 
 from reddit_mod_from_discord.discord_ui import mail_advice as m
 from reddit_mod_from_discord.store import BotStore
+from reddit_mod_from_discord.discord_ui.post_advice import FIRST_GAME, SECOND_GAME
 
 
 def sample():
@@ -347,7 +348,7 @@ def test_keep_request_and_last_answer_when_there_are_many_updates():
 def test_support_redirect_groups_two_versions_without_merging_items():
     from reddit_mod_from_discord.discord_ui.mail_cards import inbox_embed,binding
     t=sample()
-    t["community"]="pathofexile2"
+    t["community"]=SECOND_GAME
     t["messages"][0]["text"]="I tried the guide. "+"My connection drops. "*35+"Where can I ask other players?"
     t["context"]=[dict(id="t3_"+key,linked=False,status="removed",label="Network problems",excerpt=key,
                        filter="[Warning] Network issues: lag",restorable=True) for key in ["first","second"]]
@@ -358,7 +359,7 @@ def test_support_redirect_groups_two_versions_without_merging_items():
     assert plan.close and not plan.post and plan.draft.startswith("Hey!")
     assert "Questions Thread" in plan.draft and "pathofexile2.com/support" in plan.draft
     assert "guide" not in plan.draft
-    e,_=inbox_embed("pathofexile2",t,None,plan)
+    e,_=inbox_embed(SECOND_GAME,t,None,plan)
     assert "Where can I ask" in e.description and "I tried the guide" in e.description
     assert "redd.it/first" in e.fields[0].value and "redd.it/second" in e.fields[0].value
     assert "both removed" in e.fields[0].name
@@ -372,3 +373,97 @@ def test_support_redirect_groups_two_versions_without_merging_items():
     assert m.choose(t,response(),dict(checks,network_help=.01)).post=="t3_first"
     t["context"][0]["differentAuthor"]=True
     assert "network_help" not in m.evidence(t,[])["allowed"]
+
+
+def test_appeal_challenging_scope_is_not_a_ban_notice_lookup():
+    t = sample()
+    t.update(subject="Permanent ban", context=[],
+             appealInfo=dict(banned=True, permanent=True,
+                             reason="Rule 3. Past bans on related subreddits. Examples of comments: private_detail"),
+             messages=[dict(mod=False, text="Can someone review the reason? My complaint was about gameplay.")])
+    assert m.clear_outcome(t) is None
+    signals = m.evidence(t, [])
+    assert signals["ban_state"]["conduct"] and signals["ban_state"]["related_history"]
+    assert "private_detail" not in str(signals)
+    fallback = m.plan_for(t)
+    assert "Rule 3" in fallback.why and "length" in fallback.why
+    assert not fallback.close and not fallback.draft
+    t["appealInfo"]["permanent"] = False
+    assert m.clear_outcome(t) is None
+
+
+def test_paired_inboxes_share_capacity_without_starving_the_quieter_sub(tmp_path):
+    async def run():
+        store=BotStore(str(tmp_path/"pair.db"))
+        await store.connect()
+        try:
+            a,b=FIRST_GAME,SECOND_GAME
+            for _ in range(5):
+                assert await store.reserve_advice(b,5)
+            assert not await store.reserve_advice(b,5)
+            for _ in range(4):
+                assert await store.reserve_advice(b,5,partner=a)
+            assert not await store.reserve_advice(b,5,partner=a)
+            assert await store.reserve_advice("post:"+b,1)
+            assert sum(await asyncio.gather(*(store.reserve_advice(a,5,partner=b) for _ in range(4))))==1
+            await store.close()
+            await store.connect()
+            assert not await store.reserve_advice(a,5,partner=b)
+        finally:
+            await store.close()
+    asyncio.run(run())
+
+
+def test_exhausted_inbox_has_an_honest_fallback(monkeypatch):
+    monkeypatch.setenv("MAIL_ADVICE_SETUPS",f"{FIRST_GAME},{SECOND_GAME}")
+    monkeypatch.setenv("MAIL_ADVICE_KEY","unused")
+    store=Obj(reserve_advice=AsyncMock(return_value=False))
+    rt=Obj(setup_id=SECOND_GAME,reddit=Obj(_call=AsyncMock()))
+    t=dict(canReply=True,context=[],messages=[dict(mod=True,text="How can we help?"),
+                                                 dict(mod=False,text="How does this work?")])
+    plan=asyncio.run(m.recommend(rt,store,t,live=True))
+    store.reserve_advice.assert_awaited_once_with(SECOND_GAME,partner=FIRST_GAME)
+    rt.reddit._call.assert_not_awaited()
+    assert "Daily draft limit" in plan.why and not plan.draft and not plan.post
+
+
+def test_replay_cannot_use_live_inbox_reservations(monkeypatch):
+    monkeypatch.setenv("MAIL_ADVICE_SETUPS","sample")
+    monkeypatch.setenv("MAIL_ADVICE_KEY","unused")
+    store=Obj(reserve_advice=AsyncMock(return_value=False))
+    rt=Obj(setup_id="sample",reddit=Obj(_call=AsyncMock()))
+    asyncio.run(m.recommend(rt,store,sample()))
+    store.reserve_advice.assert_awaited_once_with("replay:sample",limit=30)
+    rt.reddit._call.assert_not_awaited()
+
+
+def test_numbered_community_rules_reach_both_readers():
+    rules=[dict(short_name="Gardening"),dict(short_name="Recipes")]
+    assert m.evidence(sample(),rules)["rules"][1].startswith("Rule 2. Recipes")
+
+
+def test_withdrawal_does_not_invite_another_denial(monkeypatch):
+    import json
+    t=dict(sample(),context=[],single=False,appealInfo=dict(banned=True,permanent=True),
+           messages=[dict(mod=False,text="May I appeal?"),
+                     dict(mod=True,text="We declined based on your recent reply."),
+                     dict(mod=False,text="Did you read what they were defending?"),
+                     dict(mod=False,text="Forget it. I'm withdrawing the appeal.")])
+    async def request(session,method,payload):
+        if method=="chat/completions":
+            proposal=dict(action="answer",why="They withdrew.",reply="The decision stands.")
+            return dict(choices=[dict(finish_reason="stop",message=dict(content=json.dumps(proposal)))])
+        return dict(answers=[dict(name=q["name"],type="predicate",
+                    probability=.01 if q["name"] in ("outstanding","pushback") else .98) for q in payload["questions"]])
+    monkeypatch.setattr(m,"request",request)
+    proposal,checks=asyncio.run(m.assess("unused",m.evidence(t,[])))
+    plan=m.choose(t,proposal,checks)
+    assert plan.archive_first and not plan.draft and not plan.overturn and "quote" in plan.why
+    assert "quote" not in m.choose(t,proposal,dict(checks,disputed_context=.01)).why
+    assert "prejudice" in m.choose(t,proposal,dict(checks,pushback=.97)).why
+    assert not m.choose(t,proposal,dict(checks,outstanding=.95)).archive_first
+    for change in (dict(outstanding=.91),dict(withdrawn=.35)):
+        check=dict(checks,acknowledged=.1,**change)
+        assert not m.choose(t,proposal,check).archive_first
+    t["messages"][-1]["text"]+=" Can you still check the other removal?"
+    assert not m.choose(t,proposal,checks).archive_first

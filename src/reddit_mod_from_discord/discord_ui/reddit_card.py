@@ -332,14 +332,9 @@ def _render_comment(payload: ReportViewPayload) -> bytes:
 
 
 def _render_submission(payload: ReportViewPayload) -> bytes:
-    """A reported post is not "posted by X: text" the way a comment reply
-    reads - the whole post is the reported thing, so it gets Discord's own
-    native Reddit-link-embed shape instead of the comment card's avatar
-    treatment: subreddit line outside, then title / body-or-link / a small
-    stats row, all together inside one REPORTED POST box."""
+    """The searchable post title is above this body preview in Discord."""
     f_sub = _font("semibold", 13)
     f_flag = _font("bold", 12)
-    f_title = _font("extrabold", 22)
     f_body = _font("medium", 16)
     f_stats = _font("regular", 13)
 
@@ -348,8 +343,6 @@ def _render_submission(payload: ReportViewPayload) -> bytes:
 
     box_pad = _s(18)
     inner_w = _WIDTH - 2 * _PAD - 2 * box_pad
-
-    title_lines = _wrap(measure, payload.title or "(no title)", f_title, inner_w)
 
     # The post's own content: its text body if it's a self post, or the
     # link and domain it points to if it's a link post. Comes straight off
@@ -377,8 +370,6 @@ def _render_submission(payload: ReportViewPayload) -> bytes:
     y += max(f_sub.size, f_flag.size) + _s(8)  # subreddit + "REPORTED POST", one line
 
     box_h = box_pad
-    box_h += len(title_lines) * (f_title.size + _s(4))
-    box_h += _s(10)
     if body_lines:
         box_h += len(body_lines) * (f_body.size + _s(6))
         box_h += _s(4)
@@ -419,10 +410,6 @@ def _render_submission(payload: ReportViewPayload) -> bytes:
     draw.text((text_x, ty), stats, font=f_stats, fill=_MUTED)
 
     ty += f_stats.size + _s(10)
-    for line in title_lines:
-        draw.text((text_x, ty), line, font=f_title, fill=_INK)
-        ty += f_title.size + _s(4)
-    ty += _s(10)
 
     if body_lines:
         for line in body_lines:

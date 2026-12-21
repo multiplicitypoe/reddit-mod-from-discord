@@ -1,4 +1,4 @@
-import {mailSignals} from './mail.ts'
+import {appealCommunities,mailSignals} from './mail.ts'
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {handleRpc, type RedditLike} from './rpc.ts'
@@ -132,12 +132,26 @@ test('approval requires both permissions, a stable post and no repost',async()=>
   const post={id:'t3_xyz',subredditName:'ExampleSub',authorName:thread.participant.name,
     removedByCategory:'moderator',title:'Example tip',body:'An example',createdAt:new Date(),
     numberOfReports:0,userReportReasons:[],modReports:[],approved:false,approve:async()=>{post.approved=true}}
-  let recent:unknown[]=[{...post,id:'t3_duplicate'}]
-  Object.assign(api,{getPostById:async()=>post,getPostsByUser:()=>({get:async()=>recent})})
-  const {revision}=await run('mailOpen') as {revision:string}
+  let copy={...post,id:'t3_duplicate',removedByCategory:'',body:'A revised example'}
+  let recent:unknown[]=[copy]
+  Object.assign(api,{getPostById:async(id:string)=>id===post.id?post:copy,getPostsByUser:()=>({get:async()=>recent})})
+  const open=async()=>await run('mailOpen') as {revision:string;context:{restoreBlock?:string;replacement?:string;restorable?:boolean}[]}
+  const original=await open()
+  assert.equal(original.context[0]!.restoreBlock,'duplicate')
+  assert.equal(original.context[0]!.replacement,copy.id)
+  assert.ok(!original.context[0]!.restorable)
+  copy={...copy,removedByCategory:'moderator'}
+  assert.ok(!(await open()).context[0]!.replacement)
+  let revision=original.revision
   const go=()=>run('mailResolve',{revision,post:post.id,close:false,body:undefined})
   await assert.rejects(go())
   both()
+  await assert.rejects(go())
+  recent=[]
+  await assert.rejects(go())
+  revision=(await open()).revision
+  assert.notEqual(revision,original.revision)
+  recent=[copy]
   await assert.rejects(go())
   recent=[]
   post.numberOfReports=1
@@ -420,4 +434,150 @@ test('moderator discussion stays internal after a reply and keeps close availabl
   thread.state='Archived'
   await assert.rejects(run('mailNote',{...args,revision:latest.revision}))
   assert.deepEqual(sent,[{conversationId:'abc',body:'Discuss',isAuthorHidden:false,isInternal:true}])
+})
+
+test('prior evidence belongs to the participant, never a private decision or a member claim',async()=>{
+  const {priorNotices,citedComments}=await import('./appealHistory.ts')
+  const participant={name:'Guest_Example'}
+  const thread={participant,id:'xyz',lastUserUpdate:'2026-02-02'}
+  const path='https://www.reddit.com/r/ExampleSub/comments/abc/topic/def/'
+  const data={...participant,banStatus:{isBanned:true},recentConvos:{a:{id:'a',subject:'Temporarily banned from ExampleSub'}},
+    recentComments:{t1_def:{permalink:path,comment:'Those garden gloves are a bit too small.'}}}
+  const first={author:{isMod:true},date:'2025-01-01',body:'You have been banned from participating in ExampleSub for 3 days because [your comment]('+path+')'}
+  const end={author:{isMod:true},date:'2025-01-02',body:'You don’t deserve a ban. We’ve unbanned you!'}
+  const run=(change={},over={})=>priorNotices({getConversation:async({markRead}:{markRead:boolean})=>{
+    assert.equal(markRead,false)
+    return {conversation:{id:'a',participant,isAuto:true,owner:{displayName:'ExampleSub'},conversationType:'sr_user',
+      messages:{first,end:{...end,...change}},...over}}
+  }} as unknown as Parameters<typeof priorNotices>[0],'ExampleSub',thread as Parameters<typeof priorNotices>[2],
+    data as unknown as Parameters<typeof priorNotices>[3])
+  assert.deepEqual(await run(),[{id:'a',duration:'3d',date:'2025-01-01',target:'t1_def',unban:true,reversed:true}])
+  for (const ch of [{isInternal:true},{author:{isMod:false}},{body:'> We have unbanned you.'},{body:'We have not unbanned you.'}])
+    assert.equal((await run(ch))[0]?.unban,false)
+  for (const ch of [{participant:{name:'other'}},{owner:{displayName:'elsewhere'}},{isAuto:false}])
+    assert.deepEqual(await run({},ch),[])
+  assert.deepEqual(citedComments(data as unknown as Parameters<typeof citedComments>[0],'ExampleSub','"Those garden gloves are a bit too small."'),['t1_def'])
+})
+
+test('show the actual moderator on public replies within the mod inbox only',async()=>{
+  const {run,thread}=harness()
+  Object.assign(thread.messages.one,{isInternal:false,author:{isMod:true,name:'Mod_Example'}})
+  const result=await run('mailOpen') as {messages:{moderator?:string}[]}
+  assert.deepEqual(result.messages.map(m=>m.moderator),['Mod_Example',undefined])
+})
+
+test('a notice pointer must resolve to an automatic notice for that member, including when archived',async()=>{
+  const {thread,run}=harness()
+  Object.assign(thread,{isAuto:true,state:'Archived',messages:{one:{date:'2020-01-01',author:{isMod:true},body:'You have been banned from participating in ExampleSub for 5 days.'}}})
+  const result=await run('mailOpen',{noticeFor:'guest_example'}) as {notice:{duration:string}}
+  assert.equal(result.notice.duration,'5d')
+  await assert.rejects(run('mailOpen',{noticeFor:'other'}))
+  await assert.rejects(run('mailOpen',{id:'def',noticeFor:'guest_example'}))
+  await assert.rejects(run('mailOpen',{noticeFor:'guest_example',actingMod:''}))
+})
+
+test('attribute by role when the message was sent, including former moderators',async()=>{
+  const {thread,run}=harness()
+  Object.assign(thread.messages.one,{isInternal:false,participatingAs:'moderator',author:{name:'FormerMod',isMod:false}})
+  const result=await run('mailOpen') as {messages:{mod:boolean;moderator?:string}[]}
+  assert.equal(result.messages[0]?.moderator,'FormerMod')
+  assert.equal(result.messages[0]?.mod,true)
+})
+
+test('reopen alone rotates claims, rejects stale forms and preserves a fresh reply', async()=>{
+  const {thread,api,sent,revoke}=harness()
+  const used=new Set<string>(['mail-reply:abc:two'])
+  let generation=''
+  const claim=Object.assign(async (k:string)=>{if(used.has(k)) return false; used.add(k);return true},{
+    generation:async()=>generation,rotate:async()=>{generation='second'}
+  })
+  let opens=0
+  Object.assign(api.modMail,{unarchiveConversation:async (id:string)=>{
+    assert.equal(id,'abc');opens++;thread.state='InProgress';return {conversation:thread}
+  }})
+  const run=(op:string,extra={})=>handleRpc({op,args:{id:'abc',actingMod:'Mod_Example',subreddit:'examplesub',
+    event:'two',revision:'today/2/two',...extra}},api as unknown as RedditLike,'examplesub',undefined,claim)
+  await assert.rejects(run('mailReopen'))
+  thread.state='Archived'
+  for(const bad of [{body:'hi'},{event:'older'},{revision:'stale'},{id:'def'},{note:'x'},{post:'t3_foo'}])
+    await assert.rejects(run('mailReopen',bad))
+  assert.equal(opens,0)
+  assert.deepEqual(await run('mailReopen'),{reopened:true})
+  assert.equal(sent.length,0)
+  await assert.rejects(run('mailReopen'))
+  await assert.rejects(run('mailReply',{body:'expired'}))
+  const fresh=await run('mailOpen') as {revision:string}
+  assert.equal(fresh.revision,'today/2/two/session:second')
+  assert.deepEqual(await run('mailReply',{revision:fresh.revision,body:'Fresh'}),{sent:true})
+  assert.equal(sent.length,1)
+  thread.state='Archived'
+  revoke()
+  await assert.rejects(run('mailReopen',{revision:fresh.revision}))
+  assert.equal(opens,1)
+})
+
+test('waiting follow-up is explicit, current, repliable, scoped, and sent once',async()=>{
+  const {thread,run,sent}=harness()
+  await assert.rejects(run('mailFollowup',{event:'two'}))
+  Object.assign(thread.messages,{three:{id:'three',date:'3',isInternal:false,author:{isMod:true},body:'Earlier'}})
+  thread.numMessages=3
+  const args={event:'two',revision:'today/3/three'}
+  await assert.rejects(run('mailReply',args))
+  for (const extra of [{revision:'stale'},{event:'first'},{post:'t3_foo'},{close:true},{note:'secret'},{body:'shadowban'},{body:''}])
+    await assert.rejects(run('mailFollowup',{...args,...extra}))
+  thread.isRepliable=false
+  await assert.rejects(run('mailFollowup',args))
+  thread.isRepliable=true
+  const tries=await Promise.allSettled([run('mailFollowup',args),run('mailFollowup',args)])
+  assert.equal(tries.filter(x=>x.status==='fulfilled').length,1)
+  assert.deepEqual(sent,[{conversationId:'abc',body:'Thanks',isAuthorHidden:true,isInternal:false}])
+})
+
+test('conduct review binds comments to the current appeal, same ban and subsequent activity elsewhere',async()=>{
+  const {api,thread,run,sent}=harness()
+  thread.owner.displayName=appealCommunities[0]!.toUpperCase()
+  thread.state='Appeals'
+  const sub={subreddit:appealCommunities[0]!}
+  const member=thread.participant.name
+  const user={name:member,banStatus:{isBanned:true,isPermanent:true},muteStatus:{isMuted:false}}
+  Object.assign(api.modMail,{getConversation:async()=>({conversation:thread,user})})
+  const ban={username:member,date:new Date('2020-01-01')}
+  const comment={id:'t1_a',postId:'t3_z',authorName:member,subredditName:'other',body:'Example reply',createdAt:new Date('2022-01-01')}
+  Object.assign(api,{getBannedUsers:()=>({get:async()=>[ban]}),
+    getModerationLog:()=>({get:async()=>[]}),getCommentsByUser:()=>({get:async()=>[
+      {...comment,id:'t1_b',authorName:'SomeoneElse'}, {...comment,id:'t1_c',subredditName:appealCommunities[1]!.toUpperCase()},
+      {...comment,id:'t1_d',removed:true},{...comment,id:'t1_e',createdAt:new Date('2019-01-01')},
+      comment,comment]})})
+  const read=(args:object)=>handleRpc({op:'mailOpen',args:{actingMod:'Mod_Example',id:'abc',...sub,...args}},
+    api as unknown as RedditLike,appealCommunities[0]!)
+  const {revision,banKey}=await read({}) as {revision:string;banKey:string}
+  const request={revision,banKey,conduct:true}
+  const result=await read(request) as {comments:unknown[]}
+  assert.deepEqual(result.comments,[{path:'/comments/z/_/a/',date:'2022-01-01',body:'Example reply',cut:false}])
+  const parent={...comment,id:'t1_parent',authorName:'Another',body:'I disagree.',parentId:'t3_z'}
+  const post={id:'t3_z',subredditName:'other',title:'A discussion',body:'An idea'}
+  Object.assign(comment,{parentId:parent.id})
+  Object.assign(api,{getCommentById:async()=>parent,getPostById:async()=>post})
+  const cite={...request,cite:'/comments/z/_/a/'}
+  const context=async()=>(await read(cite) as {context:unknown}).context
+  assert.deepEqual(await context(),{title:post.title,text:post.body,parents:[{byMember:false,text:parent.body}]})
+  await assert.rejects(read({...cite,cite:'/comments/z/_/b/'}))
+  await assert.rejects(read({...cite,revision:'stale'}))
+  parent.parentId=parent.id
+  assert.equal(await context(),null)
+  parent.parentId=post.id
+  parent.postId='t3_different'
+  assert.equal(await context(),null)
+  parent.postId=post.id
+  parent.body='[removed]'
+  assert.equal(await context(),null)
+  Object.assign(comment,{parentId:post.id})
+  assert.deepEqual(await context(),{title:post.title,text:post.body,parents:[]})
+  Object.assign(post,{nsfw:true})
+  assert.equal(await context(),null)
+  await assert.rejects(read({...request,revision:'old'}))
+  await assert.rejects(read({...request,banKey:'stale'}))
+  user.banStatus.isPermanent=false
+  await assert.rejects(read(request))
+  assert.equal(sent.length,0)
 })

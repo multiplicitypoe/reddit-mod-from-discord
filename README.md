@@ -2,6 +2,8 @@
 
 A Discord bot that lets a mod team moderate a subreddit without leaving Discord. Each reported post or comment shows up in the mod channel as one message, with the content, the report reasons, and buttons. Pressing a button takes the action on Reddit and updates the message to show who did it.
 
+[Working on modmail? Start with the code map and offline tests.](MODMAIL.md)
+
 From the message, a mod can:
 
 - Approve, remove, mark as spam, or lock the item.
@@ -132,7 +134,7 @@ Set `discord_mail_channel_id` for each community to a private text channel acces
 
 The private channel shows the latest message, links to possible matches and explains any recommendation. Check the match before deciding. **Approve only** restores the post and leaves the conversation open. A match that needs manual review skips that shortcut. **Approve + reply + close** opens an editable draft. On submit, the bot checks both permissions, approves the post and verifies approval before replying. **Close only** archives in one tap after checking that the conversation is current. It sends no reply. **Reply + close** opens an editable form and archives after confirming the reply. Neither changes a ban. **Reply** opens the displayed draft for editing. **Custom reply** starts empty when there’s no independent draft. A reply that promises to restore a post only appears in the approval form. Submitting sends the message as the mod team.
 
-The original card keeps the subject, member, question, actual reply and outcome. **Conversation** expands the history on the shared card, including after an archive. Use **Earlier**, **Later** and **Hide history** to navigate. After a follow-up, the earlier card links to the latest exchange. Closing the conversation keeps the previous reply and the member’s follow-up together. Successful actions on a card use that card for confirmation. Errors and slash-command results stay private. Tap the subject to open the original Reddit conversation. When the message count exceeds the visible history the card warns that some messages may be hidden. Internal notes stay on Reddit. Replies check the acting moderator and the conversation again before sending.
+Each inbox entry opens a Discord thread for one Reddit conversation. A follow-up brings the same thread back to the inbox. Closing archives the thread. **Private note** writes a mods-only message to Reddit. Check the panel footer to see whether ordinary thread messages stay in Discord or are mirrored as private notes. Only explicit replies go to the member. The bot checks the acting moderator and conversation again before sending.
 
 The linked server owner must have a moderator role and Reddit mail permission for background reads. Keep channel visibility limited to configured moderator roles, linked moderators and the relay bot. The relay checks explicit grants before posting. If a second moderation bot already has an explicit member grant, list its ID in `DISCORD_MAIL_BOT_VIEWERS` (comma separated). The relay checks that it is a bot. This grants no permissions. Server administrators can always see private channels. A burst of messages updates one card. A check every ten minutes catches missed alerts and direct replies to recent mail.
 
@@ -140,11 +142,13 @@ The relay stores IDs, revision and any canned suggestion for up to 30 days. The 
 
 ### Inbox recommendations
 
-Enable per setup with `MAIL_ADVICE_SETUPS` (comma separated setup IDs) and `MAIL_ADVICE_KEY` in the private runtime environment. Without both settings, cards use local evidence only. Each enabled setup has a daily budget of 50 assessments, including failed attempts. An assessment uses two calls. GPT-6 Luna drafts a reply and recommends a next step. Decisions checks supporting evidence, the wording and whether the exchange can be closed. Confidence is a signal for the moderator, not a measured success rate.
+Enable per setup with `MAIL_ADVICE_SETUPS` (comma separated setup IDs) and `MAIL_ADVICE_KEY` in the private runtime environment. Without both settings, cards use local evidence only. Each enabled setup has a daily budget of 50 assessments, including failed attempts. When both PoE inboxes are enabled they share 100 assessments per UTC day, with 10 reserved for each inbox. Offline mail replays have their own 30 checks per setup per day and share the same project spending cap. An assessment uses a draft and an independent check, with an optional follow-up rewrite. GPT-6 Luna drafts a reply and recommends a next step. Decisions checks supporting evidence, the wording and whether the exchange can be closed. Confidence is a signal for the moderator, not a measured success rate.
 
 This sends the community rules, member-visible conversation excerpts, relevant item text and filter context to OpenAI. The relay strips common identifiers, contact details and links. Free text can still contain personal information. Internal notes stay out. The relay logs request IDs, token usage and result labels. Only the draft, revision, routing IDs and a decision binding are retained with the card.
 
 A disputed approval gets neutral manual controls and a conditional draft. The model never gets to choose a post ID. A single eligible AutoModerator removal, the correct member and the same live revision are required. A changed removal history invalidates the action. A moderator must submit any generated reply. Automatic routine replies run separately and use fixed wording.
+
+The inbox opens the latest member turn in the case thread. The recommendation, source links and editable draft follow it. Earlier direct Reddit links can supply context for review, including the parent of a cited comment. A link alone can never authorize an approval. If the linked post was deleted, the team’s reference can still explain the exchange. The bot does not recover its text.
 
 When a member links an AutoModerator notice, the card checks the parent comment against the member and community. Lock questions include recent locked posts. Set `MAIL_AUTOMATIC_LOCK_ACCOUNTS` to the comma-separated names of bots that lock discussions after multiple participants have comments removed. Other locks get no assumed explanation.
 

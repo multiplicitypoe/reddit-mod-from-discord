@@ -1,12 +1,13 @@
+import {repostRisk} from './repostRisk.ts'
 import {createHash} from 'node:crypto'
 import type {ConversationUserData} from '@devvit/reddit'
 import type {CommentLike, PostLike, RedditLike} from './rpc.ts'
 
 export type Lookup = (id: string) => Promise<PostLike | CommentLike>
-type Item = {id: string; linked: boolean; differentAuthor?:boolean; label: string; status: string; excerpt?:string; path?:string; restorable?:boolean; notice?:string; noticePath?:string; edited?:boolean; contentHash?:string}
+type Item = {restoreBlock?:'duplicate'|'frequent'|'unavailable'; replacement?:string; match?:string; id: string; linked: boolean; differentAuthor?:boolean; label: string; status: string; excerpt?:string; path?:string; restorable?:boolean; notice?:string; noticePath?:string; edited?:boolean; contentHash?:string}
 
 // Parse only canonical permalinks. Never follow a URL supplied in modmail.
-function fromLink(link: string, sub: string): string | undefined {
+export function fromLink(link: string, sub: string): string | undefined {
   let url: URL
   try { url = new URL(link, 'https://www.reddit.com') } catch { return }
   if (!['https:', 'http:'].includes(url.protocol)) return
@@ -56,6 +57,7 @@ export async function mailContext(
       }
     } catch { /* The inbox's local history can still supply the post. */ }
   }
+  let candidate:PostLike|undefined
   const results: Item[] = []
   for (const id of Array.from(ids).slice(0,linked ? 2 : 6)) {
     if (results.length===2) break
@@ -92,10 +94,23 @@ export async function mailContext(
       if (differentAuthor) detail.differentAuthor=true
       if (!differentAuthor && (!linked || (ids.size===1 && links.every(x=>fromLink(x.replace(/[.,!]+$/, ''),sub)))) && ('title' in item ? canRestore(item) :
           linked && canRestoreComment(item) && detail.path)) detail.restorable=true
+      if (detail.restorable && 'title' in item) candidate=item
       results.push(detail)
     } catch {
       // Missing content must never block reading the conversation.
     }
+  }
+  // Include the preflight in the revision so a new repost also invalidates old drafts.
+  const one=results.length===1 && results[0]
+  if (one && candidate && reddit) {
+    try {
+      const info=await repostRisk(reddit,candidate)
+      if (info.duplicate || info.frequent) {
+        one.restoreBlock=info.duplicate?'duplicate':'frequent'
+        if (info.replacement && info.match) {one.replacement=info.replacement;one.match=info.match}
+      }
+    } catch { one.restoreBlock='unavailable' }
+    if (one.restoreBlock) delete one.restorable
   }
   return results
 }

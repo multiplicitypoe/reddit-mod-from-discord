@@ -113,6 +113,37 @@ def _comment_reason(state, post, now):
     return lead + "Read this reply against the report below. Approve if it's on topic and follows the rules, otherwise choose Remove + reason."
 
 
+def awaiting_retries(item, state, now):
+    # Devvit first sees new holds at 3–8 minutes and retries twice, five
+    # minutes apart. Only give that last pass time on quiet initial holds.
+    stamp, label, busy, signal = item
+    return (not busy and not signal and label != "Reported"
+            and stamp > now - 20 * 60
+            and state.get("removed_by_category") in _HELD
+            and state.get("num_reports") == 0
+            and not state.get("user_reports") and not state.get("mod_reports")
+            and state.get("num_comments") == 0 and (state.get("score") or 0) <= 1)
+
+
+async def still_pending(api, payload):
+    """Analysis may take seconds. Never post an obsolete hold from that snapshot."""
+    try:
+        state = await api.review_state(payload.fullname)
+        if state.get("name") != payload.fullname or "approved" not in state:
+            return True
+        if not _describe((0, "Filtered", False, ""), state):
+            return False
+        current = api.review_item(state)
+        # A changed hold remains eligible on the next poll. Don't save a
+        # delivery id until a card for the new evidence actually exists.
+        return all(getattr(current, k) == getattr(payload, k) for k in (
+            "author", "subreddit", "title", "snippet", "link_url", "media_url",
+            "removed_by_category", "num_reports", "user_reports", "mod_reports"))
+    except Exception:
+        log.warning("Could not recheck hold before delivery")
+        return True
+
+
 async def review_alerts(runtime, store, now, reports=()):
     """At most two new cards per scheduled poll. Already posted items refresh
     through the normal view store, including across restarts."""
@@ -127,7 +158,7 @@ async def review_alerts(runtime, store, now, reports=()):
                 if isinstance(r, dict) and isinstance(r.get("id"), str)}
     # Give priority to actual queue entries over log-only leads. Recent log
     # entries include posts that were permanently removed or already approved.
-    order = sorted(items, key=lambda k: (not items[k][2], k not in priority, -items[k][0]))
+    order = sorted(items, key=lambda k: (not items[k][2], k not in priority, items[k][0] > now - 1200, -items[k][0]))
     leads = [key for key in order if key not in priority and not items[key][2]]
     cursor = getattr(runtime, "review_cursor", 0) % max(1,len(leads))
     runtime.review_cursor = cursor + 4
@@ -156,6 +187,8 @@ async def review_alerts(runtime, store, now, reports=()):
             label = _describe(item, state)
             # Reddit's spam removals have the same category as filter holds.
             if not label or (state.get("removed_by_category") == "reddit" and key not in priority):
+                continue
+            if awaiting_retries(item, state, now):
                 continue
             detail = _REASONS[label]
             if item[2] and not item[3]:

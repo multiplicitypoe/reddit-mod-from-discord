@@ -4,6 +4,8 @@ from __future__ import annotations
 import re
 import os
 import logging
+import time
+from .. import mail_metrics
 from typing import Any
 
 import discord
@@ -13,18 +15,23 @@ from reddit_mod_from_discord.acting import acting_discord_user
 from reddit_mod_from_discord.discord_ui.held import _ACTION
 
 DENIED = "You need the configured mod channel, a mod role and a linked Reddit account with mail permission."
-UNCERTAIN = "Couldn’t confirm delivery. Open Conversation here and check the latest message before retrying."
+UNCERTAIN = "Couldn’t confirm delivery. Check the latest message on Reddit before retrying."
 PRIVATE = dict(ephemeral=True, allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True)
 
 
-def resolve(bot, interaction, sub: str, owner: int):
+def resolve(bot, interaction, sub: str, owner: int, *, starter=None):
     member = interaction.user
     if not isinstance(member, discord.Member) or member.id != owner or not interaction.guild_id:
         return None
+    channel_id=interaction.channel_id
+    if starter and isinstance(getattr(interaction,"channel",None),discord.Thread):
+        if channel_id!=starter:
+            return None
+        channel_id=interaction.channel.parent_id
     roles = {r.id for r in member.roles}
     matches = [r for r in bot._get_runtimes_for_guild(interaction.guild_id)
                if r.settings.reddit_subreddit.casefold() == sub.casefold()
-               and interaction.channel_id and interaction.channel_id in (
+               and channel_id and channel_id in (
                    r.settings.discord_mod_channel_id, getattr(r.settings, "discord_mail_channel_id", None))
                and r.allowed_role_ids.intersection(roles) and r.settings.reddit_mod_accounts.get(owner)
                and hasattr(r.reddit, "inbox")]
@@ -175,12 +182,24 @@ async def full_thread(client, conversation):
     return thread
 
 
-async def dispatch(bot, interaction, sub: str, owner: int, *, appeals=False, conversation=None, reply=None, card_id=None):
+def saved_text(text, note=None):
+    """Ephemeral recovery on a failed or uncertain submit. No draft storage."""
+    if not text:
+        return {}
+    recovery = discord.Embed(title="Your text · copy before dismissing",
+                             description=plain(text)[:4000])
+    if note:
+        recovery.add_field(name="Private note",value=plain(note)[:1000])
+    return {"embed": recovery}
+
+
+async def dispatch(bot, interaction, sub: str, owner: int, *, appeals=False, conversation=None, reply=None, card_id=None, usage=None):
     if card_id:
         await interaction.response.defer()
     else:
         await interaction.response.defer(ephemeral=True, thinking=True)
-    runtime = resolve(bot, interaction, sub, owner)
+    room=isinstance(getattr(interaction,"channel",None),discord.Thread)
+    runtime = resolve(bot, interaction, sub, owner,starter=card_id) if room else resolve(bot, interaction, sub, owner)
     if not runtime:
         await interaction.followup.send(DENIED, **PRIVATE)
         return
@@ -192,12 +211,22 @@ async def dispatch(bot, interaction, sub: str, owner: int, *, appeals=False, con
                 await interaction.followup.send("Remove private account signals from the reply. Nothing sent.",**PRIVATE)
                 return
             if card_id:
+                if room:
+                    from .mail_cards import private_inbox
+                    parent=interaction.channel.parent
+                    if (not parent or parent.id!=runtime.settings.discord_mail_channel_id
+                            or not await private_inbox(parent,runtime,interaction.guild,bot.user.id)):
+                        await interaction.followup.send(DENIED, **PRIVATE)
+                        return
                 row = await bot.store.mail_card(runtime.setup_id,conversation)
+                if room and row and revision in bot.mail_cards.prior_revisions(runtime.setup_id,conversation,row["revision"]):
+                    revision=row["revision"]
                 if (not row or row["answered"] or row["card"]!=card_id or row["revision"]!=revision
-                        or interaction.channel_id != runtime.settings.discord_mail_channel_id):
-                    await interaction.followup.send("This card changed. Nothing sent.",**PRIVATE)
+                        or interaction.channel_id != (card_id if room else runtime.settings.discord_mail_channel_id)):
+                    await interaction.followup.send("This card changed. Nothing sent.",**saved_text(body),**PRIVATE)
                     return
-            sent = await runtime.reddit.reply_to_mail(conversation, revision, body)
+            async with mail_metrics.measure(getattr(bot,"store",None),"reply",usage):
+                sent = await runtime.reddit.reply_to_mail(conversation, revision, body)
             if sent and getattr(runtime.settings, "discord_mail_channel_id", None):
                 try:
                     updated = await bot.mail_cards.answered(runtime, interaction.guild, conversation, revision.split("/")[2],body=body)
@@ -226,7 +255,8 @@ async def dispatch(bot, interaction, sub: str, owner: int, *, appeals=False, con
         view = None
     finally:
         acting_discord_user.reset(token)
-    await interaction.followup.send(text, **({"view": view} if view else {}), **PRIVATE)
+    recovery=saved_text(reply[1]) if reply and text==UNCERTAIN else {}
+    await interaction.followup.send(text, **({"view": view} if view else {}), **recovery, **PRIVATE)
 
 
 def conversation_pages(thread):
@@ -307,6 +337,7 @@ def thread_view(bot, sub, owner, thread):
 
 class Reply(discord.ui.Modal):
     def __init__(self, bot, sub, owner, cid, revision, draft, *, card_id=None, member=None):
+        self.started = time.monotonic()
         self.card_id=card_id
         heading=f"Reply · {member}" if member else f"Send as r/{sub} mod team"
         super().__init__(title=heading[:45], timeout=300)
@@ -317,7 +348,8 @@ class Reply(discord.ui.Modal):
 
     async def on_submit(self, interaction):
         await dispatch(self.bot, interaction, self.sub, self.owner, conversation=self.cid,
-                       reply=(self.revision, self.body.value),card_id=self.card_id)
+                       reply=(self.revision, self.body.value),card_id=self.card_id,
+                       usage=mail_metrics.form_usage(self.started,self.body.default,self.body.value))
 
 
 def mail_command(bot: Any) -> app_commands.Command:

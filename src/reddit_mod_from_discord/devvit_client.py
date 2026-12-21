@@ -21,6 +21,7 @@ from typing import Any
 
 import aiohttp
 
+from reddit_mod_from_discord import mail_metrics
 from reddit_mod_from_discord.acting import acting_discord_user
 from reddit_mod_from_discord.models import ReportedItem, ThingKind
 from reddit_mod_from_discord.reddit_client import (
@@ -41,7 +42,7 @@ logger = logging.getLogger("reddit_mod_from_discord")
 REQUEST_TIMEOUT_S = 35  # Devvit server calls are cut off at 30s.
 # About 1% of calls fail on Reddit's side with a 5xx ("app invocation failed", "token validation
 # failed"). These ops are safe to repeat, so they get one retry; replies, bans and modmail don't.
-RETRYABLE_OPS = {"topicCheck", "whoami", "reports", "state", "commentExtras", "wiki", "rules", "modlog", "approve", "remove", "lock", "ignoreReports"}
+RETRYABLE_OPS = {"mailOpen", "topicCheck", "whoami", "reports", "state", "commentExtras", "wiki", "rules", "modlog", "approve", "remove", "lock", "ignoreReports"}
 RETRY_DELAY_S = 1.0
 # Calls that act on Reddit. Setups with reddit_mod_accounts send the acting mod with these.
 ACTING_OPS = {"approve", "remove", "lock", "ignoreReports", "reply", "ban", "modmail", "feedbackRequest"}
@@ -82,15 +83,15 @@ class DevvitRedditService:
         return name
 
     async def _call(self, op: str, **args: Any) -> dict[str, Any]:
-        if op in {"mailList", "mailOpen", "mailReply", "mailResolve", "mailUnban","mailNote"} or (op in ACTING_OPS and self.settings.reddit_mod_accounts):
+        if op in {"mailList", "mailOpen", "mailReply", "mailResolve", "mailUnban","mailNote","mailFollowup","mailReopen"} or (op in ACTING_OPS and self.settings.reddit_mod_accounts):
             args["actingMod"] = self._acting_mod()
         try:
             return await self._call_once(op, args)
         except DevvitApiError as err:
             # 429 means the call never ran, so even an action is safe to repeat.
-            if op in {"mailReply","mailResolve","mailUnban","mailNote"} or (err.status != 429 and (op not in RETRYABLE_OPS or err.status < 500)):
+            if op in {"mailReply","mailResolve","mailUnban","mailNote","mailFollowup","mailReopen"} or (err.status != 429 and (op not in RETRYABLE_OPS or err.status < 500)):
                 raise
-        except aiohttp.ClientError:
+        except (aiohttp.ClientError, TimeoutError):
             if op not in RETRYABLE_OPS:
                 raise
         await asyncio.sleep(RETRY_DELAY_S)
@@ -232,6 +233,12 @@ class DevvitRedditService:
             "approved": bool(raw.get("approved")),
             "num_reports": max(0, int(raw.get("num_reports") or 0)),
         }
+        if (fullname.startswith("t3_") and raw.get("name")==fullname and
+                raw.get("author")=="[deleted]" and raw.get("body")=="[deleted]" and
+                raw.get("subreddit","").casefold()==self.settings.reddit_subreddit.casefold()):
+            state["author_deleted"]=True
+            state["escalated"]=bool(raw.get("mod_reports") or (raw.get("score") or 0)>500
+                                    or (raw.get("num_comments") or 0)>100 or (raw.get("num_reports") or 0)>=5)
         if isinstance(raw.get("num_comments"), (int, float)):
             state["num_comments"] = max(0, int(raw["num_comments"]))
         return state
@@ -306,10 +313,99 @@ class DevvitRedditService:
         return await self._call("mailOpen", subreddit=self.settings.reddit_subreddit, id=conversation,
                                 **({"before": before} if before else {}))
 
+    async def _deliver(self, op, cid, revision, *, close=False, body=None, post=None):
+        result = await self._deliver_checked(op,cid,revision,close=close,body=body,post=post)
+        mail_metrics.delivery((not post or result.get("approved")) and (not body or result.get("sent"))
+                              and (not close or result.get("closed")))
+        return result
+
+    async def _deliver_checked(self, op, cid, revision, *, close, body, post):
+        """A lost response may hide a successful write. Reconcile each step on the same turn."""
+        args = dict(subreddit=self.settings.reddit_subreddit, id=cid, revision=revision)
+        if op == "mailResolve":
+            args["close"] = close
+        if body:
+            args["body"] = body
+        if post:
+            args["post"] = post
+        parts = revision.split("/")
+        confirmed = {}
+        for attempt in range(2):
+            if attempt:
+                mail_metrics.checking(retry=True)
+            failure = None
+            try:
+                result = await self._call(op, **args)
+                confirmed.update({k: True for k in ("approved","sent","closed") if result.get(k) is True})
+                if (not post or confirmed.get("approved")) and (not body or confirmed.get("sent")) and (
+                        not close or confirmed.get("closed")):
+                    return confirmed
+            except (aiohttp.ClientError, TimeoutError, DevvitApiError, json.JSONDecodeError) as exc:
+                failure = exc
+                if isinstance(exc, DevvitApiError) and exc.status < 500 and exc.status not in (409,429):
+                    raise
+                if len(parts)<3 or not parts[1].isdigit():
+                    raise
+            if len(parts)<3 or not parts[1].isdigit():
+                return confirmed
+            mail_metrics.checking()
+            await asyncio.sleep(RETRY_DELAY_S)
+            try:
+                live = await self.open_mail(cid)
+                if live.get("id") != cid or not live.get("revision"):
+                    return dict(confirmed, changed=True)
+                if post and not confirmed.get("approved"):
+                    item = await self.review_state(post)
+                    if item.get("approved") and not item.get("removed") and not item.get("removed_by_category"):
+                        confirmed["approved"] = True
+                current = live["revision"].split("/")
+                same_turn = live.get("lastMemberId") == parts[2]
+                tail = (live.get("messages") or [{}])[-1]
+                exact = (same_turn and body and len(current)>=3 and current[1]==str(int(parts[1])+1)
+                         and tail.get("mod") and not live.get("privateUpdate")
+                         and (tail.get("text") or "").strip()==body.strip())
+                if exact:
+                    confirmed["sent"] = True
+                if live.get("archived") and (exact or (not body and current[1:3]==parts[1:3])):
+                    confirmed["closed"] = True
+                if close and exact and live.get("canArchive") and not live.get("archived") and not confirmed.get("closed"):
+                    # Only archive the exact reply on this turn. Never re-submit its text.
+                    try:
+                        mail_metrics.checking(retry=True)
+                        ack = await self._call("mailResolve", subreddit=self.settings.reddit_subreddit,
+                                               id=cid,revision=live["revision"],close=True)
+                        if ack.get("closed"):
+                            confirmed["closed"] = True
+                    except (DevvitApiError, aiohttp.ClientError, TimeoutError, json.JSONDecodeError):
+                        check = await self.open_mail(cid)
+                        if (check.get("archived") and check.get("id")==cid and
+                                check["revision"].split("/")[1:3]==current[1:3]):
+                            confirmed["closed"] = True
+                if confirmed:
+                    return confirmed
+                if live["revision"]!=revision or live.get("archived") or not (
+                        live.get("canReply") or (live.get("canArchive") and close and not post and not body)):
+                    return {"changed":True}
+                if not failure or (isinstance(failure, DevvitApiError) and failure.status==409):
+                    return {"blocked":True}
+                # Same immutable request only. Devvit atomically claims the turn and approval
+                # before writes. Even a slow first request cannot send a second reply.
+            except (DevvitApiError, aiohttp.ClientError, TimeoutError, json.JSONDecodeError, ValueError):
+                if confirmed:
+                    return confirmed
+                raise
+        return {"unconfirmed":True}
+
     async def resolve_mail(self, cid, revision, *, close, body=None, post=None):
-        return await self._call("mailResolve", subreddit=self.settings.reddit_subreddit,
-                                id=cid, revision=revision, close=close,
-                                **({"body": body} if body else {}), **({"post": post} if post else {}))
+        return await self._deliver("mailResolve",cid,revision,close=close,body=body,post=post)
+
+    async def reopen_mail(self, cid, revision, event):
+        return await self._call("mailReopen", subreddit=self.settings.reddit_subreddit,
+                                id=cid, revision=revision, event=event)
+
+    async def followup_mail(self, cid, revision, event, body):
+        return await self._call("mailFollowup", subreddit=self.settings.reddit_subreddit,
+                                id=cid, revision=revision, event=event, body=body)
 
     async def private_mail_note(self, cid, revision, note, *, close):
         return await self._call("mailNote", subreddit=self.settings.reddit_subreddit,
@@ -321,8 +417,7 @@ class DevvitRedditService:
                                 **({"note":note} if note else {}))
 
     async def reply_to_mail(self, conversation: str, revision: str, body: str) -> bool:
-        result = await self._call("mailReply", subreddit=self.settings.reddit_subreddit,
-                                  id=conversation, revision=revision, body=body)
+        result = await self._deliver("mailReply",conversation,revision,body=body)
         return result.get("sent") is True
 
     async def send_modmail(
@@ -371,6 +466,9 @@ class DevvitRedditService:
         if isinstance(toolbox_raw, str) and toolbox_raw.strip():
             parsed = parse_toolbox_wiki_payload(toolbox_raw, kind=kind)
             if parsed is not None:
+                if kind=="submission":
+                    from .discord_ui.stream_promo import with_title_reason
+                    parsed=with_title_reason(parsed)
                 self._removal_reasons_cache[cache_key] = (now + ttl_ok_s, parsed)
                 return parsed
 
