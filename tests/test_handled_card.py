@@ -1635,3 +1635,54 @@ def test_late_confirmation_does_not_overwrite_a_reopened_card(monkeypatch):
         view._apply_message_update.assert_not_awaited()
         view._notify_failure.assert_not_awaited()
     asyncio.run(run())
+
+
+def test_cached_reports_can_guide_a_hold_review_but_cannot_clear_it(monkeypatch):
+    import time
+    from types import SimpleNamespace as Obj
+    from unittest.mock import AsyncMock
+    from reddit_mod_from_discord.discord_ui import post_advice as a, queue_guidance as q
+    monkeypatch.setenv("DISCUSSION_EVIDENCE_SETUPS", "sample")
+    monkeypatch.setenv("MAIL_ADVICE_KEY", "sample")
+    p = payload(created_utc=time.time(), num_reports=5, removed_by_category="automod_filtered",
+                user_reports=["Wrong game x2"])
+    fresh = payload(**dict(p.to_dict(), num_reports=-1, user_reports=[]))
+    api = Obj(review_state=AsyncMock(return_value=dict(body=p.snippet, is_self=True)),
+              review_item=lambda _: fresh)
+    rt = Obj(setup_id="sample", reddit=api)
+    store = Obj(reserve_advice=AsyncMock(return_value=True))
+    rules = dict(removal_reasons=[dict(rule="4", title="Content must feature the game")], public={})
+    monkeypatch.setattr(a, "current_rules", AsyncMock(return_value=rules))
+    review = AsyncMock(return_value=dict(action="review", recommendation="approve", rule=None, why="Seems fine."))
+    monkeypatch.setattr(a, "assess", review)
+    asyncio.run(a.enrich(p, rt, store))
+    facts = review.await_args.args[1]
+    assert facts["reports"] == ["wrong game"] and facts["earlier_reports"]
+    assert "independent" in a.checks_for(facts)["supported"]
+    assert p.advice["action"] == "review" and not q.suggests_approval(p)
+    assert not q.suggests_removal(p)
+    review.return_value = dict(action="remove", rule="4", why="Only the sequel features this boss.", quote="Example boss")
+    asyncio.run(a.enrich(p, rt, store))
+    assert p.advice["action"] == "review" and q.suggests_removal(p)
+    assert not a.missing_review(p, rt)
+
+
+def test_failed_post_read_can_recover_once_on_a_later_refresh(monkeypatch):
+    import time
+    from types import SimpleNamespace as Obj
+    from unittest.mock import AsyncMock
+    from reddit_mod_from_discord.discord_ui import post_advice as a
+    monkeypatch.setenv("DISCUSSION_EVIDENCE_SETUPS", "sample")
+    monkeypatch.setenv("MAIL_ADVICE_KEY", "sample")
+    now = time.time()
+    p = payload(created_utc=now-100, num_reports=0, removed_by_category="automod_filtered")
+    api = Obj(review_state=AsyncMock(side_effect=TimeoutError))
+    rt = Obj(setup_id="sample", reddit=api)
+    store = Obj(reserve_advice=AsyncMock(return_value=True))
+    asyncio.run(a.enrich(p, rt, store))
+    assert not a.missing_review(p, rt)
+    monkeypatch.setattr(a.time, "time", lambda: now+90)
+    assert a.missing_review(p, rt)
+    asyncio.run(a.enrich(p, rt, store, retry=True))
+    assert not a.missing_review(p, rt)
+    store.reserve_advice.assert_not_awaited()
