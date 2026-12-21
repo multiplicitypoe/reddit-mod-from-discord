@@ -489,6 +489,8 @@ def build_report_embed(payload: ReportViewPayload, *, has_card: bool = False) ->
     heading = "Report reasons" + (f" ({total} report{'s' if total > 1 else ''})" if total > 0 else "")
     if total > len(all_reports) > 1 and any(not _REPORT_COUNT_RE.match(r) for r in all_reports):
         heading = f"Report reasons ({total} reports · split unavailable)"
+    if payload.held_by and not total and all_reports:
+        heading = "Earlier report reasons · counts unavailable"
     if total > 0 or all_reports:
         embed.add_field(
             name=heading,

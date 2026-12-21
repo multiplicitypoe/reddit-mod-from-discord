@@ -122,7 +122,10 @@ def suggests_removal(p):
     advice=p.advice or {}
     if not rule_hint(p) or p.handled or busy(p):
         return False
-    if len(reasons(p))>1 and not (advice.get("variant")=="identity_only" and advice.get("image_reviewed") and advice.get("context_checked")):
+    visual=advice.get("image_reviewed") and (
+        (advice.get("variant")=="identity_only" and advice.get("context_checked")) or
+        (advice.get("rule")=="4" and advice.get("redirect")))
+    if len(reasons(p))>1 and not visual:
         return False
     return (advice.get("action")=="remove" or advice.get("recommendation")=="remove"
             or (advice.get("variant")=="accusation" and bool(advice.get("quote"))))
