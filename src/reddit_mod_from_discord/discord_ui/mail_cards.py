@@ -301,6 +301,24 @@ def binding(thread,plan):
     return action + "/" + hashlib.sha256(repr(item_state).encode()).hexdigest()[:20] + ("/"+key if key else "")
 
 
+async def evidence_changed(store,setup,thread,row):
+    """The moderation log can move from a hold to a final decision without a new message."""
+    items=thread.get("context",[])
+    if not items and "accountRules" not in thread:
+        return False
+    await add_history(store,setup,thread)
+    if any(x.get("restoreBlock") for x in items) and not thread.get("accountRules") and not thread.get("appealInfo"):
+        outcome=plan_for(thread)
+        return binding(thread,outcome)!=row["decision"] or outcome.draft!=row["suggestion"]
+    if thread.get("accountRules") or thread.get("visibility"):
+        return binding(thread,plan_for(thread))!=row["decision"]
+    # Compare the evidence digest alone. A fresh read can't reproduce the moderator's
+    # suggested action, and a failed log lookup shouldn't invalidate a draft every poll.
+    if row["decision"] and (any(x.get("history") for x in items) or same_versions(items)):
+        return binding(thread,Plan("")).split("/")[1:2]!=row["decision"].split("/")[1:2]
+    return False
+
+
 def fingerprint(cid, revision, draft, decision=None):
     if decision:
         return hashlib.sha256(repr((cid,revision,draft,decision)).encode()).hexdigest()[:20]
@@ -774,6 +792,17 @@ class MailCards:
         if (not thread["canReply"] or thread["revision"] != row["revision"] or
                 not valid or
                 bool(body) != (private or op in ("restore","explain","unban"))):
+            if (op=="explain" and thread.get("canReply") and not thread.get("archived")
+                    and thread.get("lastMemberId")==row["event"] and thread.get("messages") and not thread["messages"][-1].get("mod")
+                    and (thread["revision"]!=row["revision"] or not valid)):
+                try:
+                    refreshed=await self.refresh(runtime,guild,cid,row)
+                except Exception as exc:
+                    logger.warning("Could not refresh changed mail (%s)",type(exc).__name__)
+                    refreshed=False
+                if refreshed:
+                    return "The moderation history changed. I refreshed the card. Nothing sent. Review the updated reply before sending."
+                return "The post or its moderation history changed. Nothing sent. Reopen the conversation to see the latest decision."
             return "The conversation or post changed. No action taken."
         if private:
             if (not decision or not body.strip() or len(body)>1500 or
@@ -1179,22 +1208,9 @@ class MailCards:
                         continue
                     sent=thread["messages"][-1]["mod"]
                     changed=thread.get("revision")!=row["revision"]
-                    if (not changed and thread.get("canReply") and not row["answered"] and not row["duplicate_of"]
-                            and any(x.get("restoreBlock") for x in thread.get("context",[]))):
-                        await add_history(self.bot.store,setup,thread)
-                        if not thread.get("accountRules") and not thread.get("appealInfo"):
-                            outcome=plan_for(thread)
-                            changed=binding(thread,outcome)!=row["decision"] or outcome.draft!=row["suggestion"]
-                    if (not changed and len(thread.get("context",[]))==2 and thread.get("canReply")
-                            and not row["answered"] and not row["duplicate_of"] and row["decision"]):
-                        await add_history(self.bot.store,setup,thread)
-                        if same_versions(thread["context"]):
-                            changed=(binding(thread,Plan("")).split("/")[1:2]!=row["decision"].split("/")[1:2])
-                    if (not changed and "accountRules" in thread and thread["canReply"]
+                    if (not changed and not sent and thread.get("canReply")
                             and not row["answered"] and not row["duplicate_of"]):
-                        await add_history(self.bot.store,setup,thread)
-                        if thread.get("accountRules") or thread.get("visibility"):
-                            changed=binding(thread,plan_for(thread))!=row["decision"]
+                        changed=await evidence_changed(self.bot.store,setup,thread,row)
                     if (isinstance(channel,discord.TextChannel) and not changed and not sent
                             and not row["answered"] and thread["canReply"] and not row["duplicate_of"]):
                         topic=await self.bot.store.mail_topic(setup,cid)

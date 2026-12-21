@@ -807,3 +807,31 @@ def test_mail_counts_have_no_identifiers_or_content(tmp_path):
         finally:
             await store.close()
     asyncio.run(run())
+
+
+def test_single_item_decision_after_filter_hold_refreshes_without_sending():
+    from reddit_mod_from_discord.discord_ui.mail_cards import binding, evidence_changed, Plan
+    from reddit_mod_from_discord.discord_ui.mail import add_history
+
+    async def run():
+        history=["2026 UTC - u/reddit: removelink [modlog] (Reputation Filter)"]
+        store=Obj(list_modlog_entries=AsyncMock(return_value=history))
+        thread=dict(canReply=True,revision="same/1/abc",lastMemberId="abc",accountRules=[],
+                    messages=[dict(mod=False,text="Can you look at this?")],
+                    context=[dict(id="t3_sample",status="removed",linked=True)])
+        await add_history(store,"example",thread)
+        row=dict(event="abc",revision=thread["revision"],decision=binding(thread,Plan("",close=True)))
+        assert not await evidence_changed(store,"example",thread,row)
+        history.append("2026 UTC - u/OtherMod: removelink [modlog]")
+        assert await evidence_changed(store,"example",thread,row)
+        cards=MailCards(Obj(store=store))
+        cards.refresh=AsyncMock(return_value=True)
+        api=Obj(open_mail=AsyncMock(return_value=thread),resolve_mail=AsyncMock())
+        runtime=Obj(setup_id="example",reddit=api)
+        message=await cards.apply_decision(runtime,None,"mail",row,"explain","Hey! Test")
+        assert "refreshed" in message and "Nothing sent" in message
+        cards.refresh.assert_awaited_once()
+        api.resolve_mail.assert_not_awaited()
+        row["decision"]=binding(thread,Plan("",close=True))
+        assert not await evidence_changed(store,"example",thread,row)
+    asyncio.run(run())
