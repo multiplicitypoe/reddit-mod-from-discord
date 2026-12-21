@@ -13,7 +13,7 @@ Start with one decision you want to improve. Open a pull request with a fictiona
 
 ## Moderator applications
 
-[Application review](src/reddit_mod_from_discord/discord_ui/applications.py) runs on first delivery of a new application in an enabled inbox. [Devvit](devvit/src/server/application.ts) reads up to 100 recent posts and 100 recent comments and returns only contributions from the paired communities. The review reads up to 24 items, then verifies up to two examples against the original exchange. Form answers stay out of the model calls.
+[Application review](src/reddit_mod_from_discord/discord_ui/applications.py) runs on first delivery of a new application in an enabled inbox. [Devvit](devvit/src/server/application.ts) pages through up to 1,000 recent posts and 1,000 recent comments across Reddit. Only contributions in the paired communities enter the review. Each note shows how many were read and how many were found. These are sample counts. Deleted content, sensitive posts and text beyond 10,000 characters per item or 220,000 overall can limit coverage. The reviewer reads the returned text in batches, then checks up to two examples against the original exchanges. Form answers stay out of the model calls.
 
 A red note needs either a confirmed personal attack or no community activity in a nonempty, uncapped visible history. A limited sample with no matches, mixed conduct or weak evidence gets yellow. Green needs a checked constructive example and at least three readable items. Blue adds activity on ten days in the last 90 or a statement about moderation experience or helping on the community Discord. Treat those statements as self-reported.
 

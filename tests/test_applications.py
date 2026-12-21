@@ -148,3 +148,21 @@ def test_first_delivery_updates_card_revision_and_never_sends_on_refresh(tmp_pat
         finally:
             await store.close()
     asyncio.run(run())
+
+
+def test_scan_keeps_each_contribution_and_maps_older_examples(monkeypatch):
+    rows = sample(151)["sample"]
+    rows[12]["text"] = "a"*9500
+    rows[13]["text"] = "b"*9500
+    seen = []
+
+    async def select(_, batch):
+        assert len(batch) <= 64 and sum(len(row["text"]) for row in batch) <= 18000
+        seen.extend(row["id"] for row in batch)
+        return {key: next((i for i, row in enumerate(batch, 1)
+                          if key == "attack" and row["id"] == "149"), 0) for key in app.FIELDS}
+
+    monkeypatch.setattr(app, "select", select)
+    assert asyncio.run(app.scan(None, rows))["attack"] == 150
+    assert sorted(map(int, seen)) == list(range(151))
+    assert "Read 151 of 151" in app.summary(dict(sample(151), comments=900))
