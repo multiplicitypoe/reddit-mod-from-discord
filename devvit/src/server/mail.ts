@@ -1,3 +1,4 @@
+import {contributions,example,formAnswers,isApplication} from './application.ts'
 import {priorNotices,citedComments,noticeSummary,teamMessage} from './appealHistory.ts'
 import {createHash} from 'node:crypto'
 import type {PostLike,CommentLike,RedditLike} from './rpc.ts'
@@ -177,7 +178,8 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
       m.author?.name?.toLowerCase() === sender.toLowerCase())
   const canArchive = t.state!=='Archived' && !!t.lastUpdated && !!latest?.id && !!last?.id &&
     visibleTail?.author?.isMod===true && t.numMessages===all.length
-  const context = last && !t.isAuto && t.state !== 'Appeals'
+  const application=isApplication(t.subject)
+  const context = last && !application && !t.isAuto && t.state !== 'Appeals'
       ? await mailContext(lookup, sub, sender, t.subject ?? '', last.bodyMarkdown || last.body || '', initialUser, reddit)
       : []
   const checked = context.map(item => item.id + ':' + item.status + ':' +
@@ -204,7 +206,27 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
     const result=await api.unarchiveConversation(id)
     return {reopened:result.conversation?.id===id && !!allowed(result.conversation,sub)}
   }
-  const appeal = t.state==='Appeals' || initialUser?.banStatus?.isBanned===true || /\b(?:ban(?:ned|s)?|unban(?:ned)?|muted)\b/i.test(t.subject+' '+(last?.bodyMarkdown||last?.body||''))
+  if (a.application===true) {
+    if (!application || !canReply || !reddit || t.isAuto || t.state==='Appeals' ||
+        !appealCommunities.includes(sub.toLowerCase()) || a.revision!==current ||
+        last!==all[0] || !last?.id || !formAnswers(last.bodyMarkdown || last.body || '') ||
+        (initialUser?.name && initialUser.name.toLowerCase()!==sender.toLowerCase())) throw new MailError()
+    if (op==='mailOpen') {
+      if (typeof a.example==='string') return {example:await example(reddit,sender,appealCommunities,a.example)}
+      const result=await contributions(reddit,sender,appealCommunities)
+      if (Object.keys(initialUser?.recentComments??{}).length || Object.keys(initialUser?.recentPosts??{}).length) {
+        if (!result.activity.some(g=>g.comments || g.posts)) result.limited=true
+      }
+      return {activityReview:result}
+    }
+    // Automatic notes are restricted to a fresh form, before any other action.
+    // The normal note path below rechecks the revision and claims the turn.
+    const age=Date.now()-Date.parse(last.date??'')
+    if (op!=='mailNote' || a.close!==false || all.length!==1 || !(age>=0 && age<3600000) ||
+        a.event!==last.id || typeof a.note!=='string' || !/^[🔴🟡🟢🔵] Application · /u.test(a.note) ||
+        a.note.length>800) throw new MailError()
+  }
+  const appeal = !application && (t.state==='Appeals' || initialUser?.banStatus?.isBanned===true || /\b(?:ban(?:ned|s)?|unban(?:ned)?|muted)\b/i.test(t.subject+' '+(last?.bodyMarkdown||last?.body||'')))
   if (op === 'mailOpen') {
     // A moderator reviewing an eligible permanent ban can check subsequent
     // conduct. The caller can never supply the account or the cutoff.
@@ -250,7 +272,7 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
     const sample=a.before===undefined && !t.isAuto
       ? visibilitySample(sub,sender,(t.subject??'')+'\n'+request,initialUser) : []
     let filters:string[]|undefined
-    if (a.before===undefined && !t.isAuto && reddit && accountQuestion((t.subject??'')+' '+request)) {
+    if (!application && a.before===undefined && !t.isAuto && reddit && accountQuestion((t.subject??'')+' '+request)) {
       try {
         const wiki=await reddit.getWikiPage(sub,'config/automoderator')
         if (wiki.content) filters=accountRules(wiki.content,sender)
