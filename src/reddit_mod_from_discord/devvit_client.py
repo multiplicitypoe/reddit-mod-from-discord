@@ -56,6 +56,7 @@ class DevvitApiError(RuntimeError):
     def __init__(self, op: str, status: int, message: str) -> None:
         super().__init__(f"Devvit {op} failed ({status}): {message}")
         self.op = op
+        self.reason = message
         self.status = status
 
 
@@ -389,8 +390,20 @@ class DevvitRedditService:
                 if live["revision"]!=revision or live.get("archived") or not (
                         live.get("canReply") or (live.get("canArchive") and close and not post and not body)):
                     return {"changed":True}
-                if not failure or (isinstance(failure, DevvitApiError) and failure.status==409):
+                if not failure:
                     return {"blocked":True}
+                if isinstance(failure, DevvitApiError) and failure.status==409:
+                    candidates = live.get("context") or []
+                    retryable = (failure.reason == "approval preflight conflict" and op == "mailResolve"
+                                 and post and post.startswith("t3_") and same_turn and live.get("canReply")
+                                 and len(candidates) == 1 and candidates[0].get("id") == post
+                                 and candidates[0].get("restorable") and not candidates[0].get("restoreBlock")
+                                 and not candidates[0].get("differentAuthor") and not item.get("approved")
+                                 and item.get("removed_by_category") in ("moderator", "automod_filtered"))
+                    if not retryable or attempt:
+                        if failure.reason == "turn already claimed":
+                            return {"claimed": True}
+                        return {"blocked":True}
                 # Same immutable request only. Devvit atomically claims the turn and approval
                 # before writes. Even a slow first request cannot send a second reply.
             except (DevvitApiError, aiohttp.ClientError, TimeoutError, json.JSONDecodeError, ValueError):

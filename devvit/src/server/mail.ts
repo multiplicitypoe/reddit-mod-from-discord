@@ -339,19 +339,23 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
           (typeof a.note!=='string' || a.note.length>220)))) throw new MailError()
     if (!lift && (a.banKey!==undefined || a.note!==undefined)) throw new MailError()
     const archiveAfterReply = canArchive && a.close===true && a.body===undefined && a.post===undefined
+    // Only a pre-write snapshot mismatch is retryable. No turn has been
+    // claimed yet. The client must independently recover the exact revision.
+    if (a.post !== undefined && !lift && current !== a.revision)
+      throw new MailError('approval preflight conflict')
     if ((!canReply && !archiveAfterReply) || current !== a.revision || !claim || typeof a.close !== 'boolean' ||
         (a.body !== undefined && (typeof a.body!=='string' || !a.body.trim() || a.body.length>1800)) ||
         (!a.close && (a.body!==undefined || !a.post))) throw new MailError()
     let post:PostLike|CommentLike|undefined
     if (a.post!==undefined) {
       if (typeof a.post!=='string' || context.length!==1 || context[0]?.id!==a.post ||
-          !context[0].restorable || !risk) throw new MailError()
+          !context[0].restorable || !risk) throw new MailError('approval target unavailable')
       const item=await lookup(a.post)
       if (item.id!==a.post || item.authorName.toLowerCase()!==sender.toLowerCase() ||
           item.subredditName.toLowerCase()!==sub.toLowerCase()) throw new MailError()
       if ('title' in item) {
         if (!canRestore(item) || (context[0].contentHash && postDigest(item)!==context[0].contentHash) || item.title!==context[0].label ||
-            (item.body??'').slice(0,1300)!==(context[0].excerpt??'')) throw new MailError()
+            (item.body??'').slice(0,1300)!==(context[0].excerpt??'')) throw new MailError('approval preflight conflict')
         const other=await risk(item)
         if (other.duplicate || other.frequent) throw new MailError('check for another copy before approving')
       } else {
@@ -368,9 +372,9 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
     if (lift && (await banKey(reddit!,sub,sender,initialUser))!==a.banKey)
       throw new MailError('ban changed')
     const key='mail-reply:'+turn
-    if (!await claim(a.close ? key : 'mail-approve:'+turn)) throw new MailError()
+    if (!await claim(a.close ? key : 'mail-approve:'+turn)) throw new MailError('turn already claimed')
     if (post) {
-      if (a.close && !await claim('mail-approve:'+turn)) throw new MailError()
+      if (a.close && !await claim('mail-approve:'+turn)) throw new MailError('turn already claimed')
       if ('title' in post) {
         const fresh=await lookup(post.id)
         if (!('title' in fresh) || fresh.id!==post.id || fresh.authorName!==post.authorName ||
