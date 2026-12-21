@@ -526,6 +526,8 @@ def approved_update(item):
 
 def plan_for(thread, *, just_approved=None):
     if moderator_application(thread):
+        if thread.get("applicationReview"):
+            return Plan(thread["applicationReview"])
         return Plan("Mod application. Leave it open until a mod has reviewed it. "
                     "Use a private note to discuss it with the other mods.")
     items=thread.get("context",[])

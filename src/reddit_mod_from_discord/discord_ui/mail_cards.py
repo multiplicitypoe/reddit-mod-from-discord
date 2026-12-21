@@ -14,7 +14,7 @@ import discord
 from .. import mail_metrics
 from ..acting import acting_discord_user
 from . import mail_topics as topics, mail_sources, mail_history
-from .mail_plan import same_versions, Plan, eligible_item, plan_for
+from .mail_plan import same_versions, Plan, eligible_item, plan_for, moderator_application
 from .mail_advice import recommend
 from .mail_tools import TEMPLATES, quick_replies, repeat_card, repeat_key
 from .mail import PRIVATE_SIGNAL, saved_text, Reply, add_history, conversation_pages, full_thread, plain, resolve
@@ -87,10 +87,10 @@ def inbox_embed(sub, thread, created, plan=None):
     if prior:
         data.add_field(name="Last team reply", value=excerpt(prior["text"],175) or "(empty)",inline=False)
     revision=thread.get("revision","").split("/")
-    if len(revision)>1 and revision[1].isdigit() and int(revision[1])>len(messages)+(thread.get("before") or 0):
+    if not thread.get("applicationReview") and len(revision)>1 and revision[1].isdigit() and int(revision[1])>len(messages)+(thread.get("before") or 0):
         data.description += "\n**Some messages are hidden. Tap the subject to check Reddit for notes.**"
         data.colour=discord.Colour.orange()
-    if thread.get("privateUpdate"):
+    if thread.get("privateUpdate") and not thread.get("applicationReview"):
         data.add_field(name="Private note saved", value="No reply sent. Open Reddit modmail to read the private note.",inline=False)
     if pattern:=thread.get("visibility"):
         links=[]
@@ -909,8 +909,8 @@ class MailCards:
 
     async def content(self, runtime, guild, channel, cid, event, created, *, approved=None, incoming=None):
         cfg = runtime.settings
-        # The linked server owner authorizes the background read only. Submit
-        # always checks the clicking moderator and current revision in Reddit.
+        # The linked owner authorizes inbox reads and the internal-only first
+        # application note. Member replies still require the submitting moderator.
         owner = guild.owner_id
         if (owner not in cfg.reddit_mod_accounts or not await private_inbox(channel, runtime, guild, self.bot.user.id)):
             return None
@@ -920,13 +920,17 @@ class MailCards:
         token = acting_discord_user.set(owner)
         try:
             thread = await runtime.reddit.open_mail(cid)
+            if (incoming and incoming.get("first_delivery") and thread.get("id") == cid
+                    and moderator_application(thread)):
+                from .applications import annotate
+                thread = await annotate(runtime, self.bot.store, thread, event, created)
         finally:
             acting_discord_user.reset(token)
         if thread["id"] != cid or thread["revision"].split("/")[2] != event or not thread["messages"]:
             return None
         if incoming is not None:
             incoming["thread"]=thread
-        if incoming is not None and "source" in incoming and (digest:=repeat_key(thread)):
+        if incoming is not None and "source" in incoming and not moderator_application(thread) and (digest:=repeat_key(thread)):
             previous=await self.bot.store.find_repeat(runtime.setup_id,cid,digest,incoming["source"])
             if previous:
                 incoming["duplicate_of"],original_card=previous
@@ -1226,7 +1230,7 @@ class MailCards:
                 recent = old and not old["answered"] and old["changed"] > time.time() - 900
                 card = channel.get_partial_message(old["card"]) if recent else None
                 try:
-                    incoming={"source":source}
+                    incoming={"source":source, "first_delivery":old is None}
                     content = await self.content(runtime, guild, channel, cid, event, created, incoming=incoming)
                 except Exception:
                     logger.warning("Private inbox read failed")
