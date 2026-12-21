@@ -6,7 +6,7 @@ import re
 
 from .mail import add_history
 from .mail_history import gather_history
-from .mail_plan import restricted, review_focus
+from .mail_plan import moderator_application, restricted, review_focus
 
 LINK = re.compile(
     r"(?i)(?<![\w./])https://(?:redd\.it/(?P<short>[a-z0-9]{1,16})"
@@ -31,7 +31,7 @@ def references(thread, community):
 
 async def gather(runtime, store, thread, related=()):
     """Only validate direct permalinks through this installation, never fetch user URLs."""
-    if not thread.get("canReply") or restricted(thread):
+    if moderator_application(thread) or not thread.get("canReply") or restricted(thread):
         return
     community = runtime.settings.reddit_subreddit
     existing={item["id"]:item for item in thread.get("context",[])}

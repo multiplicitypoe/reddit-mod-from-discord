@@ -13,7 +13,7 @@ import re
 import aiohttp
 
 from .mail import PRIVATE_SIGNAL
-from .mail_plan import review_focus, shared_sections, bug_redirect, bug_forum, direct_request, game_bug_plan, ban_facts, network_case, network_response, next_step, addressed, first_reply, member_copy, clear_outcome, restricted, Plan, appeal, eligible_item, item_url, inspect_removal, plan_for
+from .mail_plan import moderator_application, review_focus, shared_sections, bug_redirect, bug_forum, direct_request, game_bug_plan, ban_facts, network_case, network_response, next_step, addressed, first_reply, member_copy, clear_outcome, restricted, Plan, appeal, eligible_item, item_url, inspect_removal, plan_for
 
 logger = logging.getLogger("reddit_mod_from_discord")
 MODEL = "gpt-6-luna"
@@ -710,6 +710,10 @@ def with_options(thread, plan):
 
 
 async def recommend(runtime, store, thread, *, live=False):
+    # Form prompts can quote abuse and discuss bans. Keep applications out of
+    # the moderation classifier, including follow-ups and replay.
+    if moderator_application(thread):
+        return plan_for(thread)
     thread=dict(thread,community=thread.get("community") or runtime.setup_id.lower())
     plan=await _suggest(runtime,store,thread,live=live)
     from .mail_history import audit

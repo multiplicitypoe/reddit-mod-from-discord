@@ -26,6 +26,10 @@ class Plan:
     keep_removed: bool = False
 
 
+def moderator_application(thread):
+    return (thread.get("subject") or "").strip().casefold() == "[apply] mod application"
+
+
 def first_reply(thread):
     # The opening notice in an appeal isn't a response to the member.
     member = False
@@ -521,6 +525,9 @@ def approved_update(item):
 
 
 def plan_for(thread, *, just_approved=None):
+    if moderator_application(thread):
+        return Plan("Mod application. Leave it open until a mod has reviewed it. "
+                    "Use a private note to discuss it with the other mods.")
     items=thread.get("context",[])
     if (just_approved and thread["canReply"] and len(items)==1 and not restricted(thread)
             and items[0]["id"]==just_approved and not items[0].get("differentAuthor") and (plan:=approved_update(items[0]))):
