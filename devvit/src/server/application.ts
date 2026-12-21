@@ -11,17 +11,17 @@ export function formAnswers(body:string) {
     parts[2*i-1]===String(i) && parts[2*i]?.trim())
 }
 
-const limit=100
+const limit=1000
 export async function contributions(reddit:RedditLike,username:string,communities:readonly string[]) {
   if (!reddit.getCommentsByUser || !reddit.getPostsByUser) throw Error('listing unavailable')
-  const args={username,sort:'new' as const,limit,pageSize:limit}
+  const args={username,sort:'new' as const,limit,pageSize:100}
   const [comments,posts]=await Promise.all([
     reddit.getCommentsByUser(args).get(limit),reddit.getPostsByUser(args).get(limit)])
   const seen=new Set<string>()
   const activity=communities.map(sub=>({sub,posts:0,comments:0}))
   const days=new Set<string>()
   const sample=[]
-  let partial=false
+  let partial=false, size=0
   for (const item of [...comments,...posts].sort((a,b)=>b.createdAt.getTime()-a.createdAt.getTime())) {
     if (seen.has(item.id)) continue
     seen.add(item.id)
@@ -37,8 +37,9 @@ export async function contributions(reddit:RedditLike,username:string,communitie
     else group.comments++
     if (Date.now()-item.createdAt.getTime()<=90*86400000) days.add(date)
     const text=(post ? item.title+'\n'+(item.body||'') : item.body)?.trim()
-    if (!text || /^\[(deleted|removed)\]/i.test(text) || text.length>1200 || sample.length>=24 ||
+    if (!text || /^\[(deleted|removed)\]/i.test(text) || text.length>10000 || size+text.length>220000 ||
         !/^t[13]_[a-z0-9]+$/.test(item.id) || (post && item.nsfw)) continue
+    size+=text.length
     sample.push({id:item.id,date,text})
   }
   return {comments:comments.length,posts:posts.length,activity,days:days.size,sample,
@@ -58,7 +59,7 @@ export async function example(reddit:RedditLike,username:string,communities:read
       !/^t3_[a-z0-9]+$/.test(root.id) || (!('title' in item) && root.id!==item.postId)) return
   const url='https://www.reddit.com/comments/'+root.id.slice(3)+'/'+(post?'':'_/'+id.slice(3)+'/')
   const text=('title' in item ? item.title+'\n'+(item.body||'') : item.body)?.trim()
-  if (!text || text.length>1200) return
+  if (!text || text.length>10000) return
   let parent=''
   if (!('title' in item)) {
     if (item.parentId===root.id) parent=root.body||''

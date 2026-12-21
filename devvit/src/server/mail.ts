@@ -53,12 +53,22 @@ function hasParticipantReply(t: Thread) {
       m.author?.name?.toLowerCase() === sender && Date.parse(m.date ?? '') === at)
 }
 
+// The current SDK maps Reddit's application state (6) to undefined.
+// Do not treat an arbitrary missing state as open mail.
+function applicationInbox(t:Thread) {
+  if (t.state!==undefined || !isApplication(t.subject) || !t.isRepliable || t.isAuto) return false
+  const first=Object.values(t.messages??{}).sort((a,b)=>(a.date??'').localeCompare(b.date??''))[0]
+  return first?.id && !first.isInternal && !first.author?.isMod && first.author?.name &&
+    first.author.name.toLowerCase()===t.participant?.name?.toLowerCase() &&
+    formAnswers(first.bodyMarkdown||first.body||'')
+}
+
 export function allowed(t: Thread, sub: string, readArchive = false) {
   const owners = [t.subreddit?.displayName, t.owner?.displayName].filter(Boolean)
   return t.conversationType === 'sr_user' && owners.length && owners.every(o => o!.toLowerCase() === sub.toLowerCase()) &&
     t.id && /^[a-z0-9]+$/i.test(t.id) && !t.isInternal && (!t.isAuto || hasParticipantReply(t)) &&
     t.participant?.name && !t.participant.isDeleted && t.lastUserUpdate &&
-    (['New','InProgress','Appeals'].includes(t.state ?? '') || (readArchive && t.state === 'Archived'))
+    (['New','InProgress','Appeals'].includes(t.state ?? '') || applicationInbox(t) || (readArchive && t.state === 'Archived'))
 }
 
 export class MailError extends Error {}

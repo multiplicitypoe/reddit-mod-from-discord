@@ -18,6 +18,10 @@ test('application sample excludes unrelated content, counts distinct items and r
   const reddit=source([comment,comment,{...comment,id:'t1_d',subredditName:'Other',body:'Other content'}])
   const args=[reddit,comment.authorName,['example','second']] as const
   const result=await contributions(...args)
+  const deep=Array.from({length:150},(_,i)=>({...comment,id:'t1_'+i}))
+  const expanded=await contributions(source(deep),comment.authorName,['example'])
+  assert.equal(expanded.sample.length,150)
+  assert.equal(expanded.limited,false)
   assert.equal(result.sample.length,1)
   assert.equal(result.activity[0]!.comments,1)
   assert.equal(result.days,1)
@@ -27,7 +31,7 @@ test('application sample excludes unrelated content, counts distinct items and r
   assert.equal(await example(reddit,'different',['example'],comment.id),undefined)
   assert.equal(await example(reddit,comment.authorName,['other'],comment.id),undefined)
   assert.equal((await contributions(source([]),'example_guest',['example'])).limited,true)
-  assert.equal((await contributions(source(Array(100).fill(comment)),comment.authorName,['example'])).limited,true)
+  assert.equal((await contributions(source(Array(1000).fill(comment)),comment.authorName,['example'])).limited,true)
 })
 test('exact application form only',()=>{
   assert.ok(isApplication('[Apply] Mod Application'))
@@ -49,6 +53,8 @@ test('automatic application notes require unchanged initial turn, are internal o
   const api={getConversation:async()=>({conversation:thread}),reply:async(a:{body:string})=>{
     calls.push(a)
     Object.assign(thread.messages,{two:{id:'two',isInternal:true,bodyMarkdown:a.body,date}})
+    // The first private note returns the application to its own inbox.
+    Reflect.deleteProperty(thread,'state')
     thread.numMessages++
     return {conversation:thread}
   }}
@@ -63,6 +69,11 @@ test('automatic application notes require unchanged initial turn, are internal o
   await assert.rejects(run())
   first.date=date
   assert.deepEqual(await run(),{noted:true,closed:false})
+  const {allowed}=await import('./mail.ts')
+  assert.ok(allowed(thread as never,sub))
+  for(const fields of [{subject:'Other'},{state:'Filtered'},{state:'Archived'},{isRepliable:false},{messages:{}},
+      {participant:{name:'different'}},{messages:{one:{...first,bodyMarkdown:'No form'}}}])
+    assert.ok(!allowed({...thread,...fields} as never,sub))
   await assert.rejects(run({revision:date+'/2/one/note:two'}))
   assert.deepEqual(calls,[{conversationId:'abc',isAuthorHidden:false,isInternal:true,body:note}])
 })
