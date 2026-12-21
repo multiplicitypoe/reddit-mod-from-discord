@@ -104,7 +104,10 @@ async def add_history(store, setup: str, thread: dict) -> None:
                 label = "removed"
             else:
                 continue
-            if actor.lower() in ("automoderator", "reddit"):
+            if (actor.casefold() == "reddit" and action == "removelink"
+                    and (reason or "").casefold() == "reputation filter"):
+                label = "held by Reddit’s reputation filter"
+            elif actor.lower() in ("automoderator", "reddit"):
                 label = f"{actor} {label}"
             if action in ("removelink","removecomment") and actor.lower() == "automoderator" and not decisions:
                 item["filter"] = reason

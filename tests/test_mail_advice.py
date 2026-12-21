@@ -483,3 +483,73 @@ def test_application_and_followup_stay_with_moderators(monkeypatch):
             assert not (plan.draft or plan.post or plan.close or plan.archive_first or plan.overturn)
             thread["messages"].extend([dict(mod=True, text="Thanks!"), dict(mod=False, text="All good!")])
     assert not m.moderator_application(dict(subject="[apply] mod application complaint"))
+
+
+def test_reputation_hold_points_to_the_open_queue_card_only():
+    from reddit_mod_from_discord.discord_ui.mail import add_history
+    rt = Obj(setup_id=SECOND_GAME, guild_id=42, settings=Obj(discord_mod_channel_id=9))
+    t = sample()
+    item = t["context"][0]
+    item.pop("filter")
+    item.pop("restorable")
+    record = Obj(channel_id=9, guild_id=42, payload=dict(setup_id=SECOND_GAME, fullname=item["id"],
+                 author=t["member"], removed_by_category="reddit"))
+    logs = ["2026 UTC - u/reddit: removelink [modlog] (Reputation Filter)"]
+    store = Obj(list_modlog_entries=AsyncMock(return_value=logs), get_view=AsyncMock(return_value=record),
+                get_alert_message=AsyncMock(return_value=(9, 12, False)))
+    asyncio.run(add_history(store, SECOND_GAME, t))
+    plan = asyncio.run(m.recommend(rt, store, t, live=True))
+    assert "discord.com/channels/42/9/12" in plan.why and not (plan.draft or plan.post or plan.close)
+    for field, val in [("author","Other"),("setup_id",FIRST_GAME),("handled",True),("approved",True)]:
+        previous = record.payload.get(field)
+        record.payload[field] = val
+        assert asyncio.run(m.held_post_plan(rt, store, t)) is None
+        record.payload[field] = previous
+    logs.append("2026 UTC - u/Example: removelink [modlog] (another reason)")
+    asyncio.run(add_history(store, SECOND_GAME, t))
+    assert asyncio.run(m.held_post_plan(rt, store, t)) is None
+
+
+def test_video_requires_own_work_explicit_history_and_complete_sample():
+    facts = dict(participation=dict(other_threads_in_sample=0, earlier_posts_in_week=0, limited=False),
+                 removal_policies=[dict(rule="9")])
+    checks = {name: .98 for name in m.creator_checks(facts)}
+    checks.update({name: .1 for name in m.QUESTIONS})
+    t = sample()
+    t["messages"][0]["text"] = "My guide is filtered. I have only lurked. Can it go up?"
+    t["context"][0].pop("filter")
+    plan = m.choose(t, response(), checks)
+    assert plan.draft == m.PROMOTION_REPLY and plan.keep_removed and plan.close and not plan.post
+    for name in ("own_guide", "lurker", "guide_request"):
+        assert m.choose(t, response(), dict(checks, **{name: .2})).draft != m.PROMOTION_REPLY
+    for field in (dict(limited=True), dict(other_threads_in_sample=1), dict(earlier_posts_in_week=1)):
+        assert not m.creator_checks(dict(facts, participation={**facts["participation"], **field}))
+    assert not m.creator_checks(dict(facts, removal_policies=[dict(rule="9d")]))
+    t["context"][0]["differentAuthor"] = True
+    assert m.choose(t, response(), checks).draft != m.PROMOTION_REPLY
+
+
+def test_part_two_needs_the_same_author_full_text_and_current_original():
+    from reddit_mod_from_discord.discord_ui.mail_sources import original_request
+    t = sample()
+    t.update(id="draft", subject="Review the draft of my post")
+    item = t["context"][0]
+    continuation = "More details about the policy. " * 10
+    msg = dict(mod=False, text=f'Continuation of "{t["subject"]}".\n\n{continuation}')
+    second = dict(id="second", member=t["member"], subject="Part 2 of my request", messages=[msg], canReply=True)
+    t.update(revision="current")
+    raw = dict(author=t["member"], name=item["id"], title=item["label"], subreddit=SECOND_GAME,
+               body="Opening paragraph. " + continuation.replace("details", "[details](https://example.org/link)"))
+    api = Obj(inbox=AsyncMock(return_value=dict(items=[t])), open_mail=AsyncMock(return_value=t),
+              review_state=AsyncMock(return_value=raw))
+    rt = Obj(setup_id=SECOND_GAME, guild_id=1, reddit=api)
+    store = Obj(mail_card=AsyncMock(return_value=dict(answered=False,closed=None,revision="current")),
+                mail_topic=AsyncMock(return_value=dict(starter=2,panel=3)))
+    plan = asyncio.run(m.recommend(rt, store, second))
+    assert plan.archive_first and not plan.draft and "discord.com/channels/1/2/3" in plan.why
+    for obj, key, val in [(msg, "text", msg["text"]+"Another question?"), (t,"member","other"),
+                          (raw,"author","other"), (raw,"subreddit", FIRST_GAME), (t,"revision","changed"),
+                          (raw, "body", "only a partial match"), (t,"canReply", False)]:
+        before, obj[key] = obj[key], val
+        assert asyncio.run(original_request(rt,store,second)) is None
+        obj[key] = before

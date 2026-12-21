@@ -48,6 +48,11 @@ An explicit post link can point to another account. You may answer a public rule
 the linked content but never confirm who owns it, expose account history, or grant a request on its behalf.
 If a tool already names a similar tool and compares features, record that in why. Distinguish admitting
 AI assistance from explaining how it was used and what the author did personally. Only ask for the gap.
+A reputation hold is a queue state, not a reason to refuse help. Decide if the post fits.
+For a creator sharing their own work apply participation requirements separately from
+video eligibility. A tutorial can be educational and still be self-promotion. Use the
+member's own account of their participation plus the local sample. Never infer inactivity
+from missing history, a hold, or a new account alone. The participation ratio is guidance.
 Never ask for the title, link or post text again when already present. Don't guess why Reddit filtered it.
 Ordinary criticism of a game, company or moderation policy is allowed. Distinguish criticism from personal
 attacks. Check what a filter actually matched. A tip can be phrased as a question. A build discussion
@@ -439,9 +444,34 @@ def withdrawn(checks, text):
             and len(text)<1300 and not re.search(r"[?？]",text))
 
 
-ACCOUNT_REPLY = ("Hey! Sorry you’re dealing with this. We’re leaving the post down under Rule 1d. "
-                 "Only GGG support can help with your account. You’re welcome to start a separate "
-                 "discussion about the policy itself.")
+ACCOUNT_REPLY = ("Hey! Sorry you’re dealing with this. We can’t approve the post as written because "
+                 "it’s about your own account lockout. Only GGG can help with that. "
+                 "Under Rule 1d, you’re welcome to discuss the policy itself if you leave your personal case out.")
+ACCOUNT_DRAFT_REPLY = ("Hey! Sorry you got locked out. We’re leaving the post down under Rule 1d "
+                       "because it’s about your own account. The translation is fine, and we don’t "
+                       "need any more proof. You’re welcome to start a separate discussion about "
+                       "the policy itself and leave the details of your case with GGG.")
+PROMOTION_REPLY = ("Hey! Thanks for putting the guide together. We do allow educational videos. "
+                   "Since you’re sharing your own work, Rule 9 asks that you take part in other "
+                   "people’s discussions first. We’re leaving this one down for now, but you’re "
+                   "welcome to share it again once you’ve been active here.")
+
+
+def creator_checks(facts):
+    sample = facts.get("participation") or {}
+    if (sample.get("limited") is not False or sample.get("other_threads_in_sample") != 0
+            or sample.get("earlier_posts_in_week") != 0
+            or not any(r["rule"] == "9" for r in facts.get("removal_policies", []))):
+        return {}
+    return {
+        "own_guide": "Does the post promote the author's own educational video guide, "
+                     "with an active participation requirement under Rule 9 and no applicable exception?",
+        "lurker": "Does the sender explicitly say they were only a reader or had never participated "
+                  "before posting? Reject guesses from age, sparse history, a hold or a new account.",
+        "guide_request": "Is their only request to let their own guide through the filter? "
+                         "A follow-up with the link or thanks is part of the same request. "
+                         "Exclude disputes about prior participation or additional issues to answer.",
+    }
 
 
 async def submission_evidence(runtime, thread, rules):
@@ -570,11 +600,19 @@ async def assess(key, facts, *, lookup=None):
         if any(r["rule"]=="1d" for r in facts.get("removal_policies",[])):
             from .post_rules import ACCOUNT_SCOPE
             questions["account"] = ACCOUNT_SCOPE
-            questions["account_answer"] = ("Ignore the proposal. Does this alternative completely answer "
-                "the latest message asking for approval of their own removed submission? Reject a general "
-                "discussion, pending separate question, unrelated post, or incorrect policy. Alternative is " + ACCOUNT_REPLY)
+            questions["account_answer"] = (
+                "Independently assess this alternative for a request to approve a post about a personal "
+                "account lockout. Does it answer the latest request? Ignore hypothetical questions inside "
+                "a pasted post. Reject an unrelated post, general discussion or another unresolved request. "
+                + ACCOUNT_REPLY)
+            questions["account_draft"] = (
+                "Is this an approval request for a post centered on a personal account lockout, "
+                "where the member also asked about translation and evidence? Does the following answer "
+                "both the earlier draft question and latest approval request? Reject an unrelated item, "
+                "an appeal of a subreddit ban or a separate unresolved request. " + ACCOUNT_DRAFT_REPLY)
             questions["grounded"] += (" Reject a plan that misses the controlling removal policy, "
                 "even if it answers a rule number the member suggested. Never infer a filter reason.")
+        questions.update(creator_checks(facts))
         if any(i.get("title_policy") for i in facts.get("items",[])):
             questions["grounded"] += (
                 " For title removals, compare the FULL title to the proposed reason. "
@@ -632,16 +670,24 @@ def choose(thread, proposal, checks):
         return Plan("They may still have a question about the appeal. I’d leave it open.")
     if thread.get("appealReview") and process_match(checks):
         return Plan(why,reply,close=True,process_reply=True)
+    items = thread.get("context", [])
+    own_removed = (len(items) == 1 and items[0]["id"].startswith("t3_") and items[0]["status"] == "removed"
+                   and items[0].get("linked") and not items[0].get("differentAuthor")
+                   and not thread.get("sources") and not thread.get("appealInfo")
+                   and not restricted(thread) and first_reply(thread) and thread.get("canReply"))
     if checks.get("account",0)>=.90 and not thread.get("appealInfo"):
-        items=thread.get("context",[])
-        if (checks.get("account_answer",0)>=.90 and len(items)==1
-                and items[0]["id"].startswith("t3_") and items[0]["status"]=="removed"
-                and items[0].get("linked") and not items[0].get("differentAuthor")
-                and not thread.get("sources") and first_reply(thread)):
-            return Plan("I’d leave it down under Rule 1d. The post centers on their own account issue. "
+        specific = checks.get("account_draft", 0) >= .9
+        if own_removed and (specific or checks.get("account_answer",0)>=.90):
+            return Plan("I’d leave it down under Rule 1d. The post centers on their own account lockout. "
                         "They can discuss the wider policy separately.",
-                        ACCOUNT_REPLY,close=True,keep_removed=True)
+                        ACCOUNT_DRAFT_REPLY if specific else ACCOUNT_REPLY, close=True, keep_removed=True)
         return Plan("Rule 1d covers personal account issues. I’d keep the discussion focused on the wider policy and direct the individual case to GGG support.",keep_removed=True)
+    if (own_removed and checks.get("account", 0) < .5
+            and min(checks.get(k, 0) for k in ("own_guide", "lurker", "guide_request")) >= .90):
+        return Plan("I’d leave this down under Rule 9. Educational videos are allowed, but they’re "
+                    "promoting their own work. They said they only lurked, and their recent history "
+                    "shows no earlier comments in other threads here.",
+                    PROMOTION_REPLY, close=True, keep_removed=True)
     target = None if thread.get("sources") else eligible_item(thread)
     if direct_request(thread) and checks.get("game_bug",0)>=.85:
         # Verify the destination separately even if the first proposal was a bad
@@ -709,13 +755,48 @@ def with_options(thread, plan):
     return Plan(plan.why, approval.draft, approval.post, manual=True, other_reply=plan.draft)
 
 
+async def held_post_plan(runtime, store, thread):
+    """Use the existing queue controls. A hold grants no action from modmail."""
+    items = thread.get("context", [])
+    if (len(items) != 1 or not thread.get("canReply") or restricted(thread)
+            or thread.get("appealInfo") or thread.get("sources") or not first_reply(thread)):
+        return
+    item, member = items[0], thread.get("member")
+    if (not member or not item.get("linked") or item.get("differentAuthor")
+            or item.get("status") != "removed" or not item.get("history", "").endswith("held by Reddit’s reputation filter")):
+        return
+    ref = item["id"]
+    channel, message, handled = await store.get_alert_message(ref, runtime.setup_id)
+    if handled or not message or not channel or channel != runtime.settings.discord_mod_channel_id:
+        return
+    record = await store.get_view(message)
+    if not record or record.guild_id != runtime.guild_id or record.channel_id != channel:
+        return
+    post = record.payload
+    if (post.get("fullname") != ref or post.get("setup_id") != runtime.setup_id
+            or post.get("author", "").casefold() != member.casefold()
+            or post.get("approved") or post.get("handled") or post.get("removed_by_category") != "reddit"):
+        return
+    link = f"https://discord.com/channels/{runtime.guild_id}/{channel}/{message}"
+    return Plan("Reddit’s reputation filter held this post. "
+                f"I’d decide it [in the queue]({link}) first, then reply here with the outcome.")
+
+
 async def recommend(runtime, store, thread, *, live=False):
     # Form prompts can quote abuse and discuss bans. Keep applications out of
     # the moderation classifier, including follow-ups and replay.
     if moderator_application(thread):
         return plan_for(thread)
     thread=dict(thread,community=thread.get("community") or runtime.setup_id.lower())
+    from .mail_sources import original_request
+    if original := await original_request(runtime, store, thread):
+        return Plan("I’d close this copy without replying. The whole continuation is in the post "
+                    f"they linked in [their original request]({original}). Reply once there.",
+                    archive_first=True)
     plan=await _suggest(runtime,store,thread,live=live)
+    if not (plan.keep_removed or plan.archive_first or plan.post):
+        if held := await held_post_plan(runtime, store, thread):
+            return held
     from .mail_history import audit
     if (why:=audit(thread)) and not restricted(thread) and not plan.archive_first:
         if not re.search(r"(?i)overturned|revers|twice|double.count",plan.why):
