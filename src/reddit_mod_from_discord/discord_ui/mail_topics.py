@@ -173,14 +173,16 @@ def compact(data, room, sub, status, panel):
     )
     if status == "Awaiting reply":
         fields = {field.name for field in data.fields}
-        if NOTE_FIELD in fields:
+        if "Why unban" in fields:
+            label = "Review unban"
+        elif NOTE_FIELD in fields and "Suggested reply" in fields:
+            label = "Reply + private note"
+        elif NOTE_FIELD in fields:
             label = "Note + close"
         elif "Reply after approval" in fields:
             label = "Review approval"
         elif "Suggested reply" in fields:
             label = "Reply drafted"
-        elif "Why unban" in fields:
-            label = "Review unban"
         else:
             label = "Needs a decision"
     entry.set_author(name=f"{icon}  {label}  •  r/{sub}")

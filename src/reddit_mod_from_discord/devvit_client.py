@@ -427,6 +427,11 @@ class DevvitRedditService:
         return await self._call("mailNote", subreddit=self.settings.reddit_subreddit,
                                 id=cid, revision=revision, close=close, note=note)
 
+    async def appeal_reply(self, cid, revision, ban_key, body, thread_note, *, lift):
+        return await self._call("mailUnban" if lift else "mailResolve", subreddit=self.settings.reddit_subreddit,
+                                id=cid, revision=revision, close=True, body=body, banKey=ban_key,
+                                threadNote=thread_note)
+
     async def lift_ban(self, cid, revision, ban_key, body, note):
         return await self._call("mailUnban", subreddit=self.settings.reddit_subreddit,
                                 id=cid, revision=revision, close=True, body=body, banKey=ban_key,

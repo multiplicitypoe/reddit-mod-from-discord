@@ -503,3 +503,42 @@ def test_closing_note_preview_and_editor_stay_private(monkeypatch):
         assert not i.response.send_modal.await_args.args[0].body.default
         assert not api.mock_calls
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("lift", [True, False])
+def test_conduct_decision_edits_reply_and_conversation_note_separately(lift):
+    async def run():
+        t=dict(id="abc",subject="Appeal",member="Guest",canReply=True,revision="t/2/msg",
+               lastMemberId="msg",banKey="a"*24,appealInfo=dict(banned=True,permanent=True),
+               messages=[dict(mod=False,text="Can I come back?")])
+        plan=ui.Plan("Review the appeal.", "Hey! Welcome back!" if lift else "Hey! Please appeal in May.",
+                     close=True,overturn=lift,closing_note="Private rationale")
+        data,draft=ui.inbox_embed("examplesub",t,None,plan)
+        panel=topics.analysis(data)
+        entry,_=topics.compact(data,Obj(id=22,guild=Obj(id=5)),"examplesub","Awaiting reply",33)
+        assert ("Review unban" if lift else "Reply + private note") in entry.author.name
+        row=dict(event="msg",revision=t["revision"],decision=ui.binding(t,plan),answered=False,
+                 card=22,suggestion=draft,closed=False)
+        tag=ui.fingerprint("abc",t["revision"],draft,row["decision"])
+        store=Obj(mail_for_card=AsyncMock(return_value="abc"),mail_card=AsyncMock(return_value=row))
+        api=AsyncMock()
+        api.open_mail.return_value=t
+        api.appeal_reply.return_value=dict(unbanned=lift,sent=True,noted=True,closed=True)
+        rt=Obj(setup_id="s",settings=Obj(reddit_subreddit="examplesub"),reddit=api)
+        bot=Obj(user=Obj(id=41),store=store,_get_runtimes_for_guild=lambda _:[rt])
+        cards=ui.MailCards(bot)
+        cards.entry=AsyncMock(return_value=22)
+        cards.answered=AsyncMock(return_value=True)
+        i=Obj(guild_id=5,guild=Obj(),channel=Obj(),message=Obj(id=33,author=bot.user,embeds=[panel]),
+              user=Obj(id=42),response=AsyncMock(),followup=AsyncMock(),data={})
+        op="unban" if lift else "explain"
+        await cards.decide(i,op,tag)
+        modal=i.response.send_modal.await_args.args[0]
+        assert modal.body.default==plan.draft and modal.note.default==plan.closing_note
+        assert "modmail" in modal.note.label and not api.mock_calls
+        result=await cards.apply_decision(rt,i.guild,"abc",row,op,plan.draft,thread_note="Private edit")
+        assert result is None
+        api.appeal_reply.assert_awaited_once_with("abc",t["revision"],t["banKey"],plan.draft,"Private edit",lift=lift)
+        api.lift_ban.assert_not_awaited()
+        api.resolve_mail.assert_not_awaited()
+    asyncio.run(run())
