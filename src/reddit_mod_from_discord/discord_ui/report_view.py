@@ -1300,12 +1300,12 @@ class ReportView(discord.ui.View):
         down=notice_only(self.payload)
         picker=discord.ui.Button(label="Add reason…" if down else "Remove + reason…",style=discord.ButtonStyle.secondary,
                                  custom_id="rmd_pick_rule" if key else "rmd_explain",row=0)
-        picker.callback=self._choose_rule
+        picker.callback=self._choose_rule if key else self._explain
         self.add_item(picker)
         if key:
             shortcut=discord.ui.Button(label=f"Rule {key} notice…" if down else f"Remove under Rule {key}…",row=0,custom_id="rmd_explain",
                                        style=discord.ButtonStyle.primary if suggests_removal(self.payload) and not down and not ask_first else discord.ButtonStyle.secondary)
-            shortcut.callback=self._preview
+            shortcut.callback=self._explain
             self.add_item(shortcut)
         if ask_first:
             ask = discord.ui.Button(label="Ask for evidence…", style=discord.ButtonStyle.primary,
@@ -1333,6 +1333,27 @@ class ReportView(discord.ui.View):
         await interaction.response.defer(ephemeral=True,thinking=True)
         await show_reasons(interaction,self,ref)
 
+    async def _explain(self, interaction):
+        # A background edit may have added or changed the shortcut while the
+        # gateway still has the earlier callback. Honor the clicked message.
+        buttons = [b for row in interaction.message.components for b in row.children
+                   if getattr(b, "custom_id", None) == "rmd_explain"]
+        label = buttons[0].label if len(buttons) == 1 else ""
+        if label in ("Remove + reason…", "Add reason…"):
+            return await self._choose_rule(interaction)
+        match = re.fullmatch(r"(?:Remove under Rule (\w+)|Rule (\w+) notice)…", label or "")
+        ref = self._message_ref_from_interaction(interaction)
+        if ref and match and not self._pending:
+            record = await self.store.get_view(ref.message_id)
+            if record and record.channel_id == ref.channel_id and record.guild_id == ref.guild_id:
+                current = ReportViewPayload.from_dict(record.payload)
+                if (current.fullname == self.payload.fullname and current.setup_id == self.payload.setup_id
+                        and not current.handled and rule_hint(current) == (match[1] or match[2])
+                        and notice_only(current) == bool(match[2])):
+                    view = ReportView(current, self.store, self.reddit, self.allowed_role_ids, demo_mode=self.demo_mode)
+                    return await view._preview(interaction)
+        await interaction.response.send_message("This card changed. Use the latest buttons.", ephemeral=True)
+
     async def _preview(self, interaction):
         if not await self._ensure_mod(interaction):
             return
@@ -1344,7 +1365,7 @@ class ReportView(discord.ui.View):
         if key:
             try:
                 reason_set=await asyncio.wait_for(self.reddit.fetch_removal_reasons(
-                    self.payload.subreddit,kind=self.payload.kind),timeout=1.4)
+                    self.payload.subreddit,kind=self.payload.kind),timeout=2.1)
                 reason=matching_reason(reason_set,self.payload.kind,key,self.payload.advice)
             except Exception:
                 reason=None

@@ -1442,3 +1442,32 @@ def test_rule_two_shows_identity_vs_evidence_only_with_matching_media_checks():
         modal=reason_form(Obj(payload=p,reddit=None),MessageRef(1,2,3),reasons,choice,suggested=True)
         assert "general warning" in modal.body.default and choice.text=="Usual"
     asyncio.run(run())
+
+
+def test_refreshed_shortcut_opens_visible_rule_even_with_old_picker_callback(monkeypatch):
+    from types import SimpleNamespace as Obj
+    from unittest.mock import AsyncMock
+    from reddit_mod_from_discord.removal_reasons import RemovalReason, RemovalReasonSet
+    async def run():
+        service = AsyncMock()
+        rule = RemovalReason("1d","Path of Exile account issues","Please contact support.",True,False)
+        service.fetch_removal_reasons.return_value = RemovalReasonSet("toolbox_wiki","","",[rule])
+        fresh = payload(removed_by_category="reddit", advice=dict(rule="1d",action="review",recommendation="remove",why="Account"))
+        row = Obj(channel_id=12,guild_id=13,payload=fresh.to_dict())
+        store = Obj(get_view=AsyncMock(return_value=row))
+        old = ReportView(payload(),store,service,{42})
+        monkeypatch.setattr(ReportView, "_ensure_mod", AsyncMock(return_value=True))
+        button = next(b for b in old.children if b.custom_id=="rmd_explain")
+        assert button.label=="Remove + reason…"
+        actions = ReportView(fresh,store,service,{42})
+        i = Obj(message=Obj(id=45,channel=Obj(id=12),components=[Obj(children=actions.children)]),
+                guild=Obj(id=13),response=AsyncMock(),edit_original_response=AsyncMock())
+        await button.callback(i)
+        assert "contact support" in i.response.send_modal.await_args.args[0].body.default
+        i.response.defer.assert_not_awaited()
+        row.payload["handled"] = True
+        await button.callback(i)
+        i.response.send_modal.assert_awaited_once()
+        i.response.send_message.assert_awaited_once()
+        service.remove_item.assert_not_awaited()
+    asyncio.run(run())
