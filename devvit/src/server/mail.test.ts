@@ -582,3 +582,44 @@ test('conduct review binds comments to the current appeal, same ban and subseque
   await assert.rejects(read(request))
   assert.equal(sent.length,0)
 })
+
+test('a late appeal can be reviewed before the anniversary, a fresh ban cannot', async()=>{
+  const {ban,api,thread}=appealed()
+  const sub={subreddit:appealCommunities[0]!}
+  Object.assign(thread,{owner:{displayName:sub.subreddit}})
+  Object.assign(api,{getBannedUsers:()=>({get:async()=>[ban]}),getCommentsByUser:()=>({get:async()=>[]})})
+  const read=(args:object)=>handleRpc({op:'mailOpen',args:{actingMod:'Mod_Example',id:'abc',...sub,...args}},
+    api as unknown as RedditLike,sub.subreddit)
+  async function review(days:number) {
+    ban.date=new Date(Date.now()-days*86400000)
+    const {revision,banKey}=await read({}) as {revision:string;banKey:string}
+    return read({revision,banKey,conduct:true})
+  }
+  await assert.rejects(review(170))
+  assert.deepEqual((await review(200) as {comments:unknown[]}).comments,[])
+})
+
+test('appeal reply and private conversation note are separate, with no archive on a partial write',async()=>{
+  for (const op of ['mailUnban','mailResolve']) for (const fail of [false,true]) {
+    const {users,run,open,api,thread,actions}=appealed()
+    users()
+    const banKey=await open()
+    const writes:unknown[]=[]
+    Object.assign(api.modMail,{reply:async(a:{body:string;isAuthorHidden:boolean;isInternal:boolean})=>{
+      writes.push([a.body,a.isInternal,a.isAuthorHidden])
+      if (fail && a.isInternal) throw Error()
+      const id=String(++thread.numMessages)
+      Object.assign(thread.messages,{[id]:{id,date:id,body:a.body,author:{isMod:true},isInternal:a.isInternal}})
+      return {conversation:thread}
+    }})
+    const args={close:true,banKey,threadNote:'Internal reasoning'}
+    await assert.rejects(run(op,{...args,banKey:'stale'}))
+    await assert.rejects(run(op,{...args,note:'profile'}))
+    const result=await run(op,args) as Record<string,boolean>
+    assert.deepEqual(writes,[['Thanks',false,true],['Internal reasoning',true,false]])
+    assert.equal(result.sent,true)
+    assert.equal(!!result.noted,!fail)
+    assert.equal(result.closed,!fail)
+    assert.deepEqual(actions,[...(op==='mailUnban'?['unban']:[]),...(fail?[]:['archive'])])
+  }
+})

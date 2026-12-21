@@ -238,7 +238,7 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
   }
   const appeal = !application && (t.state==='Appeals' || initialUser?.banStatus?.isBanned===true || /\b(?:ban(?:ned|s)?|unban(?:ned)?|muted)\b/i.test(t.subject+' '+(last?.bodyMarkdown||last?.body||'')))
   if (op === 'mailOpen') {
-    // A moderator reviewing an eligible permanent ban can check subsequent
+    // A moderator reviewing a permanent ban can check subsequent
     // conduct. The caller can never supply the account or the cutoff.
     if (a.conduct===true) {
       if (!canReply || a.revision!==current || !reddit?.getCommentsByUser ||
@@ -251,7 +251,8 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
       const since=row.date
       const eligible=new Date(since)
       eligible.setUTCFullYear(since.getUTCFullYear()+1)
-      if (Date.now()<eligible.getTime()) throw new MailError()
+      // The second half of the wait is reviewable. This grants no write permission.
+      if (Date.now() <= (since.getTime()+eligible.getTime())/2) throw new MailError()
       const sample=await reddit.getCommentsByUser({username:sender,sort:'new',limit:200,pageSize:100}).get(200)
       const seen=new Set<string>()
       const comments=[]
@@ -369,7 +370,11 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
     if (lift && (!canReply || !appeal || !reddit || !a.close || a.post!==undefined ||
         typeof a.body!=='string' || !a.banKey || (a.note!==undefined &&
           (typeof a.note!=='string' || a.note.length>220)))) throw new MailError()
-    if (!lift && (a.banKey!==undefined || a.note!==undefined)) throw new MailError()
+    const threadNote=a.threadNote
+    if (threadNote!==undefined && (!appeal || !reddit || !a.banKey || !a.close || a.post!==undefined ||
+        a.note!==undefined || typeof a.body!=='string' || typeof threadNote!=='string' ||
+        !threadNote.trim() || threadNote.length>1000 || threadNote.trim()===a.body.trim())) throw new MailError()
+    if (!lift && ((a.banKey!==undefined && !threadNote) || a.note!==undefined)) throw new MailError()
     const archiveAfterReply = canArchive && a.close===true && a.body===undefined && a.post===undefined
     // Only a pre-write snapshot mismatch is retryable. No turn has been
     // claimed yet. The client must independently recover the exact revision.
@@ -401,7 +406,7 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
       }
       post=item
     }
-    if (lift && (await banKey(reddit!,sub,sender,initialUser))!==a.banKey)
+    if ((lift || threadNote) && (await banKey(reddit!,sub,sender,initialUser))!==a.banKey)
       throw new MailError('ban changed')
     const key='mail-reply:'+turn
     if (!await claim(a.close ? key : 'mail-approve:'+turn)) throw new MailError('turn already claimed')
@@ -425,6 +430,7 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
     let live=check.conversation as Thread|undefined
     if (!live || live.id!==id || !allowed(live,sub) || live.lastUpdated!==t.lastUpdated || live.numMessages!==t.numMessages ||
         live.lastUserUpdate!==t.lastUserUpdate) return result
+    if (threadNote && !lift && (await banKey(reddit!,sub,sender,check.user))!==a.banKey) return result
     if (lift) {
       if (!live.isRepliable || live.participant?.name!==sender || !await claim('mail-unban:'+a.banKey)) return result
       // Recheck the same ban after claiming both the conversation and ban.
@@ -456,6 +462,20 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
           live.numMessages!==all.length+1) return result
       const tail=Object.values(live.messages??{}).sort((a,b)=>(a.date??'').localeCompare(b.date??'')).at(-1)
       if (!tail?.author?.isMod || tail.isInternal || (tail.bodyMarkdown||tail.body||'').trim()!==a.body.trim()) return result
+      if (threadNote) {
+        // A reply that reached the member must never be retried to recover a private note.
+        const before=new Set(Object.values(live.messages).map(m=>m.id))
+        try {
+          await api.reply({conversationId:id,body:threadNote.trim(),isAuthorHidden:false,isInternal:true})
+          const after=(await read()).conversation as Thread|undefined
+          if (!after || after.id!==id || !allowed(after,sub,true)) return result
+          const added=Object.values(after.messages).filter(m=>m.id && !before.has(m.id))
+          if (!added.some(m=>m.isInternal && (m.bodyMarkdown||m.body||'').trim()===threadNote.trim())) return result
+          result.noted=true
+          if (after.lastUserUpdate!==t.lastUserUpdate || after.numMessages!==all.length+2 ||
+              after.state==='Archived' || added.length!==1) return result
+        } catch {return result}
+      }
     }
     try {
       const archived=await api.archiveConversation(id)
