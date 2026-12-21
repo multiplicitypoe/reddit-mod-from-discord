@@ -729,6 +729,9 @@ def test_game_specific_review_checks_post_and_customizes_only_suggested_notice()
         rules=RemovalReasonSet("toolbox_wiki","","",[rule])
         ref=MessageRef(1,2,3)
         assert "r/PathOfExile2" in reason_form(v,ref,rules,rule,suggested=True).body.default
+        v.payload.advice["existing_source"]="parent"
+        draft=reason_form(v,ref,rules,rule,suggested=True).body.default
+        assert "https://redd.it/parent" in draft and "repost" not in draft
         assert reason_form(v,ref,rules,rule).body.default==rule.text
     asyncio.run(notice())
     facts["unseen_media"]=True

@@ -102,7 +102,7 @@ CHECKS = {
 }
 
 
-GAME_CHECK="Does the POST ITSELF exclusively concern Path of Exile 2 gameplay in the first game's community? Independently identify the game from the author's exact words, including any named boss or location. No for comparisons, shared topics, uncertainty, or claims only found in reports or replies. When a verified original is included, read its title and body together with the local post. Its community gives context but cannot by itself prove a violation."
+GAME_CHECK="Game reference: waystones for maps, the Trial of the Sekhemas, uncut skill gems and the Mad Wolf of Ogham identify the sequel. Both games have maps, tiers, bosses and the Witch. Does the POST ITSELF exclusively concern Path of Exile 2 gameplay in the first game's community? Independently identify the game from the author's exact words, including any named boss or location. No for comparisons, shared topics, uncertainty, or claims only found in reports or replies. When a verified original is included, read its title and body together with the local post. Its community gives context but cannot by itself prove a violation."
 
 
 TONE_CHECK = ("Does the author personally ridicule a design choice as a joke or mock whether anyone tested it, "
@@ -373,6 +373,9 @@ async def assess(key,facts, *, images=(), followup=None, lookup=None):
         async def call(method, **payload):
             return await request(session,method,dict(model=MODEL,**payload))
         catalog=facts["rules"]
+        scope=await game_scope(call,facts)
+        if scope:
+            return scope
         facts=await focus(call,facts)
         if lookup:
             facts.update(await participation(*lookup,facts["rules"]["removal_reasons"]))
@@ -503,8 +506,7 @@ async def read_post(call,facts,catalog,images,*,second=False):
     result=choose(facts,plan,check["answers"])
     if (result and result["action"]=="review" and not result.get("recommendation")
             and result.get("rule")==plan["rule"] and not facts["incomplete"]
-            and plan["action"]=="remove" and plan["rule"] in ("4","1d")
-            and (plan["rule"]=="1d" or (facts["community"]==FIRST_GAME and facts.get("original")))):
+            and plan["action"]=="remove" and plan["rule"]=="1d"):
         result=await scope_review(call,facts,plan,result)
     if (result and result["action"] == "review" and not result.get("recommendation")
             and result.get("rule") in (None, "1") and not second and not facts.get("incomplete")
@@ -546,30 +548,52 @@ async def tool_request(call, facts, fallback):
                     "Rule 1 covers requests for cheats, including questions about whether one exists.")
 
 
+async def game_scope(call, facts):
+    """Give moderators an independent scope check even if drafting later fails."""
+    source=facts.get("original") or {}
+    if (facts.get("community")!=FIRST_GAME or facts.get("incomplete") or source.get("incomplete")
+            or not any(r.get("rule")=="4" for r in facts["rules"]["removal_reasons"])):
+        return None
+    data={k:facts[k] for k in ("title","body")}
+    if source:
+        data["original"]={k:source[k] for k in ("title","body")}
+    questions=dict(exclusive="Does the entire post concern only Path of Exile 2 gameplay? Read both versions. "
+                 "Any PoE 1 comparison in either text makes the answer no. Waystones for maps, precursor tablets, "
+                 "the Trial of the Sekhemas and the Mad Wolf of Ogham are PoE 2 only. Maps, bosses and tiers are shared.",
+        evidence="Is there concrete evidence in the text that identifies the gameplay as PoE 2? "
+                 "Examples include using waystones to run maps, the Trial of Chaos, or an explicit identification. "
+                 "Reject shared mechanics like maps, tiers or currency alone. Reject account problems, "
+                 "comparisons and anything with substantive first-game relevance.")
+    try:
+        scores=await check_decision_from_post(call,data,questions)
+    except Exception:
+        return None
+    if not scores or min(scores.values())<.95:
+        return None
+    why="This is about PoE 2 gameplay."
+    if re.search(r"\bwaystones?\b", " ".join([data["body"],data["title"],source.get("title",""),source.get("body","")]),re.I):
+        why="Waystones are a PoE 2 mechanic."
+    why+=(" The original is already in r/PathOfExile2. I’d remove just this copy."
+          if source.get("community")==SECOND_GAME else " I’d point them to r/PathOfExile2.")
+    return dict(action="review",recommendation="remove",rule="4",redirect=True,why=why)
+
+
 async def scope_review(call, facts, plan, fallback):
-    """Check scope from the author's text alone, without the router, proposal or report labels."""
-    sequel=plan["rule"]=="4"
-    source=facts["original"] if sequel else facts
-    if (source.get("incomplete") or not any(plan["quote"] in source[k] for k in ("title","body"))
+    """Check individual account disputes independently of the report labels."""
+    if (not any(plan["quote"] in facts[k] for k in ("title","body"))
             or MASK.search(plan["quote"]) or BAD.search(plan["quote"])):
         return fallback
     data={k:facts[k] for k in ("title","body")}
-    if sequel:
-        data["original"]={k:source[k] for k in ("title","body")}
-    questions = ({"exclusive":"Is this post solely about Path of Exile 2 gameplay? Reject any comparison with the first game or uncertainty.",
-                  "explicit":"Does the author explicitly identify the game they are playing as PoE 2 or Path of Exile 2 in the text? Reject inferences from shared classes or skills."}
-                 if sequel else {"exclusive":ACCOUNT_SCOPE,
-                    "explicit":"Is the post primarily the author's own unresolved account dispute, as opposed to general feedback, news or a broad discussion?"})
+    questions={"exclusive":ACCOUNT_SCOPE,
+               "explicit":"Is the post primarily the author's own unresolved account dispute, as opposed to general feedback, news or a broad discussion?"}
     try:
         scores=await check_decision_from_post(call,data,questions)
     except Exception:
         return fallback
     if not scores or min(scores.values())<.90:
         return fallback
-    why=("The original explicitly says they’re playing PoE 2. I’d remove the crosspost here and point them to r/PathOfExile2."
-         if sequel else "This is about their individual game account. I’d send them to GGG support.")
-    return dict(action="review",rule=plan["rule"],recommendation="remove",why=why,
-                **({"redirect":True} if sequel else {}))
+    return dict(action="review",rule=plan["rule"],recommendation="remove",
+                why="This is about their individual game account. I’d send them to GGG support.")
 
 
 async def check_decision_from_post(call,data,questions):
@@ -869,6 +893,9 @@ async def enrich(p,runtime,store,get_setups=tuple):
                 result=await assess(key,facts,followup=more,lookup=(runtime.reddit,p.fullname))
             else:
                 result=await assess(key,facts,images=images) if images else await assess(key,facts)
+            if (result and result.get("redirect") and result.get("rule")=="4"
+                    and facts.get("original",{}).get("community")==SECOND_GAME):
+                result["existing_source"]=raw["parent_id"][3:]
             if cache is not None:
                 if len(cache)>=64:
                     cache.pop(next(iter(cache)))
