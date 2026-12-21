@@ -43,20 +43,39 @@ def candidates(rows: list[tuple[str, float, str]]) -> list[tuple[str, int, str]]
     return [(key, *value) for key, value in pending.items()]
 
 
+def pending_holds(rows, page, now):
+    """Keep log timestamps for recent re-holds. Only a complete queue rules out a hold."""
+    logged = {name: (stamp, label) for name, stamp, label in candidates(rows)}
+    raw = page.get("held") if isinstance(page, dict) else None
+    valid = isinstance(raw, list) and len(raw) <= 100
+    complete = valid and page.get("full") is False and len(raw) < 100
+    queue = {}
+    for row in raw if valid else ():
+        name = row.get("id") if isinstance(row, dict) else None
+        if not isinstance(name, str) or not re.fullmatch(r"t3_[a-z0-9]{1,20}", name):
+            complete = False
+            continue
+        stamp, label = logged.get(name, (row.get("created"), "Filtered"))
+        if type(stamp) is not int or not 0 < stamp <= now:
+            complete = False
+            continue
+        if stamp <= now - 900:
+            queue[name] = (stamp, label, row.get("busy") is True)
+    live = set(queue)
+    if not complete:
+        for name, (stamp, label) in logged.items():
+            if label != "Reddit filter" and stamp <= now - 900:
+                queue.setdefault(name, (stamp, label, False))
+    return queue, live, complete
+
+
 async def digest(runtime, store, now: float) -> str:
     rows = await store.recent_post_actions(runtime.setup_id, now - 86400)
-    possible = candidates(rows)
-    # Site removals can have the same category as native holds. Only label
-    # those as actionable if they are still in this community's live queue.
-    queue = set()
-    limited = False
-    if any(label == "Reddit filter" for _, _, label in possible):
-        try:
-            page = await runtime.reddit.review_attention()
-            queue = {row["id"] for row in page["held"]}
-            limited = bool(page.get("full"))
-        except Exception:
-            limited = True
+    try:
+        page = await runtime.reddit.review_attention()
+    except Exception:
+        page = None
+    possible, queue, complete = pending_holds(rows, page, now)
     reasons = {}
     for name, _, line in rows:
         match = _ACTION.fullmatch(line)
@@ -68,9 +87,9 @@ async def digest(runtime, store, now: float) -> str:
     lines = []
     failed = 0
     checked = 0
-    for name, stamp, label in reversed(possible):
-        if stamp > now - 900 or (label == "Reddit filter" and name not in queue):
-            continue
+    order = sorted(possible, key=lambda name: (name not in queue, possible[name][0]))
+    for name in order:
+        stamp, label, _ = possible[name]
         if checked >= 24 or len(lines) >= 12:
             break
         if checked:
@@ -96,14 +115,19 @@ async def digest(runtime, store, now: float) -> str:
         if mid and channel and not handled and channel==getattr(runtime.settings,"discord_mod_channel_id",None):
             destination = "Card"
             url=f"https://discord.com/channels/{runtime.guild_id}/{channel}/{mid}"
-        line=f"[{title}]({url}) · {reasons.get(name) or label} · {destination} · <t:{stamp}:R>"
+        reason = reasons.get(name) or ("Reddit filter" if category == "reddit" else "AutoMod")
+        status = f"{reason} · handled here, still held" if handled else reason
+        when = "posted " if label == "Filtered" else ""
+        line=f"[{title}]({url}) · {status} · {destination} · {when}<t:{stamp}:R>"
         if len(("\n".join(lines)+line).encode("utf-16-le"))>3280:
             break
         lines.append(line)
-    summary = f"**Recent holds in r/{runtime.settings.reddit_subreddit}** · 15 minutes to 24 hours ago"
-    status = f"Checked {checked} from the log · {failed} unavailable"
-    if limited:
-        status += " · Native holds limited to confirmed queue matches"
+    summary = f"**Post holds in r/{runtime.settings.reddit_subreddit}** · oldest first"
+    status = f"Checked {checked} of {len(order)} · {failed} unavailable"
+    if checked < len(order) or len(lines) == 12:
+        status += " · More may be in the Reddit queue"
+    if not complete:
+        status += " · Queue coverage limited"
     if not lines:
         status += ". No holds confirmed in this check."
     return "\n".join([summary, *lines, status])
