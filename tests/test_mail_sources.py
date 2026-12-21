@@ -238,3 +238,56 @@ def test_team_citation_compares_both_versions_without_granting_approval():
     assert plan.draft and "crafting tips" in plan.draft and not plan.post
     t["context"][1]["differentAuthor"]=True
     assert not mail_plan.shared_sections(t) and not mail_plan.plan_for(t).draft
+
+
+def title_dispute():
+    t=case()
+    from reddit_mod_from_discord.discord_ui.post_advice import SECOND_GAME
+    t["community"]=SECOND_GAME
+    t["messages"]=[dict(mod=False,text="Is criticism against the rules? https://redd.it/zz")]
+    t["context"]=[dict(id="t3_zz",label="My least favourite update",linked=True,
+                       status="removed",filter="[Blocklist] Clickbait",excerpt=("My experience. "*100)[:1300])]
+    return t
+
+
+def test_unedited_linked_removal_recovers_the_argument_without_enabling_restoration():
+    t=title_dispute()
+    post=t["context"][0]
+    key=mail_cards.binding(t,mail_plan.Plan(""))
+    text=post["excerpt"]+" Additional details."*130+" My calculations about travel time."
+    read(t,name=post["id"],title=post["label"],body=text).review_state.assert_awaited_once_with(post["id"])
+    facts=mail_advice.evidence(t,[])
+    item,=facts["items"]
+    assert item["excerpt"]==text and item["filter"]==post["filter"]
+    assert "Rule 5" in item["title_policy"]
+    assert "uphold" in facts["allowed"] and "restore" not in facts["allowed"]
+    assert mail_cards.binding(t,mail_plan.Plan(""))==key
+    panel,_=mail_cards.inbox_embed("example",t,None)
+    assert "calculations" not in str(panel.to_dict())
+
+
+@pytest.mark.parametrize("changes",[dict(approved=True),dict(title="A new title"),
+                                    dict(body="A different post"),dict(author="SomebodyElse")])
+def test_disputed_post_must_still_match(changes):
+    t=title_dispute()
+    post=t["context"][0]
+    before=post["excerpt"]
+    read(t,**dict(dict(name=post["id"],title=post["label"],body=before+" Extra"),**changes))
+    assert post["excerpt"]==before
+
+
+def test_no_extra_fetch_for_short_post_or_inferred_match():
+    t=title_dispute()
+    t["context"][0]["linked"]=False
+    t["messages"][0]["text"]="Why?"
+    read(t).review_state.assert_not_awaited()
+    t=title_dispute()
+    t["context"][0]["excerpt"]="Short."
+    read(t).review_state.assert_not_awaited()
+
+def test_member_claim_or_superseded_filter_cannot_supply_the_title_reason():
+    t=title_dispute()
+    post=t["context"][0]
+    t["messages"][0]["text"]+=" [Blocklist] Clickbait"
+    post["previous_filter"]=post.pop("filter")
+    assert "title_policy" not in mail_advice.evidence(t,[])["items"][0]
