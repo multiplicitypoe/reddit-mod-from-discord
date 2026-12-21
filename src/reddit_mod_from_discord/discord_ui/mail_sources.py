@@ -109,3 +109,67 @@ async def gather(runtime, store, thread, related=()):
                 item["excerpt"]=fresh["excerpt"]
     thread["sources"] = [row for row in await asyncio.gather(*(load(*ref) for ref in refs)) if row]
     await gather_history(runtime,store,thread,related,load)
+
+
+def continuation(thread):
+    """A second envelope is a lead, never sufficient evidence to close it."""
+    messages = thread.get("messages", [])
+    if (len(messages) != 1 or messages[0]["mod"] or not thread.get("canReply")
+            or thread.get("before") or thread.get("appealInfo") or restricted(thread)
+            or thread.get("context") or thread.get("sources")
+            or not re.match(r"(?i)^part\s*(?:2|two)\b", thread.get("subject") or "")):
+        return
+    intro, _, rest = messages[0]["text"].strip().partition("\n")
+    subjects = re.findall(r'["“]([^"”]{12,100})["”]', intro)
+    if (len(subjects) != 1 or len(intro) > 350 or "?" in intro or len(rest.strip()) < 200
+            or not re.search(r"(?i)\b(?:continuation|continued|part (?:two|2))\b", intro)):
+        return
+    return subjects[0].rstrip(".").casefold(), rest
+
+
+async def original_request(runtime, store, thread):
+    """Only link a continuation fully present in the same sender's linked post."""
+    part = continuation(thread)
+    if not part:
+        return
+    subject, text = part
+    try:
+        async with asyncio.timeout(6):
+            items = (await runtime.reddit.inbox(appeals=False))["items"]
+            matches = [i["id"] for i in items if (i.get("subject") or "").rstrip(".").casefold() == subject]
+            if len(matches) != 1 or matches[0] == thread["id"]:
+                return
+            cid = matches[0]
+            peer = await runtime.reddit.open_mail(cid)
+            member = thread["member"].casefold()
+            if (not member or peer["id"] != cid or peer["member"].casefold() != member
+                    or peer["subject"].rstrip(".").casefold() != subject or not peer.get("canReply")
+                    or restricted(peer) or peer.get("appealInfo") or peer.get("before")
+                    or len(peer.get("context", [])) != 1 or not peer.get("messages")
+                    or any(m["mod"] for m in peer["messages"])):
+                return
+            item = peer["context"][0]
+            if not item.get("linked") or item.get("differentAuthor") or not item["id"].startswith("t3_"):
+                return
+            raw = await runtime.reddit.review_state(item["id"])
+            if (raw["name"] != item["id"] or raw["subreddit"].casefold() != runtime.setup_id
+                    or raw["author"].casefold() != member or raw["title"] != item["label"]
+                    or raw.get("removed_by_category") in ("deleted", "author", "content_takedown", "anti_evil_ops")):
+                return
+
+            def words(body):
+                return " ".join(re.findall(r"\w+", body.casefold()))
+
+            fragment = words(text)
+            # Reddit's plain-text copy can omit the URLs behind linked words.
+            # Keep the link labels. Never drop text from the continuation.
+            posted = re.sub(r"\]\(https?://[^)\s]+\)", "]", raw["body"])
+            if len(fragment) < 160 or f" {fragment} " not in f" {words(posted)} ":
+                return
+            row = await store.mail_card(runtime.setup_id, cid)
+            topic = await store.mail_topic(runtime.setup_id, cid)
+            if (row and not row["closed"] and not row["answered"] and row["revision"] == peer["revision"]
+                    and topic and topic["starter"] and topic["panel"]):
+                return f"https://discord.com/channels/{runtime.guild_id}/{topic['starter']}/{topic['panel']}"
+    except (RuntimeError, ValueError, KeyError, TypeError, OSError, AttributeError):
+        return
