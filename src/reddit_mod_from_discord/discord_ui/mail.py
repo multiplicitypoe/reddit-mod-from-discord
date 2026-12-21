@@ -44,6 +44,9 @@ def plain(value: str) -> str:
     return discord.utils.escape_markdown(text.replace("@", "@\u200b").replace("<", "‹"), ignore_links=False)
 
 
+REPUTATION_HOLD = "held by Reddit’s reputation filter"
+
+
 async def add_history(store, setup: str, thread: dict) -> None:
     # Check a pattern across the sender's own local activity even when a
     # follow-up says only "why here?". Never turn a sample into an action.
@@ -106,7 +109,7 @@ async def add_history(store, setup: str, thread: dict) -> None:
                 continue
             if (actor.casefold() == "reddit" and action == "removelink"
                     and (reason or "").casefold() == "reputation filter"):
-                label = "held by Reddit’s reputation filter"
+                label = REPUTATION_HOLD
             elif actor.lower() in ("automoderator", "reddit"):
                 label = f"{actor} {label}"
             if action in ("removelink","removecomment") and actor.lower() == "automoderator" and not decisions:

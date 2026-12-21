@@ -12,8 +12,8 @@ import re
 
 import aiohttp
 
-from .mail import PRIVATE_SIGNAL
-from .mail_plan import moderator_application, review_focus, shared_sections, bug_redirect, bug_forum, direct_request, game_bug_plan, ban_facts, network_case, network_response, next_step, addressed, first_reply, member_copy, clear_outcome, restricted, Plan, appeal, eligible_item, item_url, inspect_removal, plan_for
+from .mail import PRIVATE_SIGNAL, REPUTATION_HOLD
+from .mail_plan import linked_approval, moderator_application, review_focus, shared_sections, bug_redirect, bug_forum, direct_request, game_bug_plan, ban_facts, network_case, network_response, next_step, addressed, first_reply, member_copy, clear_outcome, restricted, Plan, appeal, eligible_item, item_url, inspect_removal, plan_for
 
 logger = logging.getLogger("reddit_mod_from_discord")
 MODEL = "gpt-6-luna"
@@ -597,6 +597,13 @@ async def assess(key, facts, *, lookup=None):
             body=re.sub(r"(?:;\s+|\s+[—–]\s+)(\w)",lambda m:". "+m[1].upper(),plan["reply"])
             plan["reply"]=member_copy(body, facts["first_reply"])
         questions=QUESTIONS.copy()
+        if (len(facts.get("items", [])) == 1 and facts["items"][0]["status"] == "approved"
+                and facts["items"][0]["match"] == "linked" and facts["first_reply"]):
+            questions["approval_only"] = (
+                "Independently of the proposed wording, would confirmation that the linked item "
+                "is approved and a link fully answer this request? A repeated filter hold is fine. "
+                "Reject any separate request, continuing issue after approval, dispute, question "
+                "about changes, prevention or another item, or need for a moderator decision.")
         if any(r["rule"]=="1d" for r in facts.get("removal_policies",[])):
             from .post_rules import ACCOUNT_SCOPE
             questions["account"] = ACCOUNT_SCOPE
@@ -688,6 +695,9 @@ def choose(thread, proposal, checks):
                     "promoting their own work. They said they only lurked, and their recent history "
                     "shows no earlier comments in other threads here.",
                     PROMOTION_REPLY, close=True, keep_removed=True)
+    approval_check = checks.get("approval_only")
+    if approval_check is not None and approval_check >= .90 and (update := linked_approval(thread)):
+        return update
     target = None if thread.get("sources") else eligible_item(thread)
     if direct_request(thread) and checks.get("game_bug",0)>=.85:
         # Verify the destination separately even if the first proposal was a bad
@@ -730,6 +740,8 @@ def choose(thread, proposal, checks):
     if checks["grounded"] < .7 or (reply and checks["reply"] < .7):
         if target:
             return inspect_removal(thread)
+        if approval_check is not None and linked_approval(thread):
+            return Plan("The link is live. Confirming approval alone may leave their question unanswered.")
         return next_step(thread)
     green = checks["resolve"]>=.8
     if action=="restore" and (not target or not green):
@@ -763,7 +775,7 @@ async def held_post_plan(runtime, store, thread):
         return
     item, member = items[0], thread.get("member")
     if (not member or not item.get("linked") or item.get("differentAuthor")
-            or item.get("status") != "removed" or not item.get("history", "").endswith("held by Reddit’s reputation filter")):
+            or item.get("status") != "removed" or not item.get("history", "").endswith(REPUTATION_HOLD)):
         return
     ref = item["id"]
     channel, message, handled = await store.get_alert_message(ref, runtime.setup_id)
