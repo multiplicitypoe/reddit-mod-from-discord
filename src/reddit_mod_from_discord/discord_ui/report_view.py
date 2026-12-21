@@ -992,20 +992,36 @@ def reason_form(view,ref,reason_set,reason,*,suggested=False):
             "Hey! It’s fine to explain what you expected and how it turned out differently. "
             "We removed this under Rule 3b because it accuses the developers of deliberately lying. "
             "You’re welcome to repost your feedback without that accusation."))
-    if (suggested and p.kind=="submission" and reason.key=="8a"
-            and (p.advice or {}).get("variant") in ("valuation","short_help")):
+    if p.kind == "submission" and reason.key == "8a" and not notice_only(p):
         from dataclasses import replace
-        # Use only the community's own Questions Thread destination.
-        destination=re.search(r"\]\((https://www\.reddit\.com/r/"+re.escape(p.subreddit)+r"/search\?q=Questions\+Thread[^)\s]*)\)",reason.text,re.I)
-        if destination and p.advice["variant"]=="short_help":
-            reason=replace(reason,text=(
-                "Hey! Could you ask this in the [Questions Thread]("+destination[1]+") instead? "
-                "We keep quick help questions there under Rule 8a."))
-        elif destination:
-            reason=replace(reason,text=(
+        from .post_advice import FIRST_GAME, SECOND_GAME
+        destination = re.search(
+            r"\]\((https://www\.reddit\.com/r/" + re.escape(p.subreddit) +
+            r"/search\?q=Questions\+Thread[^)#\s]*)\)", reason.text, re.I)
+        variant = (p.advice or {}).get("variant")
+        if destination and variant == "valuation":
+            reason = replace(reason, text=(
                 "Hey! Could you ask in the [Questions Thread]("+destination[1]+") instead? "
                 "We keep individual price checks there under Rule 8a. Include your league and the item stats "
                 "so people can help you price it."))
+        elif (destination and p.subreddit.casefold() in (FIRST_GAME, SECOND_GAME)
+              and reason_set.source == "toolbox_wiki" and re.fullmatch(r"t3_[a-z0-9]+", p.fullname)
+              and getattr(getattr(view.reddit, "settings", None), "devvit_removal_messages", False)):
+            # The copier verifies the post-specific link on the removing app's public notice.
+            link = f"[Questions Thread]({destination[1]}#question-{p.fullname})"
+            if variant == "short_help":
+                text = (f"Hey! We keep quick questions in the {link} under Rule 8a. "
+                        "We’ll try to copy yours there and let you know here when someone answers. "
+                        "If you don’t see it there in 15 minutes, feel free to ask there yourself.")
+            else:
+                text = (f"Hey! We keep short questions and price checks in the {link} under Rule 8a. "
+                        "We’ll try to copy short gameplay questions there and let you know when someone answers. "
+                        "For a price check, please ask there with your league and item stats.")
+            reason = replace(reason, text=text)
+        elif destination and suggested and variant == "short_help":
+            reason = replace(reason, text=(
+                "Hey! Could you ask this in the [Questions Thread]("+destination[1]+") instead? "
+                "We keep quick help questions there under Rule 8a."))
     body=render_removal_message(reason_set,reason,kind=p.kind,subreddit_name=p.subreddit,
                                 title=p.title or p.fullname,url=p.permalink)
     if p.kind=="submission":
