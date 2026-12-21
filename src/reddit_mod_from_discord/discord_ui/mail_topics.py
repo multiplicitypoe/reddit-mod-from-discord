@@ -11,6 +11,7 @@ import re
 import discord
 
 from .mail import plain, resolve
+from .mail_plan import moderator_application
 from . import mail_format
 
 log = logging.getLogger(__name__)
@@ -405,7 +406,10 @@ async def render(
         room = None
     sub = community or (data.author.name or "").split(" ")[0].removeprefix("r/") or setup
     if room is None:
-        category = "Appeal" if thread.get("appealInfo") else "Removal" if thread.get("context") else "Question"
+        if moderator_application(thread):
+            category = "Mod application"
+        else:
+            category = "Appeal" if thread.get("appealInfo") else "Removal" if thread.get("context") else "Question"
         try:
             room = await root.create_thread(
                 name=f"r/{sub} · {category} {str(root.id)[-6:]}",

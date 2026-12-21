@@ -467,3 +467,19 @@ def test_withdrawal_does_not_invite_another_denial(monkeypatch):
         assert not m.choose(t,proposal,check).archive_first
     t["messages"][-1]["text"]+=" Can you still check the other removal?"
     assert not m.choose(t,proposal,checks).archive_first
+
+
+def test_application_and_followup_stay_with_moderators(monkeypatch):
+    from reddit_mod_from_discord.discord_ui import mail_sources
+    monkeypatch.setattr(m, "_suggest", AsyncMock(side_effect=AssertionError("unexpected review")))
+    for sub in (FIRST_GAME, SECOND_GAME):
+        thread = sample()
+        thread.update(subject="[Apply] Mod Application", community=sub)
+        thread["messages"][0]["text"] = "How would you handle a personal attack? https://redd.it/example"
+        for live in (False, True):
+            asyncio.run(mail_sources.gather(None, None, thread))
+            plan = asyncio.run(m.recommend(Obj(setup_id=sub), None, thread, live=live))
+            assert plan.why.startswith("Mod application")
+            assert not (plan.draft or plan.post or plan.close or plan.archive_first or plan.overturn)
+            thread["messages"].extend([dict(mod=True, text="Thanks!"), dict(mod=False, text="All good!")])
+    assert not m.moderator_application(dict(subject="[apply] mod application complaint"))
