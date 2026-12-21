@@ -146,3 +146,27 @@ def test_participation_lookup_only_for_promotion():
     result=asyncio.run(post_rules.participation(api,"t3_sample",[dict(rule="9d")]))
     assert result["participation"]["other_threads_in_sample"]==4
     api._call.assert_awaited_once_with("participation",id="t3_sample")
+
+
+def test_review_capacity_stays_within_the_enabled_pair(tmp_path, monkeypatch):
+    from reddit_mod_from_discord.store import BotStore
+
+    async def run():
+        store = BotStore(str(tmp_path / "reviews.db"))
+        await store.connect()
+        try:
+            a, b = posts.FIRST_GAME, posts.SECOND_GAME
+            monkeypatch.setenv("DISCUSSION_EVIDENCE_SETUPS", b)
+            for _ in range(5):
+                assert await posts.reserve_review(store, b, "post", 5)
+            assert not await posts.reserve_review(store, b, "post", 5)
+            monkeypatch.setenv("DISCUSSION_EVIDENCE_SETUPS", f"{a},{b}")
+            for _ in range(4):
+                assert await posts.reserve_review(store, b, "post", 5)
+            assert not await posts.reserve_review(store, b, "post", 5)
+            assert await posts.reserve_review(store, a, "post", 5)
+            assert not await posts.reserve_review(store, a, "post", 5)
+            assert await posts.reserve_review(store, b, "context", 5)
+        finally:
+            await store.close()
+    asyncio.run(run())

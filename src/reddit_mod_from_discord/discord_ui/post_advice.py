@@ -47,6 +47,8 @@ crossposted unchanged from the sequel community ordinarily concerns that game. A
 community alone never proves it. Quote the original or local words that show the subject.
 Unseen gallery images do not prevent a game-specific recommendation if the text explicitly
 identifies the game. Do not treat requests for cheats or prohibited tools as routine short help.
+Distinguish a complaint about a slow or broken trading feature from a request for help.
+Mentioning what the player was trying to do does not mean they want pricing advice.
 Where the community policy specifies a referrals thread, a request to exchange
 codes is a Rule 8 violation even if the image is unseen. Distinguish such a request
 from discussion of referral rewards. Distinguish criticism of real money trading
@@ -140,7 +142,7 @@ def checks_for(facts):
             checks["short_help"]=("Does the author's post itself ask for a single practical answer that "
                 "belongs in the Questions Thread under 8a? A specific settings or gameplay question "
                 "can qualify with correct flair and one attempted fix. Exclude build advice, multi-part problems, comparisons, item valuations, guides, "
-                "open discussions, feedback, prohibited tools, rule questions, individual account support and detailed bug reports.")
+                "open discussions, feedback including performance complaints, prohibited tools, rule questions, individual account support and detailed bug reports.")
         checks["inflammatory"]=TONE_CHECK
         checks["accusation"]=(
             "Does the cited passage itself show the author personally calling the developers "
@@ -650,12 +652,13 @@ def missing_review(p, runtime):
     old_tone_media = (p.advice and not p.advice.get("checked_tone")
                       and p.advice.get("why")=="Check the media before deciding. I could only read the text."
                       and any("possible flaming" in t.lower() for t in p.advice.get("triggers",[])))
+    deferred = p.advice and p.advice.get("deferred_day", float("inf")) < int(time.time() // 86400)
     prior_media=(p.advice and p.advice.get("action")=="review" and not p.advice.get("checked_evidence")
                  and not p.advice.get("why") and p.num_reports>0 and bool(p.link_url))
     short_hold=(p.advice and p.advice.get("action")=="approve" and p.held_by
                 and runtime.setup_id in (FIRST_GAME,SECOND_GAME) and not p.advice.get("checked_help")
                 and not p.link_url and len(p.title or "")+len(p.snippet or "")<=500)
-    return bool((prior_media or short_hold or unassessed or new_trigger or old_missing_count or old_price_review or old_tone_review or old_tone_media) and not p.approved and (not p.removed or p.held_by)
+    return bool((deferred or prior_media or short_hold or unassessed or new_trigger or old_missing_count or old_price_review or old_tone_review or old_tone_media) and not p.approved and (not p.removed or p.held_by)
                 and eligible(p,runtime))
 
 
@@ -728,6 +731,15 @@ async def sync_related(p,store):
     return True
 
 
+async def reserve_review(store, setup, kind, limit):
+    # Pool only corresponding passes on the two enabled game communities.
+    # BotStore keeps a reserve for each and enforces both limits atomically.
+    peer = {FIRST_GAME: SECOND_GAME, SECOND_GAME: FIRST_GAME}.get(setup)
+    enabled = os.getenv("DISCUSSION_EVIDENCE_SETUPS", "").split(",")
+    partner = f"{kind}:{peer}" if setup in enabled and peer in enabled else None
+    return await store.reserve_advice(f"{kind}:{setup}", limit=limit, partner=partner)
+
+
 async def more_context(selected,catalog,runtime,store,p,raw):
     replies=list(selected["replies"])
     if p.num_comments and p.num_reports>0 and not p.held_by:
@@ -741,7 +753,7 @@ async def more_context(selected,catalog,runtime,store,p,raw):
     expanded=catalog if len(json.dumps(catalog))<26000 else selected["rules"]
     if not images and replies==selected["replies"] and expanded==selected["rules"]:
         return
-    if not await store.reserve_advice("context:"+runtime.setup_id,limit=12):
+    if not await reserve_review(store, runtime.setup_id, "context", 12):
         return
     return dict(selected,rules=expanded,replies=replies,
                 unseen_media=selected["unseen_media"] and not images),images
@@ -820,7 +832,8 @@ async def enrich(p,runtime,store,get_setups=tuple):
                 if old and old[0]>time.monotonic():
                     p.advice=old[1].copy()
                     return
-            if not await store.reserve_advice("post:"+runtime.setup_id,limit=40):
+            if not await reserve_review(store, runtime.setup_id, "post", 40):
+                p.advice["deferred_day"] = int(time.time() // 86400)
                 return
             async def more(selected):
                 return await more_context(selected,rules,runtime,store,p,raw)
