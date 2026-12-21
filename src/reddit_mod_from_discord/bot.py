@@ -1214,8 +1214,9 @@ class RedditModBot(discord.Client):
             refresh_advice = True
         if refresh_advice and not payload.handled:
             # Never retain an unsupported recommendation after a substantive edit.
+            retry = "retry_at" in (payload.advice or {})
             payload.advice = None
-            await post_advice.enrich(payload, runtime, self.store, lambda: self._get_runtimes_for_guild(guild.id))
+            await post_advice.enrich(payload, runtime, self.store, lambda: self._get_runtimes_for_guild(guild.id), retry=retry)
             if await self.store.get_view(message_id) != view_record:
                 return False
             changed = True
