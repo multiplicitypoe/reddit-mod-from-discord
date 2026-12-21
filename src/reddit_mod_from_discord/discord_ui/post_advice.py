@@ -141,6 +141,14 @@ def checks_for(facts):
             checks["decisive"]+=(" For 8a read the full post with the excerpt. The specific 8a removal "
                 "reason covers quick questions even when the public rule is about trade. "
                 "One practical question with one attempted fix qualifies, regardless of flair.")
+            if facts.get("visual_help"):
+                checks["progress"]=("Read the images and captions independently of the proposed explanation. "
+                    "Is the author asking how to reach, open or unlock something in the game?")
+                checks["setting"]="Is this specifically about changing a single control or display setting?"
+                checks["simple"]=("Under this community's 8a rule, would you redirect the author's request to the "
+                    "Questions Thread based on the full text and images alone? Ignore the proposal. A player "
+                    "wondering if they missed a step or encountered a bug is asking for gameplay help. Exclude "
+                    "documented bugs, feedback, discussion, build advice, account issues, pricing and multiple requests.")
             checks["short_help"]=("Does the author's post itself ask for a single practical answer that "
                 "belongs in the Questions Thread under 8a? A specific settings or gameplay question "
                 "can qualify with correct flair and one attempted fix. Exclude build advice, multi-part problems, comparisons, item valuations, guides, "
@@ -523,8 +531,13 @@ async def read_post(call,facts,catalog,images,*,second=False):
         return None
     plan=json.loads(choice["message"]["content"])
     validate(facts,plan)
+    if images and not facts.get("pricing_images") and plan["rule"]=="8a" and plan["action"]=="remove":
+        facts=dict(facts,visual_help=True)
     check=await verify(call,facts,plan,catalog,images=images if not facts.get("pricing_images") else ())
     result=choose(facts,plan,check["answers"])
+    if (images and result and result.get("rule")=="8a" and plan["action"]=="remove"
+            and not facts.get("pricing_images") and not facts.get("reports")):
+        result=visual_help(facts,check["answers"],result)
     if (result and result["action"]=="review" and not result.get("recommendation")
             and result.get("rule")==plan["rule"] and not facts["incomplete"]
             and plan["action"]=="remove" and plan["rule"]=="1d"):
@@ -546,6 +559,28 @@ async def read_post(call,facts,catalog,images,*,second=False):
         if result.get("rule")=="8a" and plan["action"]=="remove":
             result.pop("quote", None)
     return result
+
+
+def visual_help(facts,answers,fallback):
+    # Ground the short description in the independently checked request. An
+    # unsupported guess about a location or solution must not reach the card.
+    if (facts.get("reports") or facts.get("original") or facts.get("incomplete")
+            or facts.get("unseen_media") or len(facts["body"])>1400
+            or any("crowd control" not in t.lower() and "reputation filter" not in t.lower()
+                   for t in facts.get("triggers",[]))):
+        return fallback
+    scores={a["name"]:a["probability"] for a in answers}
+    intents=[k for k in ("progress","setting") if scores.get(k,0)>=.90]
+    if len(intents)!=1:
+        return fallback
+    why=("They’re asking how to unlock the next step. The screenshots show where they’re stuck."
+         if intents[0]=="progress" else "They’re asking how to change one setting.")
+    if (min(scores.get(k,0) for k in ("simple","short_help","relevant","decisive"))>=.90
+            and max(scores.get(k,0) for k in ("account","sequel","exchange","cheat","inflammatory","accusation"))<.5):
+        return dict(action="review",recommendation="remove",rule="8a",variant="short_help",why=why)
+    if fallback.get("recommendation"):
+        return fallback
+    return dict(fallback,why=why+" Redirect a help request, but keep a documented bug report.")
 
 
 async def tool_request(call, facts, fallback):
@@ -758,6 +793,9 @@ def missing_review(p, runtime):
         and PRICE_TOPIC.search(f"{p.title} {p.snippet or ''}"))
     old_inline = (p.advice and p.advice.get("rule")=="8a"
                   and (p.advice.get("why") or "").startswith("Is this asking for a price on the item shown?"))
+    old_visual_help = (p.advice and p.advice.get("image_reviewed") and p.advice.get("rule")=="8a"
+        and not p.advice.get("checked_visual_help") and not p.advice.get("recommendation")
+        and (p.advice.get("why") or "").startswith("A quick fix belongs in the Questions Thread."))
     old_missing_count = (p.held_by and p.advice and not p.num_reports and not reasons(p)
         and not p.advice.get("checked_count")
         and p.advice.get("why")=="Reddit didn’t supply a complete report list for this review.")
@@ -771,7 +809,7 @@ def missing_review(p, runtime):
     short_hold=(p.advice and p.advice.get("action")=="approve" and p.held_by
                 and runtime.setup_id in (FIRST_GAME,SECOND_GAME) and not p.advice.get("checked_help")
                 and not p.link_url and len(p.title or "")+len(p.snippet or "")<=500)
-    return bool((deferred or old_inline or prior_media or short_hold or unassessed or new_trigger or old_missing_count or old_price_review or old_tone_review or old_tone_media) and not p.approved and (not p.removed or p.held_by)
+    return bool((deferred or old_inline or old_visual_help or prior_media or short_hold or unassessed or new_trigger or old_missing_count or old_price_review or old_tone_review or old_tone_media) and not p.approved and (not p.removed or p.held_by)
                 and eligible(p,runtime))
 
 
@@ -999,6 +1037,7 @@ async def enrich(p,runtime,store,get_setups=tuple):
         if p.advice:
             p.advice["checked_count"]=True
             p.advice["checked_help"]=True
+            p.advice["checked_visual_help"]=True
             p.advice["checked_evidence"]=True
             if p.advice.get("rule")=="8a" and p.link_url:
                 p.advice["pricing_checked"]=True

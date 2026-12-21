@@ -1551,3 +1551,28 @@ def test_missing_inline_panel_gets_one_text_review_without_approval(monkeypatch)
     assert read.await_count==2 and read.await_args.args[1]["unseen_media"]
     assert p.advice["action"]=="review" and not p.advice.get("recommendation")
     assert not m.missing_review(p,rt)
+
+
+def test_visual_help_uses_verified_intent_without_guessing_the_solution():
+    from reddit_mod_from_discord.discord_ui import post_advice as m
+    facts=dict(title="Locked gate",body="Which key?",community=m.SECOND_GAME,reports=[],
+               rules=dict(removal_reasons=[dict(rule="8a")]),triggers=["Crowd Control"],visual_help=True)
+    fallback=dict(action="review",rule="8a",why="Original proposal")
+    def review(**scores):
+        values=dict(simple=.98,progress=.99,setting=.01,short_help=.95,relevant=.99,decisive=.95)
+        values.update(scores)
+        return m.visual_help(facts,[dict(name=k,probability=v) for k,v in values.items()],fallback)
+    assert "progress" in m.checks_for(facts)
+    result=review()
+    assert result["action"]=="review" and result["recommendation"]=="remove"
+    assert "unlock" in result["why"] and "key" not in result["why"]
+    for change in (dict(simple=.6),dict(account=.8),dict(setting=.97),dict(short_help=.4)):
+        assert not review(**change).get("recommendation")
+    assert "setting" in review(progress=.02,setting=.95)["why"]
+    for change in (dict(reports=["something else"]),dict(triggers=["possible abuse"]),
+                   dict(unseen_media=True),dict(incomplete=True),dict(original=dict(title="original"))):
+        original=facts.copy()
+        facts.update(change)
+        assert review()==fallback
+        facts.clear()
+        facts.update(original)
