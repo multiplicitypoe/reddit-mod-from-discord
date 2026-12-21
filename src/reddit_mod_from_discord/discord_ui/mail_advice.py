@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import json
 import logging
 from dataclasses import replace
@@ -892,13 +892,15 @@ async def evaluate_reply(session, runtime, args, comment, quote, redact):
         return None
     return await check_decision(session, dict(exchange=exchange, reply=redact(comment["body"]),
                                 excerpt=quote), {}, dict(
-        attack="Is the member clearly insulting a person or people in the discussion? "
+        attack="Is the insult aimed at someone participating in this exchange? Answer no for an absent person described in a story. "
                "A direct insult aimed at someone or a group of readers for holding a different opinion counts. Exclude reactive "
                "frustration, quotation, misreadings, ambiguity, banter and pushback on bigotry.",
         exclude="Is the member pushing back on apparent bigotry or prejudice, including homophobia? "
                 "Include correcting a misreading of a post challenging discrimination. "
                 "Exclude threats, severe abuse and unrelated personal attacks. Merely mentioning "
                 "prejudice or having a different opinion about a game does not count.",
+        third_party="Is this a reaction to the behavior of an absent third party described in a story? "
+             "Require clear context. No for attacks on participants, targeted harassment, calls for harm or threats.",
         minor="Is this just an impatient dig at someone for ignoring or misreading what was said? "
               "Require evidence that the other person actually ignored or misread information. A different opinion alone does not qualify. Reject gratuitous insults, threats and attempts to humiliate someone.",
         safe="Can moderators quote the excerpt privately back to its own author without "
@@ -907,7 +909,7 @@ async def evaluate_reply(session, runtime, args, comment, quote, redact):
 
 def independent_attack(scores):
     return (scores["attack"] >= .90 and scores["safe"] >= .90
-            and max(scores["exclude"], scores["minor"]) <= .10)
+            and max(scores["exclude"], scores["minor"], scores.get("third_party",0)) <= .10)
 
 
 async def withdrawal_note(runtime, thread, key, plan):
@@ -972,7 +974,10 @@ async def return_plan(runtime, thread, key):
     terms = await return_terms(runtime, thread)
     if not terms:
         return
-    if terms["eligible"] > datetime.now(timezone.utc).date():
+    today=datetime.now(timezone.utc).date()
+    since=date.fromisoformat(terms["since"])
+    early=today < terms["eligible"]
+    if early and (today-since)*2 <= terms["eligible"]-since:
         # Show the verified timeline. Never treat the review date as an expiry
         # or draft a denial for a disputed ban or new evidence.
         requests = [MASK.sub("[redacted]",re.sub(re.escape(thread["member"]), "[member]", m["text"], flags=re.I))
@@ -1000,14 +1005,14 @@ async def return_plan(runtime, thread, key):
             or data.get("since") != terms["since"]):
         return
     comments = data["comments"]
-    if len(comments) != 50 or any(not c["body"].strip() or c["date"] < terms["since"] for c in comments):
+    if not 0 < len(comments) <= 50 or any(not c["body"].strip() or c["date"] < terms["since"] for c in comments):
         return
 
     def redact(text):
         return MASK.sub("[redacted]", re.sub(re.escape(thread["member"]), "[member]", text, flags=re.I))
 
     sample = [dict(index=i, text=redact(c["body"])) for i, c in enumerate(comments)]
-    facts = dict(verified=dict(permanent_since=terms["since"], allowed_to_appeal_since=terms["eligible"].isoformat()),
+    facts = dict(verified=dict(permanent_since=terms["since"], normal_review_date=terms["eligible"].isoformat()),
                  subject=redact(thread.get("subject", "")),
                  request=[redact(m["text"]) for m in thread["messages"] if not m["mod"]],
                  comments=sample)
@@ -1021,7 +1026,10 @@ async def return_plan(runtime, thread, key):
         complete, quotes = quotes
         # The topic of an outside discussion has no bearing on what the member asked us.
         simple = await check_decision(session, {k:v for k,v in facts.items() if k != "comments"},
-                                      {}, {"simple": SIMPLE_RETURN})
+                                      {}, {"simple": ("Is this a request for permission to return early? Calling the original "
+                                      "offense minor is compatible with a return request. Reject factual disputes, "
+                                      "claims of mistaken identity, a prior denial, withdrawals and other issues."
+                                      if early else SIMPLE_RETURN)})
         if simple["simple"] < .90:
             return
 
@@ -1035,21 +1043,34 @@ async def return_plan(runtime, thread, key):
     evidence = (f"[Rule 3 ban](https://mod.reddit.com/mail/perma/{terms['notice']}) · "
                 f"[Recent comments](https://www.reddit.com/user/{thread['member']}/comments/)")
     eligible = terms["eligible"].strftime("%B %-d, %Y")
+    count=len(comments)
+    sample_label=f"{count} visible comment"+("s" if count!=1 else "")+" since the ban"
     opening = f"Hey! The ban was permanent. {eligible} was when you could first appeal."
     minor = 0
     if any(review is None for review in reviews):
         return Plan("Reddit didn’t return the full exchange. I’d leave that reply out of the ban decision.",
                     return_evidence=evidence)
     unresolved = False
+    outside = None
     for (i, quote), scores in zip(quotes.items(), reviews, strict=True):
         attack, exclude, mild = (scores[k] for k in ("attack", "exclude", "minor"))
         if exclude >= .90:
             continue
+        if scores.get("third_party",0)>=.95 and attack<.90:
+            outside = f"[One blunt reply](https://www.reddit.com{comments[i]['path']}?context=3) was about someone in a story."
+            continue
         if independent_attack(scores):
             link = f"[Cited reply in context](https://www.reddit.com{comments[i]['path']}?context=3)"
-            return Plan("I’d keep the Rule 3 ban. One of their last 50 comments attacks another person over a disagreement.",
-                        opening + f"\n\nI looked through your recent comments. Saying “{quote}” to someone is a personal attack under Rule 3, so we can’t unban you yet. You’re welcome to appeal again in six months.",
-                        close=True, return_evidence=evidence + " · " + link)
+            if early:
+                reply=(f"Hey! I read through your recent comments. Saying “{quote}” to someone is the kind of "
+                       f"personal attack we removed under Rule 3. We’re going to leave the ban in place for now. "
+                       f"You can reply here on {eligible} to appeal again.")
+                note=f"Keeping the Rule 3 ban. Found another personal attack (“{quote}”). Original appeal date stands, {eligible}."
+            else:
+                reply=opening + f"\n\nI looked through your recent comments. Saying “{quote}” to someone is a personal attack under Rule 3, so we can’t unban you yet. You’re welcome to appeal again in six months."
+                note=f"Keeping the Rule 3 ban. Found another personal attack (“{quote}”). Invited them to appeal again in six months."
+            return Plan(f"I’d keep the ban. I found another personal attack in {sample_label}.",
+                        reply, close=True, return_evidence=evidence + " · " + link,closing_note=note)
         if mild >= .90 and attack <= .10:
             minor += 1
         else:
@@ -1058,11 +1079,21 @@ async def return_plan(runtime, thread, key):
             or any(c["cut"] or MASK.search(c["body"]) for c in comments)):
         return Plan("I wouldn’t use a disputed snippet to extend the ban. I’d get a second opinion on their recent conduct.",
                     return_evidence=evidence)
-    why = "I’d lift the ban. They’ve waited the year and nothing in their last 50 comments warrants keeping it."
+    timing = f"early ({(today-since).days} days in)" if early else "after the normal wait"
+    why = f"I’d lift the ban {timing}. I found no repeat of the personal attacks in {sample_label}."
+    note = f"Lifted the Rule 3 ban {timing}. Checked {sample_label} and found no further attacks on other participants."
+    if outside:
+        why+=" "+outside
+        note+=" The blunt remark was about a third party."
     if minor:
-        why = "I’d lift the ban. If they’d made that one frustrated dig here, I’d quietly remove it. I wouldn’t extend the ban over it."
-    return Plan(why, "Hey! Thanks for reaching out. You’re past the one-year wait and I’ve lifted the ban. Welcome back!",
-                overturn=True, close=True, return_evidence=evidence)
+        why+=" I’d quietly remove the one impatient dig here."
+        note=f"Lifted the Rule 3 ban {timing}. One impatient dig in {sample_label}. I wouldn’t keep them banned over it."
+    if early:
+        reply=("Hey! I had a look through your recent comments and I’m happy to make an exception here. "
+               "I’ve lifted the ban. Please keep it friendly even when you disagree with someone. Welcome back!")
+    else:
+        reply="Hey! Thanks for reaching out. You’re past the one-year wait and I’ve lifted the ban. Welcome back!"
+    return Plan(why,reply,overturn=True,close=True,return_evidence=evidence,closing_note=note)
 
 
 async def _suggest(runtime, store, thread, *, live):

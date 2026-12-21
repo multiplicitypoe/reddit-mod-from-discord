@@ -188,7 +188,7 @@ def test_return_after_one_year_is_a_review_not_an_expiry(monkeypatch):
     monkeypatch.setenv("MAIL_ADVICE_KEY","fake")
     candidate=dict(index=7,quote=excerpt)
     decision=dict(complete=True,candidates=[candidate])
-    scores=dict(simple=.98,rest=.99,attack=.97,exclude=.02,minor=.01,safe=.99)
+    scores=dict(third_party=.01,simple=.98,rest=.99,attack=.97,exclude=.02,minor=.01,safe=.99)
     async def send(session,method,payload):
         if method=="decisions":
             facts=json.loads(payload["input"][0]["content"])["evidence"]
@@ -261,6 +261,23 @@ def test_return_after_one_year_is_a_review_not_an_expiry(monkeypatch):
         assert not await review()
         data["revision"]="now"
         comments.pop()
+        assert "49 visible" in (await review()).why
+        from datetime import datetime, timezone, timedelta
+        since=(datetime.now(timezone.utc).date()-timedelta(days=210)).isoformat()
+        thread["prior"][0]["date"]=data["since"]=since
+        del comments[10:]
+        for c in comments:
+            c["date"]=datetime.now(timezone.utc).date().isoformat()
+        decision.update(candidates=[candidate])
+        comments[7].update(body=excerpt)
+        plan=await review()
+        assert plan.close and not plan.overturn and "six months" not in plan.draft
+        assert excerpt in plan.draft and excerpt in plan.closing_note and "10 visible" in plan.why
+        scores.update(third_party=.99,attack=.05)
+        plan=await review()
+        assert plan.overturn and "story" in plan.why and "third party" in plan.closing_note
+        assert "exception" in plan.draft and "third party" not in plan.draft
+        comments.clear()
         assert not await review()
         api._call.reset_mock()
         original["member"]="different"

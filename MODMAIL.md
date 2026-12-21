@@ -11,6 +11,14 @@ Start with one decision you want to improve. Open a pull request with a fictiona
 | Suggest an action and check the draft | [Recommendations](src/reddit_mod_from_discord/discord_ui/mail_advice.py) and [local decisions and Plan](src/reddit_mod_from_discord/discord_ui/mail_plan.py) |
 | Show the thread, draft and buttons | [Inbox and threads](src/reddit_mod_from_discord/discord_ui/mail_topics.py) and [actions](src/reddit_mod_from_discord/discord_ui/mail_cards.py) |
 
+## Requests to return after a permanent conduct ban
+
+For a first request after most of a verified one-year wait, show the same review a moderator would get after the anniversary. The date still matters for an early refusal. Keep the original date, and never restart the wait for asking early.
+
+Read up to 50 visible comments since the ban outside the paired communities. Show the actual sample size. Check concerning replies against their surrounding conversations. Distinguish a personal attack on another participant from a frustrated reaction to a story about someone else. Handle disputes over the original facts separately.
+
+Only a moderator can choose to lift a ban. The action form separates the member reply from an optional, editable private note in that modmail conversation. If either is unconfirmed, check the thread before acting again.
+
 ## Moderator applications
 
 [Application review](src/reddit_mod_from_discord/discord_ui/applications.py) runs on first delivery of a new application in an enabled inbox. [Devvit](devvit/src/server/application.ts) pages through up to 1,000 recent posts and 1,000 recent comments across Reddit. Only contributions in the paired communities enter the review. Each note shows how many were read and how many were found. These are sample counts. Deleted content, sensitive posts and text beyond 10,000 characters per item or 220,000 overall can limit coverage. The reviewer reads the returned text in batches, then checks up to two examples against the original exchanges. Form answers stay out of the model calls.

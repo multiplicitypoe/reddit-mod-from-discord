@@ -327,7 +327,7 @@ class Decision(discord.ui.DynamicItem[discord.ui.Button],
 
 
 class DecisionReply(discord.ui.Modal):
-    def __init__(self, cards, owner, mid, op, tag, draft, member, sub):
+    def __init__(self, cards, owner, mid, op, tag, draft, member, sub, *, thread_note=None):
         verb = {"follow":"Follow up","waitnote":"Private note","note":"Private note","noteclose":"Private note + close","unban":"Unban, reply & close","restore":"Approve, reply & close","explain":"Reply & close"}[op]
         super().__init__(title=f"{verb} · {member}"[:45], timeout=300)
         self.started = time.monotonic()
@@ -342,7 +342,12 @@ class DecisionReply(discord.ui.Modal):
                                          style=discord.TextStyle.paragraph,default=draft)
         self.add_item(self.body)
         self.note = None
-        if op=="unban":
+        self.thread_note=bool(thread_note)
+        if thread_note:
+            self.note=discord.ui.TextInput(label="Private modmail note · mods only (optional)", required=False,
+                max_length=1000, style=discord.TextStyle.paragraph, default=thread_note)
+            self.add_item(self.note)
+        elif op=="unban":
             self.note=discord.ui.TextInput(label="Private Reddit mod note (optional)", required=False,
                 placeholder="Why you overturned the ban", max_length=220, style=discord.TextStyle.paragraph)
             self.add_item(self.note)
@@ -353,7 +358,7 @@ class DecisionReply(discord.ui.Modal):
             return
         await self.cards.decide(interaction,self.op,self.tag,mid=self.mid,
                                 usage=mail_metrics.form_usage(self.started,self.body.default,self.body.value),
-                                body=self.body.value.strip(), **({"note": self.note.value.strip()} if self.note is not None else {}))
+                                body=self.body.value.strip(), **({"thread_note" if self.thread_note else "note": self.note.value.strip()} if self.note is not None else {}))
 
 
 logger = logging.getLogger("reddit_mod_from_discord")
@@ -602,7 +607,7 @@ class MailCards:
             return room.id
         return None
 
-    async def decide(self, interaction, op, tag, *, mid=None, body=None, note=None, usage=None):
+    async def decide(self, interaction, op, tag, *, mid=None, body=None, note=None, thread_note=None, usage=None):
         owner = interaction.user.id
         modal = op in ("explain","restore","unban","note","noteclose","follow","waitnote") and mid is None
         if not modal:
@@ -652,13 +657,17 @@ class MailCards:
                         draft=row["suggestion"] if parts[0]=="lift" else LIFT_COPY
                     else:
                         draft = alternative(interaction.message) if conditional(row) and op!="restore" else row["suggestion"]
+                    if ((op,parts[0]) in (("unban","lift"),("explain","close"))
+                            and len(parts)==3 and getattr(interaction.message,"embeds",None)):
+                        thread_note=closing_note(interaction.message.embeds[0])
                     await interaction.response.send_modal(DecisionReply(
-                        self,owner,root,op,tag,draft,recipient(interaction.message),cfg.reddit_subreddit))
+                        self,owner,root,op,tag,draft,recipient(interaction.message),cfg.reddit_subreddit,
+                        thread_note=thread_note))
                     return
                 token = acting_discord_user.set(owner)
                 try:
                     async with mail_metrics.measure(self.bot.store,op,usage):
-                        message = await self.apply_decision(r,interaction.guild,cid,row,op,body,**({"note":note} if op=="unban" else {}))
+                        message = await self.apply_decision(r,interaction.guild,cid,row,op,body,**({"thread_note":thread_note} if thread_note else {"note":note} if op=="unban" else {}))
                 finally:
                     acting_discord_user.reset(token)
                 break
@@ -670,7 +679,7 @@ class MailCards:
         send = interaction.response.send_message if modal else interaction.followup.send
         await send(message,ephemeral=True,allowed_mentions=discord.AllowedMentions.none(),**({} if message.startswith(("Replied","Reply sent","Approved · Replied","Unbanned · Replied")) else saved_text(body,note)))
 
-    async def apply_decision(self, runtime, guild, cid, row, op, body, *, note=None):
+    async def apply_decision(self, runtime, guild, cid, row, op, body, *, note=None, thread_note=None):
         private=op in ("note","noteclose","waitnote")
         if body and not private and PRIVATE_SIGNAL.search(body):
             return "Remove private account signals from the reply. Nothing sent."
@@ -771,7 +780,17 @@ class MailCards:
                     thread.get("lastMemberId")!=row["event"] or row["answered"]):
                 return "The conversation changed. No note added."
             return await self.save_note(runtime,guild,cid,row,op,body,thread)
-        if op=="unban":
+        if thread_note:
+            if (not decision or not verified_ban(thread) or decision.split("/")[-1]!=thread["banKey"]
+                    or thread.get("lastMemberId")!=row["event"] or note or thread_note.strip()==body.strip()
+                    or (op,decision.split("/")[0]) not in (("unban","lift"),("explain","close"))):
+                return "Ban or conversation changed. Nothing sent."
+            result=await runtime.reddit.appeal_reply(cid,row["revision"],thread["banKey"],body,thread_note,lift=op=="unban")
+            mail_metrics.delivery(all(result.get(k) for k in ("sent","noted","closed"))
+                                  and (op!="unban" or result.get("unbanned")))
+            if op=="unban" and not result.get("unbanned"):
+                return "Couldn’t verify the unban. No reply sent. Check Reddit before retrying."
+        elif op=="unban":
             if (not decision or not verified_ban(thread) or decision.split("/")[-1]!=thread["banKey"]
                     or thread.get("lastMemberId")!=row["event"]):
                 return "Ban or conversation changed. Nothing sent."
@@ -784,7 +803,7 @@ class MailCards:
                                                        body=body,post=post)
         done = [label for key,label in [("unbanned","Unbanned"),("approved","Approved"),("sent","Replied"),("closed","Closed")]
                 if result.get(key)]
-        if op=="unban" and note:
+        if (op=="unban" and note) or (thread_note and result.get("sent")):
             done.append("Note saved" if result.get("noted") else "Note not confirmed")
         if not done:
             if result.get("changed"):
@@ -806,6 +825,8 @@ class MailCards:
                                               body=body if result.get("sent") else None)
                 if not updated:
                     return label+". Discord hasn’t caught up. Don’t resend."
+                if thread_note and not result.get("noted"):
+                    return label+". Don’t resend the reply. Check private notes in the conversation."
                 return None
             elif result.get("unbanned"):
                 await self.refresh(runtime,guild,cid,row,approved=None)
