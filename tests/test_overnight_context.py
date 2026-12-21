@@ -193,3 +193,34 @@ def test_hidden_information_check_distinguishes_tools_from_settings():
     assert (plan["action"], plan["rule"], plan["recommendation"]) == ("review","1","remove")
     assert decide(.01,.99) == fallback
     assert decide(.99,.01) == fallback
+
+
+def test_game_screenshot_on_native_posts_and_verified_crossposts():
+    url="https://i.redd.it/fixture.png"
+    raw=dict(url=url,nsfw=False,is_self=False,gallery_urls=[url])
+    facts=dict(community=posts.FIRST_GAME,title="An unexpected boss",body="",
+               rules=dict(removal_reasons=[dict(rule="4")]))
+    assert posts.game_screenshot(raw,facts)==url
+    for update in (dict(nsfw=True),dict(is_video=True),dict(url="https://example.org/x.jpg"),
+                   dict(gallery_urls=[url,url]),dict(parent_id="t3_other"),dict(body="![img]")):
+        assert not posts.game_screenshot(dict(raw,**update),facts)
+    raw["parent_id"]="t3_source"
+    facts["original"]=dict(community=posts.SECOND_GAME,title="A boss fight",body="At last")
+    facts["game_image"]=posts.game_screenshot(raw,facts)
+    assert facts["game_image"]==url
+
+    def read(**scores):
+        call=AsyncMock(return_value=dict(answers=[dict(type="predicate",name=k,probability=v)
+                                                for k,v in scores.items()]))
+        result=asyncio.run(posts.game_scope(call,facts))
+        content=call.await_args.kwargs["input"][0]["content"]
+        assert content[1]==dict(type="input_image",image_url=url,detail="high")
+        assert "At last" in content[0]["text"] and "An unexpected boss" in content[0]["text"]
+        return result
+
+    plan=read(evidence=.99,exclusive=.99,first_game=0)
+    assert plan["action"]=="review" and plan["recommendation"]=="remove" and plan["image_reviewed"]
+    assert not read(evidence=.99,exclusive=.99,first_game=.99)
+    assert not read(evidence=.99,exclusive=.01,first_game=0)
+    assert not read(evidence=.99,exclusive=.99)
+    assert not read(evidence=.5,exclusive=.99,first_game=.01)
