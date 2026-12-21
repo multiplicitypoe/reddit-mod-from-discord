@@ -948,7 +948,11 @@ def reason_form(view,ref,reason_set,reason,*,suggested=False):
     if (suggested and p.kind=="submission" and p.subreddit.casefold()=="pathofexile"
             and reason.key=="4" and (p.advice or {}).get("redirect")):
         from dataclasses import replace
-        reason=replace(reason,text="Hey! This looks like a Path of Exile 2 post. Could you repost it in r/PathOfExile2? We keep this sub focused on Path of Exile 1 under [Rule 4](https://www.reddit.com/r/pathofexile/wiki/rules/#wiki_4._content_must_feature_path_of_exile_1).")
+        source=p.advice.get("existing_source") or ""
+        intro=(f"Hey! The [original post](https://redd.it/{source}) is already up in r/PathOfExile2. We removed just the copy here."
+               if re.fullmatch(r"[a-z0-9]{1,16}",source) else
+               "Hey! This looks like a Path of Exile 2 post. Could you repost it in r/PathOfExile2?")
+        reason=replace(reason,text=intro+" We keep this sub focused on Path of Exile 1 under [Rule 4](https://www.reddit.com/r/pathofexile/wiki/rules/#wiki_4._content_must_feature_path_of_exile_1).")
     if (suggested and p.kind=="submission" and reason.key=="8" and (p.advice or {}).get("variant")=="referral"):
         from dataclasses import replace
         reason=replace(reason,text=(

@@ -31,14 +31,20 @@ def test_native_crosspost_requires_exact_parent_and_public_text():
     assert "recommendation" not in weak
     def scoped(prob):
         call=AsyncMock(return_value=dict(answers=[dict(type="predicate",name=k,probability=prob)
-                                                   for k in ("exclusive","explicit")]))
-        result=asyncio.run(posts.scope_review(call,facts,plan,weak))
+                                                   for k in ("exclusive","evidence")]))
+        result=asyncio.run(posts.game_scope(call,facts))
         assert "ExampleBuilds" not in str(call.await_args) and "wrong game" not in str(call.await_args)
         return result
     assert scoped(.99)["recommendation"]=="remove"
-    assert scoped(.01)==weak
+    assert scoped(.01) is None
     facts["incomplete"]=True
-    assert "recommendation" not in check(.99)
+    assert "recommendation" not in check(.99) and scoped(.99) is None
+    facts["incomplete"]=False
+    facts["original"].update(community=posts.SECOND_GAME,body="Can I sustain T16 waystones?")
+    assert "just this copy" in scoped(.99)["why"]
+    facts["body"]=facts.pop("original")["body"]
+    assert "Waystones" in scoped(.99)["why"] and "just this copy" not in scoped(.99)["why"]
+    assert scoped(.01) is None
 
 
 def test_covered_reports_and_prohibited_tool_are_advisory():
