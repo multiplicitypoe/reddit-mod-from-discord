@@ -835,3 +835,46 @@ def test_single_item_decision_after_filter_hold_refreshes_without_sending():
         row["decision"]=binding(thread,Plan("",close=True))
         assert not await evidence_changed(store,"example",thread,row)
     asyncio.run(run())
+
+
+def test_log_only_refresh_may_continue_the_same_approved_reply_once():
+    from copy import deepcopy
+    from reddit_mod_from_discord.discord_ui.mail_cards import binding, Plan
+    from reddit_mod_from_discord.discord_ui.mail import add_history
+
+    async def run():
+        logs=["2026 UTC - u/reddit: removelink [modlog] (Reputation Filter)"]
+        thread=dict(canReply=True,revision="same/1/abc",lastMemberId="abc",
+                    messages=[dict(mod=False,text="Could you have another look?")],
+                    context=[dict(id="t3_sample",status="removed",linked=True)])
+        store=Obj(list_modlog_entries=AsyncMock(return_value=logs),mail_card=AsyncMock())
+        plan=Plan("",close=True)
+        await add_history(store,"s",thread)
+        row=dict(event="abc",card=1,source=2,revision=thread["revision"],suggestion="Hey! Draft.",
+                 decision=binding(thread,plan),answered=0,closed=None,duplicate_of=None)
+        logs.append("2026 UTC - u/OtherMod: removelink [modlog]")
+        await add_history(store,"s",thread)
+        new=dict(row,decision=binding(thread,plan))
+        assert row["decision"]!=new["decision"]
+        cards=MailCards(Obj(store=store))
+        cards.refresh=AsyncMock(return_value=True)
+        cards.answered=AsyncMock(return_value=True)
+        api=Obj(open_mail=AsyncMock(return_value=thread),resolve_mail=AsyncMock(return_value=dict(sent=True,closed=True)))
+        runtime=Obj(setup_id="s",reddit=api)
+        async def submit(body=row["suggestion"]):
+            return await cards.apply_decision(runtime,None,"mail",row,"explain",body)
+        for delta in (dict(suggestion="A different draft"),dict(event="other"),dict(revision="new"),
+                      dict(answered=1),dict(closed=True),dict(decision="reply/key"),dict(duplicate_of="other")):
+            store.mail_card.return_value=dict(new,**delta)
+            assert "Nothing sent" in await submit()
+        store.mail_card.return_value=new
+        assert "Nothing sent" in await submit("Handwritten text")
+        changed=deepcopy(thread)
+        changed["revision"]="later/2/next"
+        api.open_mail.side_effect=[thread,changed]
+        assert "Nothing sent" in await submit()
+        api.resolve_mail.assert_not_awaited()
+        api.open_mail.side_effect=None
+        assert await submit() is None
+        api.resolve_mail.assert_awaited_once_with("mail",thread["revision"],close=True,post=None,body=row["suggestion"])
+    asyncio.run(run())
