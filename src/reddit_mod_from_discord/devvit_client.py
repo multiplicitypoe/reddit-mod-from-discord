@@ -53,11 +53,12 @@ class NoLinkedRedditMod(RuntimeError):
 
 
 class DevvitApiError(RuntimeError):
-    def __init__(self, op: str, status: int, message: str) -> None:
+    def __init__(self, op: str, status: int, message: str, *, retry_after: float = 0) -> None:
         super().__init__(f"Devvit {op} failed ({status}): {message}")
         self.op = op
         self.reason = message
         self.status = status
+        self.retry_after = retry_after
 
 
 class DevvitRedditService:
@@ -86,17 +87,32 @@ class DevvitRedditService:
     async def _call(self, op: str, **args: Any) -> dict[str, Any]:
         if op in {"mailList", "mailOpen", "mailReply", "mailResolve", "mailUnban","mailNote","mailFollowup","mailReopen"} or (op in ACTING_OPS and self.settings.reddit_mod_accounts):
             args["actingMod"] = self._acting_mod()
-        try:
-            return await self._call_once(op, args)
-        except DevvitApiError as err:
-            # 429 means the call never ran, so even an action is safe to repeat.
-            if op in {"mailReply","mailResolve","mailUnban","mailNote","mailFollowup","mailReopen"} or (err.status != 429 and (op not in RETRYABLE_OPS or err.status < 500)):
-                raise
-        except (aiohttp.ClientError, TimeoutError):
-            if op not in RETRYABLE_OPS:
-                raise
-        await asyncio.sleep(RETRY_DELAY_S)
-        return await self._call_once(op, args)
+        # A busy read may be the only way to verify an earlier write. Give
+        # interactive checks time to recover without backing up inbox polls.
+        receipt = mail_metrics.active() and op in {"mailOpen", "state"}
+        attempts = 4 if receipt else 2
+        for attempt in range(1, attempts + 1):
+            try:
+                result = await self._call_once(op, args)
+                mail_metrics.event(op, attempt=attempt, result=result, status=200)
+                return result
+            except (DevvitApiError, aiohttp.ClientError, TimeoutError) as exc:
+                mail_metrics.event(op, attempt=attempt, error=exc)
+                if op in {"mailReply","mailResolve","mailUnban","mailNote","mailFollowup","mailReopen"}:
+                    raise  # Only _deliver_checked may retry a write, after reading the same turn.
+                limited = isinstance(exc, DevvitApiError) and exc.status == 429
+                if attempt == attempts or (not limited and (op not in RETRYABLE_OPS or
+                        (isinstance(exc, DevvitApiError) and exc.status < 500))):
+                    raise
+                delay = RETRY_DELAY_S
+                if receipt:
+                    delay = max(getattr(exc, "retry_after", 0), delay * (2**attempt - 1))
+                    if delay > 30 or (not limited and attempt >= 2):
+                        raise
+                    mail_metrics.checking()
+                    mail_metrics.event("backoff", attempt=attempt, delay=delay)
+                await asyncio.sleep(delay)
+        raise AssertionError("Unreachable request state")
 
     async def _call_once(self, op: str, args: dict[str, Any]) -> dict[str, Any]:
         if self._session is None or self._session.closed:
@@ -116,7 +132,9 @@ class DevvitRedditService:
                     message = str((await resp.json(content_type=None)).get("error") or text)
                 except Exception:
                     message = text[:200]
-                raise DevvitApiError(op, resp.status, message)
+                retry = resp.headers.get("Retry-After", "")
+                raise DevvitApiError(op, resp.status, message,
+                                     retry_after=float(retry) if retry.isdecimal() else 0)
             data = await resp.json(content_type=None)
             return data if isinstance(data, dict) else {}
 
@@ -319,6 +337,7 @@ class DevvitRedditService:
 
     async def _deliver(self, op, cid, revision, *, close=False, body=None, post=None):
         result = await self._deliver_checked(op,cid,revision,close=close,body=body,post=post)
+        mail_metrics.event("outcome", result=result)
         mail_metrics.delivery((not post or result.get("approved")) and (not body or result.get("sent"))
                               and (not close or result.get("closed")))
         return result
@@ -353,7 +372,13 @@ class DevvitRedditService:
             if len(parts)<3 or not parts[1].isdigit():
                 return confirmed
             mail_metrics.checking()
-            await asyncio.sleep(RETRY_DELAY_S)
+            wait = RETRY_DELAY_S
+            if isinstance(failure, DevvitApiError) and failure.status == 429:
+                if failure.retry_after > 30:
+                    return dict(confirmed, unconfirmed=True)
+                wait = max(failure.retry_after, RETRY_DELAY_S * (3 if attempt == 0 else 7))
+            mail_metrics.event("verify", attempt=attempt+1, delay=wait)
+            await asyncio.sleep(wait)
             try:
                 live = await self.open_mail(cid)
                 if live.get("id") != cid or not live.get("revision"):

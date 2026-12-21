@@ -878,3 +878,14 @@ def test_log_only_refresh_may_continue_the_same_approved_reply_once():
         assert await submit() is None
         api.resolve_mail.assert_awaited_once_with("mail",thread["revision"],close=True,post=None,body=row["suggestion"])
     asyncio.run(run())
+
+
+def test_inbox_rate_limit_before_action_says_nothing_was_written():
+    from reddit_mod_from_discord.devvit_client import DevvitApiError
+    from reddit_mod_from_discord.discord_ui import mail_cards
+    client = Obj(open_mail=AsyncMock(side_effect=DevvitApiError("mailOpen", 429, "slow down")),
+                 resolve_mail=AsyncMock())
+    result = asyncio.run(mail_cards.MailCards.apply_decision(
+        None, Obj(reddit=client), None, "sample", {}, "close", None))
+    assert "didn’t take any action" in result
+    client.resolve_mail.assert_not_awaited()

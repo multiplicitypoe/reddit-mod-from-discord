@@ -684,7 +684,7 @@ class MailCards:
                     return
                 token = acting_discord_user.set(owner)
                 try:
-                    async with mail_metrics.measure(self.bot.store,op,usage):
+                    async with mail_metrics.measure(self.bot.store,op,usage,card=root):
                         message = await self.apply_decision(r,interaction.guild,cid,row,op,body,**({"thread_note":thread_note} if thread_note else {"note":note} if op=="unban" else {}))
                 finally:
                     acting_discord_user.reset(token)
@@ -701,7 +701,13 @@ class MailCards:
         private=op in ("note","noteclose","waitnote")
         if body and not private and PRIVATE_SIGNAL.search(body):
             return "Remove private account signals from the reply. Nothing sent."
-        thread = await runtime.reddit.open_mail(cid)
+        try:
+            thread = await runtime.reddit.open_mail(cid)
+        except Exception as exc:
+            if getattr(exc, "status", None) != 429 or rechecked:
+                raise
+            mail_metrics.event("preflight_limited", error=exc)
+            return "Reddit is rate limiting this conversation. I couldn’t load it, so I didn’t take any action."
         if op=="reopen":
             if (not row["closed"] or row["duplicate_of"] or body or note or not thread.get("archived")
                     or thread.get("lastMemberId")!=row["event"]):
@@ -879,7 +885,8 @@ class MailCards:
                 if body:
                     return "Approved. I couldn’t verify the reply. Check the latest message before sending again."
                 return None
-        except Exception:
+        except Exception as exc:
+            mail_metrics.event("unsynced", error=exc)
             label += ". Discord hasn’t caught up. Don’t repeat the action."
         return label
 
@@ -1319,6 +1326,7 @@ class MailCards:
 
     async def answered(self, runtime, guild, cid, previous_event, label="Replied", *, thread=None, body=None):
         if not guild or not previous_event:
+            mail_metrics.event("unsynced")
             return False
         # A confirmed delivery is final. Retry just the receipt, never the write.
         for delay in (0, 1, 3):
@@ -1328,6 +1336,7 @@ class MailCards:
                 if delay:
                     fresh=await runtime.reddit.open_mail(cid)
                     if fresh.get("lastMemberId")!=previous_event:
+                        mail_metrics.event("new_turn")
                         return False
                     if "Closed" in label and not fresh.get("archived"):
                         continue
@@ -1335,10 +1344,14 @@ class MailCards:
                                  fresh["messages"][-1]["text"].strip()!=body.strip()):
                         continue
                     thread=fresh
-                return await self.render_receipt(runtime,guild,cid,previous_event,label,thread,body)
+                ok = await self.render_receipt(runtime,guild,cid,previous_event,label,thread,body)
+                mail_metrics.event("synced" if ok else "unsynced")
+                return ok
             except Exception as exc:
+                mail_metrics.event("receipt_retry", error=exc)
                 logger.warning("Inbox receipt retry (%s, %s)",type(exc).__name__,
                                getattr(exc,"sqlite_errorname",getattr(exc,"status","unknown")))
+        mail_metrics.event("unsynced")
         return False
 
     async def render_receipt(self,runtime,guild,cid,previous_event,label,thread,body):
