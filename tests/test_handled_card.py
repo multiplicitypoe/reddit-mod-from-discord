@@ -1686,3 +1686,18 @@ def test_failed_post_read_can_recover_once_on_a_later_refresh(monkeypatch):
     asyncio.run(a.enrich(p, rt, store, retry=True))
     assert not a.missing_review(p, rt)
     store.reserve_advice.assert_not_awaited()
+
+
+def test_reopened_removed_post_explains_the_available_notice():
+    from reddit_mod_from_discord.discord_ui.report_view import build_report_embed
+    advice = dict(action="review", recommendation="remove", rule="8a", why="A short question.")
+    for manual, button in [(False, "Rule 8a notice…"), (True, "Add reason…")]:
+        view = view_for(removed=True, removed_by_category="moderator", advice=dict(advice, manual_notice=manual))
+        assert button in labels(view)
+        def message():
+            return next(f.value for f in build_report_embed(view.payload).fields if f.name=="Suggested action")
+        assert button in message() and "Remove under" not in message()
+        view.payload.action_log = ["12:31 UTC - Moderator: sent the removal notice · Rule 8a"]
+        assert "Mark Handled" in message() and "notice…" not in message()
+        view.payload.action_log = ["12:31 UTC - u/example: addremovalreason [modlog]"]
+        assert "added a reason" in message() and "We sent" not in message()

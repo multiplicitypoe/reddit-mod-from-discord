@@ -337,6 +337,20 @@ def notice_only(p):
     return p.kind=="submission" and p.removed and p.removed_by_category=="moderator" and not p.approved
 
 
+def notice_guidance(p):
+    # Reopening a card does not reopen the post or erase its earlier notice.
+    for entry in reversed(p.action_log):
+        if re.search(r": sent the removal notice(?: · Rule [a-z0-9]+)?$", entry, re.I):
+            return "Already removed. We sent a notice earlier. Mark Handled if it covers this removal."
+        if re.search(r"\b(?:addremovalreason|added removal reason)\b", entry, re.I):
+            return "Already removed. A moderator added a reason. Check for an existing notice before sending another."
+    key = rule_hint(p)
+    if key and suggests_removal(p):
+        button = "Add reason…" if p.advice.get("manual_notice") else f"Rule {key} notice…"
+        return f"Already removed. If the author still needs a Rule {key} explanation, use {button}"
+    return "Already removed. Use Add reason… if the author still needs an explanation, or Approve to restore the post."
+
+
 def deleted_post(p):
     return p.kind=="submission" and (p.removed_by_category in ("author","deleted")
            or (p.author=="[deleted]" and (p.snippet or "").strip()=="[deleted]"))
@@ -484,7 +498,7 @@ def build_report_embed(payload: ReportViewPayload, *, has_card: bool = False) ->
     total = payload.num_reports
     suggestion = dispute.guidance(payload) or review_guidance(payload)
     if notice_only(payload):
-        suggestion="This post is already down. Restore it if the removal was wrong, or add a reason if the author hasn't received one."
+        suggestion = notice_guidance(payload)
     if disputed(payload) and dispute.busy(payload):
         stats = [f"{payload.score:,} points"] if payload.score is not None else []
         if payload.num_comments is not None:
@@ -513,7 +527,8 @@ def build_report_embed(payload: ReportViewPayload, *, has_card: bool = False) ->
             inline=False,
         )
 
-    if suggestion and not (payload.advice and not payload.advice.get("why") and not hold_warning(payload)):
+    empty_review = payload.advice and not payload.advice.get("why") and not hold_warning(payload)
+    if suggestion and (notice_only(payload) or not empty_review):
         advice=payload.advice or {}
         pending=bool(advice and not suggests_approval(payload) and not suggests_removal(payload))
         embed.add_field(name="Decision needed" if pending else "Suggested action", value=suggestion, inline=False)
