@@ -697,7 +697,7 @@ class MailCards:
         send = interaction.response.send_message if modal else interaction.followup.send
         await send(message,ephemeral=True,allowed_mentions=discord.AllowedMentions.none(),**({} if message.startswith(("Replied","Reply sent","Approved · Replied","Unbanned · Replied")) else saved_text(body,note)))
 
-    async def apply_decision(self, runtime, guild, cid, row, op, body, *, note=None, thread_note=None):
+    async def apply_decision(self, runtime, guild, cid, row, op, body, *, note=None, thread_note=None, rechecked=False):
         private=op in ("note","noteclose","waitnote")
         if body and not private and PRIVATE_SIGNAL.search(body):
             return "Remove private account signals from the reply. Nothing sent."
@@ -792,6 +792,8 @@ class MailCards:
         if (not thread["canReply"] or thread["revision"] != row["revision"] or
                 not valid or
                 bool(body) != (private or op in ("restore","explain","unban"))):
+            if rechecked:
+                return "The case changed again during review. Nothing sent."
             if (op=="explain" and thread.get("canReply") and not thread.get("archived")
                     and thread.get("lastMemberId")==row["event"] and thread.get("messages") and not thread["messages"][-1].get("mod")
                     and (thread["revision"]!=row["revision"] or not valid)):
@@ -801,7 +803,19 @@ class MailCards:
                     logger.warning("Could not refresh changed mail (%s)",type(exc).__name__)
                     refreshed=False
                 if refreshed:
-                    return "The moderation history changed. I refreshed the card. Nothing sent. Review the updated reply before sending."
+                    # The log can catch up with an already removed post. Only carry
+                    # through the exact text the moderator just submitted, once.
+                    if (not valid and decision and decision.startswith("close/") and decision.count("/")==1
+                            and not note and not thread_note and not verified_ban(thread)
+                            and thread["revision"]==row["revision"] and body and body==dict(row).get("suggestion")
+                            and not thread.get("accountRules") and not thread.get("visibility")
+                            and len(thread.get("context",[]))==1 and thread["context"][0].get("history")):
+                        updated=await self.bot.store.mail_card(runtime.setup_id,cid)
+                        if (updated and updated["decision"]==current and not updated["answered"]
+                                and not updated["closed"] and not updated["duplicate_of"]
+                                and all(updated[k]==row[k] for k in ("event","card","source","revision","suggestion"))):
+                            return await self.apply_decision(runtime,guild,cid,updated,op,body,rechecked=True)
+                    return "The case changed. I refreshed the card. Nothing sent. Review the updated reply before sending."
                 return "The post or its moderation history changed. Nothing sent. Reopen the conversation to see the latest decision."
             return "The conversation or post changed. No action taken."
         if private:
