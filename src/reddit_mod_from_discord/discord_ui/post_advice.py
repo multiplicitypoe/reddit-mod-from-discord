@@ -73,7 +73,9 @@ Rule 1d covers individual account support including a reported login ban, IP res
 lockout or refund. Refer these to GGG support. Don't infer guilt. Distinguish a request to
 solve one person's access problem from discussion of a banwave, policy or service outage.
 Rule 1 covers requests to hack or modify the game, including requests for tools to
-reveal hidden information. This takes priority over 8a. Distinguish legitimate game
+reveal hidden information. Asking whether a mod exists that reveals unexplored terrain or
+hidden objectives is a request even if the author also asks about ban risk. A request for an
+ordinary game setting or an explanation of the policy alone is different. This takes priority over 8a. Distinguish legitimate game
 settings, accessibility and rule questions from requests to obtain a cheat.
 For crossposts quote the words identifying the game, even when in the original body.
 5a is wrong flair. Only consider it if flair is provided and concretely conflicts with the
@@ -504,6 +506,11 @@ async def read_post(call,facts,catalog,images,*,second=False):
             and plan["action"]=="remove" and plan["rule"] in ("4","1d")
             and (plan["rule"]=="1d" or (facts["community"]==FIRST_GAME and facts.get("original")))):
         result=await scope_review(call,facts,plan,result)
+    if (result and result["action"] == "review" and not result.get("recommendation")
+            and result.get("rule") in (None, "1") and not second and not facts.get("incomplete")
+            and not facts.get("unseen_media") and not images
+            and any(r["rule"] == "1" for r in facts["rules"]["removal_reasons"])):
+        result = await tool_request(call, facts, result)
     if images and (not result or not result.get("why")):
         if not facts.get("pricing_images"):
             return None
@@ -516,6 +523,27 @@ async def read_post(call,facts,catalog,images,*,second=False):
         if result.get("rule")=="8a" and plan["action"]=="remove":
             result.pop("quote", None)
     return result
+
+
+async def tool_request(call, facts, fallback):
+    """Read the requested functionality without the proposal, filter or reports."""
+    questions = {
+        "request": "Is the author personally looking for a mod or external tool, including "
+                   "asking if one exists for a specified purpose? A simultaneous question "
+                   "about ban risk doesn't cancel the request. Exclude policy discussion alone.",
+        "hidden": "Would the requested functionality reveal hidden game information the player "
+                  "has not uncovered, such as terrain, objectives or entities? Reject maps of "
+                  "explored areas, accessibility options, ordinary overlays and built-in settings.",
+    }
+    try:
+        scores = await check_decision_from_post(call, {k: facts[k] for k in ("title", "body")}, questions)
+    except Exception:
+        return fallback
+    if not scores or min(scores.values()) < .90:
+        return fallback
+    return dict(action="review", recommendation="remove", rule="1",
+                why="They’re asking for a mod that reveals hidden game information. "
+                    "Rule 1 covers requests for cheats, including questions about whether one exists.")
 
 
 async def scope_review(call, facts, plan, fallback):

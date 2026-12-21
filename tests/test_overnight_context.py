@@ -170,3 +170,20 @@ def test_review_capacity_stays_within_the_enabled_pair(tmp_path, monkeypatch):
         finally:
             await store.close()
     asyncio.run(run())
+
+
+def test_hidden_information_check_distinguishes_tools_from_settings():
+    fallback = dict(action="review", rule=None, why="Ambiguous")
+    facts = dict(title="Map tools", body="Is there a mod to reveal hidden doors? Is it allowed?",
+                 reports=["spam"], triggers=["ban"])
+    def decide(request, hidden):
+        call = AsyncMock(return_value=dict(answers=[
+            dict(type="predicate", name="request", probability=request),
+            dict(type="predicate", name="hidden", probability=hidden)]))
+        result = asyncio.run(posts.tool_request(call, facts, fallback))
+        assert "spam" not in call.await_args.kwargs["input"][0]["content"]
+        return result
+    plan = decide(.99,.99)
+    assert (plan["action"], plan["rule"], plan["recommendation"]) == ("review","1","remove")
+    assert decide(.01,.99) == fallback
+    assert decide(.99,.01) == fallback
