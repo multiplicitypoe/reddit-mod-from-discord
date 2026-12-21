@@ -61,10 +61,11 @@ def summary(info, *, read=True):
 
     first, second = info["activity"]
     total = sum(row["posts"] + row["comments"] for row in info["activity"])
-    coverage = ("Recent Reddit sample · " + count(info["posts"], "post") +
-                " and " + count(info["comments"], "comment"))
-    if read and total > len(info["sample"]):
-        coverage += f". Read {len(info['sample'])} of {total} PoE contributions."
+    coverage = f"{info['days']} active days in the last 90. "
+    if read and total:
+        coverage += f"Read {len(info['sample'])} of {total} PoE contributions. "
+    coverage += ("Reddit sample · " + count(info["posts"], "post") +
+                 " and " + count(info["comments"], "comment"))
     return f"{line(1, first)}  \n{line(2, second)}\n\n{coverage}"
 
 
@@ -90,6 +91,28 @@ async def select(call, rows):
     return picked
 
 
+async def scan(call, rows):
+    """Read every returned item. Keep each request bounded, then combine the examples."""
+    batches = []
+    size = 0
+    for index, row in enumerate(rows):
+        if not batches or len(batches[-1]) == 64 or size + len(row["text"]) > 18000:
+            batches.append([])
+            size = 0
+        batches[-1].append(index)
+        size += len(row["text"])
+    gate = asyncio.Semaphore(3)
+
+    async def read(indices):
+        async with gate:
+            picks = await select(call, [rows[i] for i in indices])
+            return {k: indices[n-1]+1 if n else 0 for k, n in picks.items()}
+
+    results = await asyncio.gather(*(read(batch) for batch in batches))
+    # The sample is newest first. Prefer current, specific evidence for each signal.
+    return {k: next((result[k] for result in results if result[k]), 0) for k in FIELDS}
+
+
 async def assess(info, body, call, lookup):
     rows = info["sample"]
     if not rows:
@@ -98,7 +121,7 @@ async def assess(info, body, call, lookup):
             return note(info, "No visible activity in either sub across their available history.", "🔴")
         return note(info, "No readable examples in this sample. Their history may be incomplete.")
 
-    picked = await select(call, rows)
+    picked = await scan(call, rows)
     # Review one concern and one positive example independently in their actual exchanges.
     risk = picked["attack"] or picked["concern"]
     positive = picked["help"] or picked["civil"]
@@ -187,7 +210,7 @@ async def annotate(runtime, store, thread, event, created):
         return thread
     try:
         evaluate = await store.reserve_advice("applications:"+runtime.setup_id, limit=20)
-        async with asyncio.timeout(45):
+        async with asyncio.timeout(70):
             text = await review(runtime, thread, evaluate=evaluate)
     except Exception as exc:
         logger.warning("Application review unavailable (%s)", type(exc).__name__)
