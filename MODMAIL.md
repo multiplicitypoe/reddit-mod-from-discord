@@ -11,6 +11,14 @@ Start with one decision you want to improve. Open a pull request with a fictiona
 | Suggest an action and check the draft | [Recommendations](src/reddit_mod_from_discord/discord_ui/mail_advice.py) and [local decisions and Plan](src/reddit_mod_from_discord/discord_ui/mail_plan.py) |
 | Show the thread, draft and buttons | [Inbox and threads](src/reddit_mod_from_discord/discord_ui/mail_topics.py) and [actions](src/reddit_mod_from_discord/discord_ui/mail_cards.py) |
 
+## Moderator applications
+
+[Application review](src/reddit_mod_from_discord/discord_ui/applications.py) runs on first delivery of a new application in an enabled inbox. [Devvit](devvit/src/server/application.ts) reads up to 100 recent posts and 100 recent comments and returns only contributions from the paired communities. The review reads up to 24 items, then verifies up to two examples against the original exchange. Form answers stay out of the model calls.
+
+A red note needs either a confirmed personal attack or no community activity in a nonempty, uncapped visible history. A limited sample with no matches, mixed conduct or weak evidence gets yellow. Green needs a checked constructive example and at least three readable items. Blue adds activity on ten days in the last 90 or a statement about moderation experience or helping on the community Discord. Treat those statements as self-reported.
+
+The first 20 applications per community per UTC day can use the conduct review. After that the note shows counts only. The private note leaves the conversation open. Follow-ups, duplicate deliveries and card refreshes never submit a new assessment. Keep applications out of automatic replies and archiving.
+
 ## Comparing a second implementation
 
 A good first PR would compare decisions offline for the same member message. Start with a post that was held and then approved. A reply linking the live post makes sense. Change the example so the member now asks about a different post. The old suggestion should expire.
@@ -25,7 +33,7 @@ Use Python 3.11 and Node 24. From the repository root, in a fresh virtual enviro
 
 ```sh
 python -m pip install -r requirements.txt pytest
-PYTHONPATH=src python -m pytest -q tests/test_mail*.py
+PYTHONPATH=src python -m pytest -q tests/test_mail*.py tests/test_applications.py
 (cd devvit && npm ci && npm test)
 ```
 
