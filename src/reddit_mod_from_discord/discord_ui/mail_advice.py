@@ -143,7 +143,7 @@ def evidence(thread, rules):
                           if "cited_by_mod" in item else "linked" if item["linked"] else "inferred",
                           status=item["status"],edited=bool(item.get("edited")),
                           different_author=bool(item.get("differentAuthor")),
-                          title_or_comment=clean(item["label"]),excerpt=clean(item.get("excerpt"),6200 if focus else 3000 if "cited_by_mod" in item else 1300),
+                          title_or_comment=clean(item["label"]),excerpt=clean(item.get("excerpt"),6200),
                           parent=clean(item.get("parent")),filter=clean(item.get("filter"),180),
                           notice=clean(item.get("notice"),300),history=clean(item.get("history"),180)))
     def sample(item):
@@ -159,6 +159,15 @@ def evidence(thread, rules):
     if eligible_item(thread) and not thread.get("sources"):
         allowed.append("restore")
     rule_count=len(rules)
+    # Both subs use this exact AutoMod reason for their title-only Rule 5 notice.
+    # A later manual reason clears filter in add_history.
+    if (str(thread.get("community","")).casefold() in ("pathofexile","pathofexile2")
+            and len(items)==1 and items[0]["kind"]=="post" and items[0]["status"]=="removed"
+            and items[0]["filter"]=="[Blocklist] Clickbait" and not items[0]["different_author"]
+            and not thread.get("appealInfo")):
+        items[0]["title_policy"]=(
+            "AutoModerator removed this for its title under Rule 5. The title rule covers unclear, "
+            "sensationalist, clickbait, all-caps or misleading titles. A clearer title can be used to repost.")
     if network_case(thread):
         allowed.append("network_help")
         rules=[*rules,dict(short_name="Network support",description=(
@@ -350,6 +359,19 @@ Avoid assigning an action on one post to the other.
 If the rule doesn't fit, say so directly. Use answer with a specific draft about what
 the rule covers. Never say you restored anything. Don't ask the member to repeat information
 already in either post. If a human needs to act, identify the precise decision in why."""
+    if any(i.get("title_policy") for i in facts.get("items",[])):
+        prompt += """
+For this post the documented removal is for the TITLE alone. First read the ENTIRE title.
+Identify any specific mechanic, experience or claim named anywhere in it, including
+before a negative comparison. A specific topic plus a clear complaint is informative,
+even with a superlative. Do not truncate a title to the triggering words. Decide whether it tells
+readers the specific issue. A sweeping verdict without the topic warrants uphold even
+with a detailed body. A clear specific criticism can be a false positive. Assess it
+independently. No further notice or complete body is needed to judge the title.
+When upholding, say criticism is welcome, explain what the title left out and invite
+a repost with one specific example title drawn from the post. If the wording attacks
+people, briefly suggest what to tone down separately. Don't change the reason.
+Keep why to one short sentence. Put the example title only in the reply."""
     if "network_help" in facts.get("allowed",[]):
         prompt += """
 Our rule sends personal connectivity support to GGG. Players can also ask in the pinned
@@ -480,6 +502,12 @@ async def assess(key, facts):
             body=re.sub(r"(?:;\s+|\s+[—–]\s+)(\w)",lambda m:". "+m[1].upper(),plan["reply"])
             plan["reply"]=member_copy(body, facts["first_reply"])
         questions=QUESTIONS.copy()
+        if any(i.get("title_policy") for i in facts.get("items",[])):
+            questions["grounded"] += (
+                " For title removals, compare the FULL title to the proposed reason. "
+                "Reject a refusal for lack of a specific topic when the title actually names "
+                "a concrete issue, even if the title also contains strong opinions. "
+                "A detailed body alone cannot fix a vague title.")
         if facts.get("direct_request"):
             questions["game_bug"]=(
                 "Independently of the draft, is the member reporting a malfunction in the game itself "

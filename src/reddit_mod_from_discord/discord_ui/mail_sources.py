@@ -42,7 +42,7 @@ async def gather(runtime, store, thread, related=()):
         elif len(refs)<2:
             refs.append((ref,mod))
 
-    async def load(ref, mod, runtime=runtime, *, compare=False):
+    async def load(ref, mod, runtime=runtime, *, expanded=False):
         community = runtime.settings.reddit_subreddit
         try:
             async with asyncio.timeout(12):
@@ -72,7 +72,7 @@ async def gather(runtime, store, thread, related=()):
                 if body in ("[deleted]", "[removed]"):
                     return None
                 # Edits and disclosures are often appended after the original post.
-                limit=6200 if compare else 3000
+                limit=6200 if expanded else 3000
                 preview = body if len(body)<=limit else body[:limit-1300]+" [middle omitted] "+body[-1200:]
                 extra = await runtime.reddit.fetch_comment_extras(ref) if comment else {}
                 data = dict(id=ref, linked=True, path=path, cited_by_mod=mod,
@@ -90,16 +90,20 @@ async def gather(runtime, store, thread, related=()):
         except Exception:
             # A missing or inaccessible source must never authorize a decision.
             return None
-    # An edit might be appended after the mail API's 1300-character prefix.
+    # The mail API also cuts unedited posts at 1300 characters. Recover the
+    # argument behind a disputed title without expanding unrelated history.
     # Keep the original identifier, eligibility and revision for the action check.
     comparison=review_focus(thread)
     for ref,item in list(existing.items())[:2]:
         prefix=item.get("excerpt") or ""
-        if (ref.startswith("t3_") and (comparison or "cited_by_mod" in item)
+        dispute=(len(existing)==1 and item.get("linked") and not item.get("differentAuthor")
+                 and item["status"] in ("removed","filtered") and len(prefix)>=1280)
+        if (ref.startswith("t3_") and not thread.get("appealInfo")
                 and (len(prefix)>=1280 or item.get("contentHash"))
-                and not thread.get("appealInfo") and (comparison or item.get("edited"))):
-            fresh=await load(ref,item.get("cited_by_mod",False),compare=bool(comparison))
+                and (comparison or dispute or ("cited_by_mod" in item and item.get("edited")))):
+            fresh=await load(ref,item.get("cited_by_mod",False),expanded=bool(comparison or dispute))
             if (fresh and fresh.get("label")==item["label"] and
+                    (not dispute or fresh["status"]==item["status"]) and
                     fresh.get("excerpt","").startswith(prefix.rstrip()) and
                     bool(fresh.get("differentAuthor"))==bool(item.get("differentAuthor"))):
                 item["excerpt"]=fresh["excerpt"]
