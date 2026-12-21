@@ -508,7 +508,9 @@ def build_report_embed(payload: ReportViewPayload, *, has_card: bool = False) ->
         )
 
     if suggestion and not (payload.advice and not payload.advice.get("why") and not hold_warning(payload)):
-        pending=(payload.advice or {}).get("action")=="review" and not suggests_removal(payload)
+        advice=payload.advice or {}
+        pending=(advice.get("action")=="review" and not advice.get("recommendation")
+                 and not suggests_removal(payload))
         embed.add_field(name="Decision needed" if pending else "Suggested action", value=suggestion, inline=False)
 
     if not change and payload.held_by and (link:=(payload.advice or {}).get("related_hold")):
@@ -947,6 +949,11 @@ def reason_form(view,ref,reason_set,reason,*,suggested=False):
             and reason.key=="4" and (p.advice or {}).get("redirect")):
         from dataclasses import replace
         reason=replace(reason,text="Hey! This looks like a Path of Exile 2 post. Could you repost it in r/PathOfExile2? We keep this sub focused on Path of Exile 1 under [Rule 4](https://www.reddit.com/r/pathofexile/wiki/rules/#wiki_4._content_must_feature_path_of_exile_1).")
+    if (suggested and p.kind=="submission" and reason.key=="8" and (p.advice or {}).get("variant")=="referral"):
+        from dataclasses import replace
+        reason=replace(reason,text=(
+            "Hey! We keep referral codes in the referrals megathread under Rule 8. "
+            "Could you ask there instead?"))
     if (suggested and p.kind=="submission" and reason.key=="2a"
             and (p.advice or {}).get("variant")=="identity_only"):
         from dataclasses import replace

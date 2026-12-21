@@ -190,6 +190,9 @@ class DevvitRedditService:
     async def discussion_evidence(self, fullname):
         return await self._call("discussionEvidence", id=fullname)
 
+    async def crosspost_context(self, fullname: str):
+        return (await self._call("crosspostContext", id=fullname)).get("source")
+
     async def review_state(self, fullname: str) -> dict[str, object]:
         raw = (await self._call("state", id=fullname)).get("item") or {}
         if raw.get("name") != fullname or raw.get("subreddit", "").casefold() != self.settings.reddit_subreddit.casefold():

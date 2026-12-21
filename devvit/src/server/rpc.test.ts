@@ -48,7 +48,7 @@ function fakes() {
   }
   const raw = (op: string, args: Record<string, unknown> = {}) => handleRpc({op, args}, reddit, 'examplesub')
   const rpc = (op: string, args: Record<string, unknown> = {}) => raw(op, {actingMod: 'Erin_Example', ...args})
-  return {rpc, raw, calls, posts}
+  return {rpc, raw, calls, posts, reddit, comments}
 }
 
 test('reports come back in Reddit JSON field names, with the post title on comments', async () => {
@@ -176,4 +176,40 @@ test('post review includes the visible flair only when available', () => {
   const p = fakes().posts.t3_p1!
   assert.equal('link_flair_text' in rawPost(p), false)
   assert.equal(rawPost({...p, flair:{text:'Guide'}}).link_flair_text, 'Guide')
+})
+
+test('crosspost evidence only exposes public parent text through a local post', async () => {
+  const {raw, posts, reddit, calls} = fakes()
+  const p = posts.t3_other!
+  const read = () => raw('crosspostContext', {id: 't3_p1', parent: p.id})
+  assert.deepEqual(await read(), {})
+  posts.t3_p1!.crosspostParentId = p.id
+  p.nsfw = false
+  reddit.getSubredditByName = async name => ({name, type: 'private', nsfw: false})
+  assert.deepEqual(await read(), {})
+  reddit.getSubredditByName = async name => ({name, type: 'public', nsfw: false})
+  assert.deepEqual(await read(), {source: {id: p.id, community: p.subredditName, title: p.title, body: p.body, media: false}})
+  await assert.rejects(raw('crosspostContext', {id: p.id}), (e: RpcError) => e.status === 403)
+  await assert.rejects(raw('state', {id: p.id}), (e: RpcError) => e.status === 403)
+  for (const change of [{removed:true}, {nsfw:true}, {authorName:'[deleted]'}, {crosspostParentId:'t3_next'}, {quarantined:true}]) {
+    posts.t3_other = {...p, ...change}
+    assert.deepEqual(await read(), {})
+  }
+  assert.deepEqual(calls, [])
+})
+
+test('participation is bounded, local and excludes the author’s own and later threads', async () => {
+  const {raw, reddit, posts, comments} = fakes()
+  const p = posts.t3_p1!
+  const read = () => raw('participation', {id:p.id, username:'Someone_Else'})
+  assert.deepEqual(await read(), {})
+  reddit.getPostsByUser = args => {
+    assert.equal(args.username, p.authorName)
+    return {get: async () => [{...p, id:'t3_own', createdAt:new Date(1)}, posts.t3_other!]}
+  }
+  const c = {...comments.t1_c1!, authorName:p.authorName, postId:'t3_discussion', createdAt:new Date(2)}
+  reddit.getCommentsByUser = () => ({get:async () => [c, c, {...c, postId:'t3_own'},
+    {...c, postId:'t3_later', createdAt:new Date(3000000)}, {...c, postId:'t3_other', subredditName:'othersub'}]})
+  assert.deepEqual(await read(), {sample:{other_threads_in_sample:1, earlier_posts_in_week:1, limited:false}})
+  await assert.rejects(raw('participation', {id:'t3_other'}), (e: RpcError) => e.status === 403)
 })

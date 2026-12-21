@@ -125,7 +125,7 @@ BAD = re.compile(r"(?i)(?:https?[:/]|www\.|\[redacted\]|\[member\]|<[^>]*>|@|\b\
 WRITES = re.compile(r"(?i)\b(?:unbanned|reinstated|restored|reapproved|approved|lifted|muted|reversed)\b")
 
 
-def evidence(thread, rules):
+def evidence(thread, rules, *, post_text=None):
     if restricted(thread):
         raise ValueError("local review only")
     name = thread.get("member")
@@ -143,7 +143,8 @@ def evidence(thread, rules):
                           if "cited_by_mod" in item else "linked" if item["linked"] else "inferred",
                           status=item["status"],edited=bool(item.get("edited")),
                           different_author=bool(item.get("differentAuthor")),
-                          title_or_comment=clean(item["label"]),excerpt=clean(item.get("excerpt"),6200 if focus else 3000 if "cited_by_mod" in item else 1300),
+                          title_or_comment=clean(item["label"]),excerpt=clean(post_text,18000) if post_text and item is thread["context"][0] else
+                          clean(item.get("excerpt"),6200 if focus else 3000 if "cited_by_mod" in item else 1300),
                           parent=clean(item.get("parent")),filter=clean(item.get("filter"),180),
                           notice=clean(item.get("notice"),300),history=clean(item.get("history"),180)))
     def sample(item):
@@ -197,7 +198,8 @@ def evidence(thread, rules):
                 verified_review={k:review[k] for k in ("date","next","eligibility","reviewed")} if review else None,
                 messages=[dict(sender="verified reviewer" if review and m is thread["messages"][review["index"]]
                                else "team" if m["mod"] and review else "moderator" if m["mod"] else "member",
-                               date=(m.get("date") or "")[:10],body=clean(m["text"],1950 if m["mod"] and thread.get("appealInfo") else 1300))
+                               date=(m.get("date") or "")[:10],body=clean(m["text"],1950 if m["mod"] and thread.get("appealInfo") else
+                               5600 if len(messages)==1 and not items and not m["mod"] else 1300))
                           for m in messages],
                 omitted_messages=len(thread["messages"])-len(messages)+(thread.get("before") or 0),
                 rules=[(f"Rule {n}. " if n<=rule_count else "")+clean(r.get("short_name"),100)+" — "+clean(r.get("description"),420)
@@ -289,6 +291,15 @@ Keep it under 55 words. Return only the reply. If it's a different type of quest
 def instructions_for(facts):
     prompt = INSTRUCTIONS + """
 Give the mod one or two sentences, under 32 words. Assume they just opened the thread.
+First decide whether the actual submission belongs under the detailed removal policies.
+A member's suggested rule numbers do not limit your review. Address the latest request.
+A personal game account lockout or support dispute belongs with GGG under 1d even when
+the author also discusses regional pricing. A broad policy discussion with an incidental
+example is different. If 1d applies, recommend leaving it down and suggest a separate
+discussion of the policy. Never assume a filter applied 1d. Translation or editing help
+alone doesn't show that someone else's work was passed off as their own.
+For split drafts treat a continuation as part of a request for review. Don't ask what
+they want reviewed if the subject says so. State the relevant policy and how to revise.
 Name the rule, restriction or filter and what it caught. Avoid "the filter" or "the decision"
 without naming it. A private note is separate. Never write a note in the recommendation. Name the decision first and the strongest piece
 of evidence. Write it like a helpful teammate, no procedural checklist. Don't pad it with what
@@ -406,12 +417,66 @@ def withdrawn(checks, text):
             and len(text)<1300 and not re.search(r"[?？]",text))
 
 
-async def assess(key, facts):
-    data=json.dumps(facts,ensure_ascii=False)
-    if len(data)>(45000 if facts.get("prior_notices") or facts.get("disputed_post") else 26000):
-        raise ValueError("oversized request")
+ACCOUNT_REPLY = ("Hey! Sorry you’re dealing with this. We’re leaving the post down under Rule 1d. "
+                 "Only GGG support can help with your account. You’re welcome to start a separate "
+                 "discussion about the policy itself.")
+
+
+async def submission_evidence(runtime, thread, rules):
+    """Use the same detailed community policy as the queue, including exceptions."""
+    from .post_rules import current_rules
+    items = thread.get("context", [])
+    if (thread.get("appealInfo") or restricted(thread) or network_case(thread)
+            or thread.get("sources") or runtime.setup_id not in ("pathofexile","pathofexile2")
+            or (not items and not any(len(m["text"])>1300 for m in thread["messages"]))
+            or (items and not any(x["id"].startswith("t3_") for x in items))):
+        return evidence(thread, rules)
+    body = None
+    if (len(items)==1 and items[0].get("linked") and not items[0].get("differentAuthor")
+            and len(items[0].get("excerpt") or "")>=1250):
+        item = items[0]
+        try:
+            async with asyncio.timeout(3):
+                raw = await runtime.reddit.review_state(item["id"])
+            if (raw["name"]==item["id"] and raw["author"].casefold()==thread["member"].casefold()
+                    and raw["title"]==item["label"] and raw["subreddit"].casefold()==runtime.setup_id
+                    and raw.get("removed_by_category") not in ("author","deleted","content_takedown","anti_evil_ops")
+                    and raw.get("body") not in ("[deleted]", "[removed]")):
+                body = raw.get("body")
+        except Exception:
+            logger.info("Full submission text unavailable")
+    facts = evidence(thread, rules, post_text=body)
+    try:
+        async with asyncio.timeout(3):
+            catalog = await current_rules(runtime.reddit,runtime.setup_id,public=rules)
+        if catalog.get("removal_reasons"):
+            facts["catalog"] = catalog
+    except Exception:
+        logger.info("Detailed submission rules unavailable")
+    return facts
+
+
+async def add_policies(session, facts, catalog, lookup=None):
+    from .post_rules import focus, participation
+    async def call(method, **payload):
+        return await request(session, method, dict(model=MODEL, **payload))
+    selected = await focus(call, dict(community=facts["community"], rules=catalog, report_rules={},
+        subject=facts["subject"], messages=facts["messages"], items=facts["items"]))
+    policies=selected["rules"]["removal_reasons"]
+    extra=await participation(*lookup,policies) if lookup else {}
+    return dict(facts, removal_policies=policies, **extra)
+
+
+async def assess(key, facts, *, lookup=None):
     async with aiohttp.ClientSession(headers={"Authorization":"Bearer "+key},
                                     timeout=aiohttp.ClientTimeout(total=12)) as session:
+        if "catalog" in facts:
+            facts = facts.copy()
+            catalog = facts.pop("catalog")
+            facts = await add_policies(session, facts, catalog, lookup)
+        data=json.dumps(facts,ensure_ascii=False)
+        if len(data)>(45000 if facts.get("prior_notices") or facts.get("disputed_post") or facts.get("removal_policies") else 26000):
+            raise ValueError("oversized request")
         followup_checks = {}
         if (facts.get("ban_state", {}).get("banned") and not facts.get("omitted_messages")
                 and not facts["first_reply"] and facts["messages"][-1]["sender"] == "member"):
@@ -480,6 +545,14 @@ async def assess(key, facts):
             body=re.sub(r"(?:;\s+|\s+[—–]\s+)(\w)",lambda m:". "+m[1].upper(),plan["reply"])
             plan["reply"]=member_copy(body, facts["first_reply"])
         questions=QUESTIONS.copy()
+        if any(r["rule"]=="1d" for r in facts.get("removal_policies",[])):
+            from .post_rules import ACCOUNT_SCOPE
+            questions["account"] = ACCOUNT_SCOPE
+            questions["account_answer"] = ("Ignore the proposal. Does this alternative completely answer "
+                "the latest message asking for approval of their own removed submission? Reject a general "
+                "discussion, pending separate question, unrelated post, or incorrect policy. Alternative is " + ACCOUNT_REPLY)
+            questions["grounded"] += (" Reject a plan that misses the controlling removal policy, "
+                "even if it answers a rule number the member suggested. Never infer a filter reason.")
         if facts.get("direct_request"):
             questions["game_bug"]=(
                 "Independently of the draft, is the member reporting a malfunction in the game itself "
@@ -531,6 +604,16 @@ def choose(thread, proposal, checks):
         return Plan("They may still have a question about the appeal. I’d leave it open.")
     if thread.get("appealReview") and process_match(checks):
         return Plan(why,reply,close=True,process_reply=True)
+    if checks.get("account",0)>=.90 and not thread.get("appealInfo"):
+        items=thread.get("context",[])
+        if (checks.get("account_answer",0)>=.90 and len(items)==1
+                and items[0]["id"].startswith("t3_") and items[0]["status"]=="removed"
+                and items[0].get("linked") and not items[0].get("differentAuthor")
+                and not thread.get("sources") and first_reply(thread)):
+            return Plan("I’d leave it down under Rule 1d. The post centers on their own account issue. "
+                        "They can discuss the wider policy separately.",
+                        ACCOUNT_REPLY,close=True,keep_removed=True)
+        return Plan("Rule 1d covers personal account issues. I’d keep the discussion focused on the wider policy and direct the individual case to GGG support.",keep_removed=True)
     target = None if thread.get("sources") else eligible_item(thread)
     if direct_request(thread) and checks.get("game_bug",0)>=.85:
         # Verify the destination separately even if the first proposal was a bad
@@ -592,7 +675,7 @@ def choose(thread, proposal, checks):
 def with_options(thread, plan):
     # The suggested answer and the reply that confirms approval are different.
     # Only the latter is bound to the combined action.
-    if thread.get("sources") or plan.post or plan.archive_first or plan.superseded or (network_case(thread) and plan.draft==network_response(thread).draft) or not eligible_item(thread):
+    if plan.keep_removed or thread.get("sources") or plan.post or plan.archive_first or plan.superseded or (network_case(thread) and plan.draft==network_response(thread).draft) or not eligible_item(thread):
         return plan
     approval = inspect_removal(thread)
     return Plan(plan.why, approval.draft, approval.post, manual=True, other_reply=plan.draft)
@@ -776,6 +859,27 @@ async def return_plan(runtime, thread, key):
     terms = await return_terms(runtime, thread)
     if not terms:
         return
+    if terms["eligible"] > datetime.now(timezone.utc).date():
+        # Show the verified timeline. Never treat the review date as an expiry
+        # or draft a denial for a disputed ban or new evidence.
+        requests = [MASK.sub("[redacted]",re.sub(re.escape(thread["member"]), "[member]", m["text"], flags=re.I))
+                    for m in thread["messages"] if not m["mod"]]
+        if sum(map(len, requests)) > 4000:
+            return
+        async with aiohttp.ClientSession(headers={"Authorization":"Bearer "+key},
+                                       timeout=aiohttp.ClientTimeout(total=8)) as session:
+            outcome = await check_decision(session, requests, {}, {
+                "early": "Is the only request an early return before the normal review date? "
+                         "Exclude disputes about the underlying facts, mistaken identity, new evidence, "
+                         "safety concerns, withdrawals or additional questions."})
+        if outcome["early"] < .90:
+            return
+        day = terms["eligible"].strftime("%B %d, %Y").replace(" 0", " ")
+        return Plan(f"They’re asking for an exception. Their permanent ban notice allows an appeal on {day}. "
+                    "I’d stick to that date unless we want to make an exception.",
+                    f"Hey! Thanks for reaching out. We’re sticking with the one-year wait for this ban. "
+                    f"You can appeal on {day} by replying here.", close=True,
+                    return_evidence=f"[Ban notice](https://mod.reddit.com/mail/perma/{terms['notice']})")
     args = dict(subreddit=runtime.settings.reddit_subreddit, id=thread["id"], conduct=True,
                 revision=thread["revision"], banKey=thread["banKey"])
     data = await runtime.reddit._call("mailOpen", **args)
@@ -883,8 +987,13 @@ async def _suggest(runtime, store, thread, *, live):
                 if item["id"].startswith("t1_"):
                     extra=await runtime.reddit.fetch_comment_extras(item["id"])
                     item["parent"]=extra.get("parent_body")
-            facts=evidence(thread,rules)
-            proposal, checks=await assess(key,facts)
+            facts=await submission_evidence(runtime,thread,rules)
+            items=thread.get("context",[])
+            if ("catalog" in facts and len(items)==1 and not items[0].get("differentAuthor")
+                    and items[0].get("linked") and items[0]["id"].startswith("t3_")):
+                proposal, checks=await assess(key,facts,lookup=(runtime.reddit,items[0]["id"]))
+            else:
+                proposal, checks=await assess(key,facts)
             result=choose(thread,proposal,checks)
             if (result.archive_first and checks.get("withdrawn",0)>=.90 and checks.get("disputed_context",0)>=.90
                     and checks.get("outstanding",1)<=.10):
