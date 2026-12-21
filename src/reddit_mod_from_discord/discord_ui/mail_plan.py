@@ -242,9 +242,28 @@ def linked_approval(thread):
         return None
     item = items[0]
     if (not item.get("linked") or item.get("differentAuthor") or item.get("restorable")
-            or item.get("restoreBlock") or "cited_by_mod" in item):
+            or item.get("restoreBlock") or item.get("cited_by_mod")):
         return None
     return approved_update(item)
+
+
+def filter_status(thread):
+    """Confirm an observed hold when the only request is to get that item up."""
+    update = linked_approval(thread)
+    if not update:
+        return None
+    log = (thread["context"][0].get("history") or "").casefold()
+    if not any(event in log for event in (REPUTATION_HOLD.casefold(), "reddit removed", "automoderator removed")):
+        return None
+    # A permalink slug can itself contain a question or an unrelated rule.
+    request = re.sub(r"(?i)https?://\S+", "", (thread.get("subject") or "")+" "+thread["messages"][0]["text"])
+    if (len(request) > 900 or "?" in request or SENSITIVE.search(request)
+            or re.search(r"(?i)\b(?:how|what|when|where|who|future|change|edit|next|other|another|prevent|avoid|"
+                         r"why|rules?|still|repost\w*|different|previous|earlier|explain|already|posts|comments)\b", request)):
+        return None
+    if (re.search(r"(?i)\b(?:removed|filtered|filters?|blocked|hidden)\b", request)
+            and re.search(r"(?i)\b(?:approve|approval|help|assist\w*|restore|put .{1,20} up)\b", request)):
+        return update
 
 
 def approved_status(thread):
@@ -450,7 +469,7 @@ def clear_outcome(thread):
             return appeal_review(thread)
         return Plan("I’d use the original notice for the reason and the end date on the active ban for the timing.")
 
-    if status:=acknowledged_approval(thread) or approved_status(thread):
+    if status:=acknowledged_approval(thread) or approved_status(thread) or filter_status(thread):
         return status
     if len(items) != 1 or thread.get("sources"):
         return None
@@ -604,14 +623,6 @@ def _plan_for(thread):
     if any(item.get("differentAuthor") for item in thread.get("context",[])):
         return Plan("The link works. Answer the content question without assuming the sender owns the other account.")
     account=thread.get("appealInfo",{})
-    if update := linked_approval(thread):
-        # If review is unavailable, only answer a straightforward visibility request.
-        # Strip link slugs before reading intent. A repeated hold is still a hold.
-        request = re.sub(r"(?i)https?://\S+", "", (thread.get("subject") or "")+" "+thread["messages"][0]["text"])
-        if (len(request) <= 900 and request.count("?") <= 1 and not SENSITIVE.search(request)
-                and re.search(r"(?i)\b(?:approved?|approval|removed?|filtered|filters?|blocked|visible|hidden)\b", request)
-                and not re.search(r"(?i)\b(?:how|what|future|change|edit|next|other|another|prevent|avoid|why|rules?|still|repost)\b", request)):
-            return replace(update, close=False)
     if account.get("banned") is False:
         if lifted_ban(thread):
             return Plan("We lifted the ban. I’d answer their follow-up separately and leave the ban off.")

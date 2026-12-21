@@ -306,10 +306,19 @@ def test_filter_hold_and_approval_supply_a_verified_reply_even_when_wording_fail
         "12:31 UTC - u/examplemod: approvelink [modlog]",
     ]))
     asyncio.run(add_history(store, "example", t))
-    update = mail_plan.plan_for(t)
+    read(t).review_state.assert_not_awaited()
+    assert t["context"][0]["cited_by_mod"] is False
+    assert mail_advice.evidence(t, [])["items"][0]["match"] == "linked"
+    assert mail_advice.evidence(dict(t, single=False), [])["items"][0]["match"] == "earlier member link"
+    question = t["messages"][0]["text"]
+    t["messages"][0]["text"] = question.replace("Could you help?", "Please help!")
+    update = mail_plan.clear_outcome(t)
     assert update.draft.startswith("Hey!") and "Reddit’s filters" in update.draft
     assert "reputation" in update.why and "reputation" not in update.draft
-    assert update.draft.endswith("https://redd.it/abc") and not update.post and not update.close
+    assert update.draft.endswith("https://redd.it/abc") and not update.post and update.close
+    for extra in (" Please explain why.", " The other post is still missing.", " How do I prevent it?"):
+        assert not mail_plan.clear_outcome(dict(t, messages=[dict(mod=False, text=t["messages"][0]["text"] + extra)]))
+    t["messages"][0]["text"] = question
     proposal = dict(action="answer", why="An answer", reply="Unsupported answer")
     checks = dict(grounded=.3, reply=.1, resolve=.1, approval_only=.98)
     plan = mail_advice.choose(t, proposal, checks)
@@ -318,7 +327,7 @@ def test_filter_hold_and_approval_supply_a_verified_reply_even_when_wording_fail
     t["messages"][0]["text"] += " How can I prevent this next time?"
     assert not mail_plan.plan_for(t).draft
     item = t["context"][0]
-    for change in (dict(differentAuthor=True), dict(linked=False), dict(status="removed"),
+    for change in (dict(differentAuthor=True), dict(cited_by_mod=True), dict(linked=False), dict(status="removed"),
                    dict(status="filtered"), dict(restoreBlock="duplicate")):
         assert not mail_plan.linked_approval(dict(t, context=[dict(item, **change)]))
     for change in (dict(context=[item, item]), dict(sources=[item]), dict(accountRules=["conduct"]),
