@@ -130,7 +130,8 @@ def test_a_card_never_guesses_how_often_a_reason_was_used():
     assert "4" in unknown and "Spam" in unknown and "x1" not in unknown
 
 
-def test_buttons_close_only_after_matching_decision_and_refresh():
+def test_buttons_close_only_after_matching_decision_and_refresh(monkeypatch):
+    monkeypatch.setattr("reddit_mod_from_discord.discord_ui.report_view._CONFIRM_DELAYS",(0,0))
     import time
     from unittest.mock import AsyncMock, Mock
 
@@ -358,7 +359,8 @@ def test_short_hold_shortcut_only_previews_the_matching_reason():
     asyncio.run(run())
 
 
-def test_notice_receipt_stale_card_and_duplicate_submit(tmp_path):
+def test_notice_receipt_stale_card_and_duplicate_submit(tmp_path,monkeypatch):
+    monkeypatch.setattr("reddit_mod_from_discord.discord_ui.report_view._CONFIRM_DELAYS",(0,0))
     from types import SimpleNamespace as Obj
     from unittest.mock import AsyncMock
     from reddit_mod_from_discord.discord_ui.report_view import RemovalMessageModal, MessageRef
@@ -375,7 +377,7 @@ def test_notice_receipt_stale_card_and_duplicate_submit(tmp_path):
                     row.payload["handled"]=True
                 await store.save_view(row)
                 service = AsyncMock()
-                service.refresh_state.return_value=dict(removed=bool(category), removed_by_category=category)
+                service.refresh_state.return_value=dict(removed=bool(category), approved=False, removed_by_category=category)
                 view=ReportView(p,store,service,{1})
                 view.ensure_mod_from_modal=AsyncMock(return_value=True)
                 view._apply_message_update=AsyncMock()
@@ -1576,3 +1578,60 @@ def test_visual_help_uses_verified_intent_without_guessing_the_solution():
         assert review()==fallback
         facts.clear()
         facts.update(original)
+
+
+def test_notice_waits_through_ignored_hold_and_read_errors_without_resending(monkeypatch):
+    from types import SimpleNamespace as Obj
+    from unittest.mock import AsyncMock, Mock
+    from reddit_mod_from_discord.discord_ui import report_view as m
+
+    async def run():
+        p=payload(setup_id="sample",removed_by_category="reddit")
+        service=AsyncMock()
+        store=AsyncMock()
+        store.get_view.return_value=Obj(payload=p.to_dict(),guild_id=5,channel_id=4)
+        view=ReportView(p,store,service,{1})
+        view.ensure_mod_from_modal=AsyncMock(return_value=True)
+        view._apply_message_update=AsyncMock()
+        view._log_action_timing=Mock()
+        seen=[]
+        async def edit(**kwargs):
+            seen.append(labels(kwargs["view"]))
+        view._fetch_message_for_ref=AsyncMock(return_value=Obj(edit=edit))
+        interaction=Obj(guild_id=5,channel_id=4,response=AsyncMock(),followup=AsyncMock(),user="mod")
+        form=m.RemovalMessageModal(view,m.MessageRef(3,4,5))
+        form.body._value="Please use the daily thread."
+        pending=dict(removed=False,approved=False,reports_ignored=True,removed_by_category=None)
+        service.refresh_state.side_effect=[pending,TimeoutError(),dict(pending,removed=True,removed_by_category="reddit"),
+            pending,pending,dict(pending,removed=True,removed_by_category="moderator")]
+        sleep=AsyncMock()
+        monkeypatch.setattr(m.asyncio,"sleep",sleep)
+        await form.on_submit(interaction)
+        assert sum(c.args[0] for c in sleep.await_args_list)==40
+        assert seen==[["Notice sent · confirming removal…","Open on Reddit"]]
+        assert p.handled and not view._pending and "Mark Unhandled" in labels(view)
+        interaction.followup.send.assert_not_awaited()
+        service.send_removal_message.assert_awaited_once()
+        service.set_ignore_reports.assert_awaited_once()
+        view._apply_message_update.assert_awaited_once()
+    asyncio.run(run())
+
+
+def test_late_confirmation_does_not_overwrite_a_reopened_card(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+    from types import SimpleNamespace as Obj
+    from reddit_mod_from_discord.discord_ui import report_view as m
+    async def run():
+        view=ReportView(payload(),store=None,reddit=None,allowed_role_ids=set())
+        view.reddit=AsyncMock()
+        view.store=AsyncMock()
+        view.store.get_view.return_value=Obj(payload=dict(view.payload.to_dict(),reopened_at=35.0))
+        view.reddit.refresh_state.side_effect=[TimeoutError(),dict(removed=True,approved=False,removed_by_category="moderator")]
+        view._fetch_message_for_ref=AsyncMock(return_value=None)
+        view._apply_message_update=AsyncMock()
+        view._notify_failure=AsyncMock()
+        monkeypatch.setattr(m,"_CONFIRM_DELAYS",(0,0))
+        await view.complete_modal_action(Mock(),m.MessageRef(1,2,3),"sent",notice=True)
+        view._apply_message_update.assert_not_awaited()
+        view._notify_failure.assert_not_awaited()
+    asyncio.run(run())
