@@ -23,6 +23,7 @@ class Plan:
     process_reply: bool = False
     return_evidence: str | None = None
     closing_note: str | None = None
+    keep_removed: bool = False
 
 
 def first_reply(thread):
@@ -98,7 +99,7 @@ def eligible_item(thread):
     if len(items)!=1 or not thread.get("canReply"):
         return None
     item=items[0]
-    if (not item.get("differentAuthor") and item.get("restorable") and item.get("filter") and item["status"] in ("removed","filtered")
+    if (not item.get("differentAuthor") and not item.get("restoreBlock") and item.get("restorable") and item.get("filter") and item["status"] in ("removed","filtered")
             and not restricted(thread)
             and (re.fullmatch(r"t3_[a-z0-9]+",item["id"]) or
                  (re.fullmatch(r"t1_[a-z0-9]+",item["id"]) and item.get("linked") and item.get("path")))):
@@ -386,7 +387,7 @@ def clear_outcome(thread):
             return Plan("They posted several times in one day. Check for a live version before restoring this one.")
         if block=="duplicate":
             return Plan("Another submission matches this one. I couldn’t verify that it’s live, so I’d compare the two before restoring either.")
-        if block=="unavailable":
+        if block=="unavailable" and not network_case(thread):
             return Plan("Reddit didn’t return their recent posts. Check for a live copy before approving the original.")
     if unban_ack(thread):
         return Plan("I’d close this. We lifted the ban and they thanked us. Nothing left to answer.",archive_first=True)

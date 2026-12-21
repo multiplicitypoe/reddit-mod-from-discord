@@ -4,6 +4,7 @@ import re
 from .stream_promo import TITLE_REASON
 
 RULES = {
+    "1": ("Proper use of Path of Exile and the Subreddit", "Rule 1 covers requests for cheats and links to prohibited services."),
     "9": (TITLE_REASON, "The title needs to explain what makes this clip worth watching."),
     "1d": ("Path of Exile account issues", "Check whether this is a personal account issue for support."),
     "2a": ("Accusations require media evidence", "A player name alone doesn’t show what happened."),
@@ -139,7 +140,7 @@ def review_guidance(p):
         if not p.advice.get("why"):
             return "No verified recommendation. Check the post against the rules before deciding."
         key = rule_hint(p)
-        if suggests_removal(p):
+        if suggests_removal(p) or (key and p.advice.get("recommendation")=="remove"):
             label=f"Remove under Rule {key}"
             if key=="8a":
                 label+=" and redirect to the Questions Thread"

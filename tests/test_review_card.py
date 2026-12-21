@@ -156,3 +156,12 @@ def test_final_read_catches_a_decision_or_edit_during_generation():
         api.review_state.side_effect=TimeoutError()
         assert await still_pending(api,p)
     asyncio.run(run())
+
+
+def test_complete_queue_drops_old_log_leads_but_preserves_busy_removal_signal():
+    rows = [("t3_old", NOW-3600, "now UTC - u/AutoModerator: removelink [modlog] ([Warning] Example)")]
+    page = dict(held=[], entries=[], full=False)
+    assert _inputs(rows, page, NOW) == {}
+    assert "t3_old" in _inputs(rows, dict(page, full=True), NOW)
+    page["entries"].append(dict(member="removed:t3_old", score=NOW*1000))
+    assert _inputs(rows, page, NOW)["t3_old"] == [NOW, "", True, "removed"]

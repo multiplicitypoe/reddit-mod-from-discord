@@ -112,7 +112,9 @@ If you delete Discord messages while testing and want the bot to treat those ite
 
 ### Checking recent holds
 
-Use `/held` in the configured mod channel with a configured moderator role. Only you see the reply. It checks up to 24 recent post holds in the local moderation log against current Reddit state and links up to 12 that still look filtered. Titles open the Discord card where possible. Native holds must also appear in the latest queue snapshot, which covers up to 100 posts. It skips the first 15 minutes to give the normal checks time to run. This is a shortcut to the past day of holds. The full queue on Reddit also includes older posts, other kinds of filters and anything the local log missed.
+Use `/held` in the configured mod channel with a configured moderator role. Only you see the reply. It checks up to 24 posts and links up to 12 verified holds, starting with the oldest from the current queue. The first 15 minutes are reserved for normal checks. Older holds can appear here even after the 24-hour window for scheduled cards. A title opens the existing active Discord card when available. “Handled here, still held” means Reddit still shows the hold after someone handled the card in Discord.
+
+The queue snapshot covers up to 100 posts. If coverage is limited, recent AutoModerator log entries provide additional leads. Native Reddit filters always require a queue match. The summary shows how many candidates were checked and how many could not be verified.
 
 ## Modmail
 

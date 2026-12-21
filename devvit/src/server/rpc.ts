@@ -36,7 +36,7 @@ export type RawItem = {
 
 type Report = {reason: string; author: string}
 export type PostLike = {
-  archived?:boolean; nsfw?:boolean; edited?:boolean
+  archived?:boolean; nsfw?:boolean; quarantined?:boolean; edited?:boolean
   flair?: {text?: string | undefined} | undefined
   crosspostParentId?: string | undefined
   id: string; subredditName: string; authorName: string; permalink: string; title: string
@@ -61,6 +61,7 @@ export type CommentLike = {
 }
 type ListingLike<T> = {get(count: number): Promise<T[]>}
 export type RedditLike = {
+  getSubredditByName?(name: string): Promise<{name: string; type: string; nsfw: boolean}>
   getCommentsByUser?(args:{username:string;sort:'new';limit:number;pageSize:number}): ListingLike<CommentLike>
   getPostsByUser?(args:{username:string;sort:'new';limit:number;pageSize:number}): ListingLike<PostLike>
   getPostById(id: `t3_${string}`): Promise<PostLike>
@@ -246,6 +247,40 @@ export async function handleRpc(body: unknown, reddit: RedditLike, subreddit: st
       const limit = Math.min(Math.max(Number(a.limit ?? 100) || 100, 1), 100)
       const items = await reddit.getReports({type: 'all', subreddit, limit}).get(limit)
       return {items: await Promise.all(items.map(raw))}
+    }
+    case 'participation': {
+      // Count local activity only. A bounded sample cannot prove inactivity or promotion.
+      const post = await thing(a.id)
+      if (!isPost(post) || post.id !== a.id || !reddit.getCommentsByUser || !reddit.getPostsByUser ||
+          !post.authorName || post.authorName === '[deleted]') return {}
+      const args = {username: post.authorName, sort:'new' as const, limit:100, pageSize:100}
+      const [posts, comments] = await Promise.all([
+        reddit.getPostsByUser(args).get(100), reddit.getCommentsByUser(args).get(100)
+      ])
+      const local = (t: PostLike|CommentLike) => t.subredditName.toLowerCase() === subreddit.toLowerCase() &&
+        t.authorName.toLowerCase() === post.authorName.toLowerCase() && t.createdAt < post.createdAt
+      const earlier = posts.filter(local)
+      const own = new Set(earlier.map(p => p.id))
+      const threads = new Set(comments.filter(local).map(c => c.postId).filter(id => id !== post.id && !own.has(id)))
+      const week = earlier.filter(p => post.createdAt.getTime() - p.createdAt.getTime() <= 7*86400000)
+      return {sample:{other_threads_in_sample: threads.size, earlier_posts_in_week: week.length,
+                      limited: posts.length >= 100 || comments.length >= 100}}
+    }
+    case 'crosspostContext': {
+      // No caller-supplied foreign IDs or URLs. Read public text only from
+      // the native parent of a post that belongs to this installation.
+      const local = await thing(a.id)
+      if (!isPost(local) || !reddit.getSubredditByName || local.id !== a.id) return {}
+      const id = local.crosspostParentId
+      if (!id || !/^t3_[a-z0-9]{1,16}$/.test(id) || id === local.id) return {}
+      const p = await reddit.getPostById(id as `t3_${string}`)
+      if (p.id !== id || p.crosspostParentId || p.nsfw !== false || p.quarantined ||
+          p.removed || p.spam || p.removedByCategory || !p.authorName || p.authorName === '[deleted]' ||
+          !p.title || p.body === '[removed]' || p.body === '[deleted]') return {}
+      const sub = await reddit.getSubredditByName(p.subredditName)
+      if (sub.type !== 'public' || sub.nsfw !== false || sub.name.toLowerCase() !== p.subredditName.toLowerCase()) return {}
+      return {source: {id, community: sub.name, title: p.title, body: p.body ?? '',
+        media: !!p.gallery?.length || !!(p.url && !p.url.includes(p.permalink))}}
     }
     case 'state':
       return {item: await raw(await thing(a.id))}

@@ -222,16 +222,26 @@ async def return_terms(runtime, thread):
         return
     sub = runtime.settings.reddit_subreddit.casefold()
     notice = next((n for n in thread.get("prior",[]) if n["sub"].casefold()==sub),None)
+    # The index covers earlier cases. An appeal often replies directly to
+    # the current ban notice, which takes precedence over an older temporary ban.
+    opening = messages[0]
+    if (opening["mod"] and not thread.get("before") and opening.get("date")
+            and re.search(r"(?i)^Hello,\s+You have been permanently banned from participating in "
+                          r"\[?/?r/" + re.escape(sub) + r"\b", opening["text"])):
+        stamp = datetime.fromisoformat(opening["date"])
+        if stamp.tzinfo is None:
+            return
+        notice = dict(id=thread["id"], duration="permanent", date=stamp.astimezone(timezone.utc).date().isoformat())
     if (sub not in ("pathofexile","pathofexile2") or not notice or notice.get("unban")
             or notice["duration"]!="permanent"):
         return
     when = date.fromisoformat(notice["date"])
+    if when > datetime.now(timezone.utc).date():
+        return
     try:
         eligible = when.replace(year=when.year+1)
     except ValueError:
         eligible = date(when.year+1,3,1)
-    if eligible > datetime.now(timezone.utc).date():
-        return
     source = thread if notice["id"]==thread["id"] else await runtime.reddit.open_mail(notice["id"])
     if (source["id"]!=notice["id"] or source.get("before")
             or source["member"].casefold()!=thread["member"].casefold()

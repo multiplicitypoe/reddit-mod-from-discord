@@ -6,10 +6,9 @@ import logging
 import re
 
 
-from .held import candidates
+from .held import pending_holds
 
 log = logging.getLogger(__name__)
-_ID = re.compile(r"t3_[a-z0-9]{1,20}")
 _SIGNAL = re.compile(r"(removed|replies):(t3_[a-z0-9]{1,20})")
 
 _HELD = {"automod_filtered", "reddit"}
@@ -17,20 +16,8 @@ _HELD = {"automod_filtered", "reddit"}
 
 def _inputs(rows, page, now):
     """The log supplies hold times. The queue also catches unknown rules and log gaps."""
-    items = {}
-    logged = {key: (stamp, label) for key, stamp, label in candidates(rows)}
-    for key, (stamp, label) in logged.items():
-        if stamp <= now - 900:
-            items[key] = [stamp, label, False, ""]
-    for row in page.get("held", [])[:100]:
-        if not isinstance(row, dict):
-            continue
-        key = row.get("id")
-        if not isinstance(key, str) or not _ID.fullmatch(key):
-            continue
-        stamp, label = logged.get(key, (row.get("created"), "Filtered"))
-        if type(stamp) is int and 0 < stamp <= now - 900:
-            items[key] = [stamp, label, row.get("busy") is True, ""]
+    holds, _, _ = pending_holds(rows, page, now)
+    items = {key: [stamp, label, busy, ""] for key, (stamp, label, busy) in holds.items()}
     for entry in page.get("entries", [])[:50]:
         if not isinstance(entry, dict) or not isinstance(entry.get("member"), str):
             continue
