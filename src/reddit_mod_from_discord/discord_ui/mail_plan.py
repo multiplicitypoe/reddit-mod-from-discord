@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass, replace
 from datetime import datetime
 
-from .mail import PRIVATE_SIGNAL, ASK_LINK, draft_for, offer_link_request
+from .mail import REPUTATION_HOLD, SENSITIVE, PRIVATE_SIGNAL, ASK_LINK, draft_for, offer_link_request
 
 
 @dataclass(frozen=True)
@@ -230,6 +230,21 @@ def next_step(thread):
     if (thread.get("appealInfo") or {}).get("banned"):
         return appeal_review(thread)
     return _plan_for(thread)
+
+
+def linked_approval(thread):
+    """A verified status update for a single member link. No action on the item."""
+    items = thread.get("context", [])
+    if (len(items) != 1 or not thread.get("single") or thread.get("before")
+            or not thread.get("canReply") or thread.get("appealInfo") or thread.get("sources")
+            or len(thread.get("messages", [])) != 1 or thread["messages"][0]["mod"]
+            or moderator_application(thread) or restricted(thread)):
+        return None
+    item = items[0]
+    if (not item.get("linked") or item.get("differentAuthor") or item.get("restorable")
+            or item.get("restoreBlock") or "cited_by_mod" in item):
+        return None
+    return approved_update(item)
 
 
 def approved_status(thread):
@@ -504,6 +519,12 @@ def approved_update(item):
         kind = "post" if item["id"].startswith("t3_") else "comment"
         link = item_url(item)
         log = (item.get("history") or "").casefold()
+        if REPUTATION_HOLD.casefold() in log:
+            return Plan(
+                f"Reddit’s reputation filter held the {kind}. It’s approved now. I’d send them the link.",
+                f"Hey! Sorry your {kind} got caught in Reddit’s filters. It’s approved and back up now! {link}",
+                close=True,
+            )
         if "reddit removed" in log:
             return Plan(
                 "Reddit caught this one. It’s already up, so I’d send them the link.",
@@ -521,6 +542,9 @@ def approved_update(item):
                 why += f" The filter matched “{match[1]}”."
                 message = f"Hey, sorry about that! Our filter caught the word “{match[1]}”. Your {kind} is approved now! {link}"
             return Plan(why,message,close=True)
+        if item.get("linked"):
+            return Plan(f"The {kind} is approved. I’d send them the link.",
+                        f"Hey! Your {kind} is approved now. Here’s the link! {link}", close=True)
     return None
 
 
@@ -580,11 +604,14 @@ def _plan_for(thread):
     if any(item.get("differentAuthor") for item in thread.get("context",[])):
         return Plan("The link works. Answer the content question without assuming the sender owns the other account.")
     account=thread.get("appealInfo",{})
-    if thread.get("single") and not account and len(thread.get("context", []))==1:
-        item = thread["context"][0]
-        if (item["status"]=="approved" and not item.get("differentAuthor") and not thread.get("sources") and not item.get("restorable") and re.search(r"(?i)\b(?:approved?|approval|removed?|filtered|share)\b",thread["messages"][-1]["text"]) and not re.search(r"(?i)\b(?:how|what|future|change|edit|again|next)\b",thread["messages"][-1]["text"])
-                and (draft:=approved_update(item))):
-            return replace(draft,close=False,why="The post’s already up. I’d send them the link." if item["id"].startswith("t3_") else "The comment’s already up. I’d send them the link.")
+    if update := linked_approval(thread):
+        # If review is unavailable, only answer a straightforward visibility request.
+        # Strip link slugs before reading intent. A repeated hold is still a hold.
+        request = re.sub(r"(?i)https?://\S+", "", (thread.get("subject") or "")+" "+thread["messages"][0]["text"])
+        if (len(request) <= 900 and request.count("?") <= 1 and not SENSITIVE.search(request)
+                and re.search(r"(?i)\b(?:approved?|approval|removed?|filtered|filters?|blocked|visible|hidden)\b", request)
+                and not re.search(r"(?i)\b(?:how|what|future|change|edit|next|other|another|prevent|avoid|why|rules?|still|repost)\b", request)):
+            return replace(update, close=False)
     if account.get("banned") is False:
         if lifted_ban(thread):
             return Plan("We lifted the ban. I’d answer their follow-up separately and leave the ban off.")

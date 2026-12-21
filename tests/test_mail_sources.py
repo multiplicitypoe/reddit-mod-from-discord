@@ -291,3 +291,45 @@ def test_member_claim_or_superseded_filter_cannot_supply_the_title_reason():
     t["messages"][0]["text"]+=" [Blocklist] Clickbait"
     post["previous_filter"]=post.pop("filter")
     assert "title_policy" not in mail_advice.evidence(t,[])["items"][0]
+
+
+def test_filter_hold_and_approval_supply_a_verified_reply_even_when_wording_fails():
+    from reddit_mod_from_discord.discord_ui.mail import add_history
+
+    t = case()
+    t.update(single=True, subject="Filtered again", messages=[dict(mod=False, text=(
+        "Hello folks! My garden photo disappeared into the filters again. Could you help? "
+        "[https://redd.it/abc](https://www.reddit.com/r/example/comments/abc/how_to_edit/)"))],
+        context=[dict(id="t3_abc", linked=True, status="approved", label="Garden")])
+    store = Obj(list_modlog_entries=AsyncMock(return_value=[
+        "12:30 UTC - u/reddit: removelink [modlog] (Reputation Filter)",
+        "12:31 UTC - u/examplemod: approvelink [modlog]",
+    ]))
+    asyncio.run(add_history(store, "example", t))
+    update = mail_plan.plan_for(t)
+    assert update.draft.startswith("Hey!") and "Reddit’s filters" in update.draft
+    assert "reputation" in update.why and "reputation" not in update.draft
+    assert update.draft.endswith("https://redd.it/abc") and not update.post and not update.close
+    proposal = dict(action="answer", why="An answer", reply="Unsupported answer")
+    checks = dict(grounded=.3, reply=.1, resolve=.1, approval_only=.98)
+    plan = mail_advice.choose(t, proposal, checks)
+    assert plan.draft == update.draft and plan.close and not plan.post
+    assert not mail_advice.choose(t, proposal, dict(checks, approval_only=.1)).draft
+    t["messages"][0]["text"] += " How can I prevent this next time?"
+    assert not mail_plan.plan_for(t).draft
+    item = t["context"][0]
+    for change in (dict(differentAuthor=True), dict(linked=False), dict(status="removed"),
+                   dict(status="filtered"), dict(restoreBlock="duplicate")):
+        assert not mail_plan.linked_approval(dict(t, context=[dict(item, **change)]))
+    for change in (dict(context=[item, item]), dict(sources=[item]), dict(accountRules=["conduct"]),
+                   dict(appealInfo={"banned": True}), dict(canReply=False), dict(before=3),
+                   dict(messages=t["messages"]*2), dict(subject="[apply] Mod application")):
+        assert not mail_plan.linked_approval(dict(t, **change))
+
+
+def test_confirm_only_the_known_status_of_a_linked_comment():
+    t = case()
+    t.update(single=True, subject="Missing comment", messages=[dict(mod=False, text="Please approve my comment")],
+             context=[dict(id="t1_cd", status="approved", linked=True, path="/r/example/comments/ab/title/cd/")])
+    plan = mail_plan.plan_for(t)
+    assert "comment" in plan.draft and "filter" not in plan.draft and plan.draft.endswith("/cd/")
