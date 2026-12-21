@@ -1701,3 +1701,37 @@ def test_reopened_removed_post_explains_the_available_notice():
         assert "Mark Handled" in message() and "notice…" not in message()
         view.payload.action_log = ["12:31 UTC - u/example: addremovalreason [modlog]"]
         assert "added a reason" in message() and "We sent" not in message()
+
+
+def test_question_redirect_link_is_scoped_to_the_chosen_removal():
+    from types import SimpleNamespace
+    from reddit_mod_from_discord.discord_ui import post_advice
+    from reddit_mod_from_discord.discord_ui.report_view import reason_form, MessageRef
+    from reddit_mod_from_discord.removal_reasons import RemovalReason, RemovalReasonSet
+
+    async def run():
+        settings = SimpleNamespace(devvit_removal_messages=True)
+        ref = MessageRef(1, 2, 3)
+        for community in (post_advice.FIRST_GAME, post_advice.SECOND_GAME):
+            post = payload(subreddit=community)
+            view = ReportView(post, None, SimpleNamespace(settings=settings), {1})
+            dest = f"https://www.reddit.com/r/{community}/search?q=Questions+Thread&sort=new"
+            reason = RemovalReason("8a", "Short question", f"Try [here]({dest}).", True, False)
+            rules = RemovalReasonSet("toolbox_wiki", "Intro", "Footer", [reason])
+
+            def draft(suggested=False):
+                return reason_form(view, ref, rules, reason, suggested=suggested).body.default
+
+            settings.devvit_removal_messages = True
+            assert dest + "#question-t3_abc)" in draft()
+            post.advice = {"variant": "short_help"}
+            assert draft() == draft(True) and "#question-t3_abc)" in draft(True)
+            post.advice = {"variant": "valuation"}
+            assert "#question-" not in draft() + draft(True)
+            post.advice = None
+            post.removed, post.removed_by_category = True, "moderator"
+            assert "#question-" not in draft()
+            post.removed, post.removed_by_category = False, None
+            settings.devvit_removal_messages = False
+            assert "#question-" not in draft()
+    asyncio.run(run())
