@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 import discord
 
 from . import dispute
-from .queue_guidance import hold_warning, review_guidance, suggests_removal, rule_hint, matching_reason, disputed, reasons
+from .queue_guidance import hold_warning, review_guidance, suggests_removal, suggests_approval, rule_hint, matching_reason, disputed, reasons
 from reddit_mod_from_discord.discord_ui.reddit_card import render_reddit_card
 from reddit_mod_from_discord.models import ReportViewPayload
 from reddit_mod_from_discord.acting import acting_discord_user
@@ -511,8 +511,7 @@ def build_report_embed(payload: ReportViewPayload, *, has_card: bool = False) ->
 
     if suggestion and not (payload.advice and not payload.advice.get("why") and not hold_warning(payload)):
         advice=payload.advice or {}
-        pending=(advice.get("action")=="review" and not advice.get("recommendation")
-                 and not suggests_removal(payload))
+        pending=bool(advice and not suggests_approval(payload) and not suggests_removal(payload))
         embed.add_field(name="Decision needed" if pending else "Suggested action", value=suggestion, inline=False)
 
     if not change and payload.held_by and (link:=(payload.advice or {}).get("related_hold")):
@@ -1297,9 +1296,10 @@ class ReportView(discord.ui.View):
         self.add_item(more)
         key=rule_hint(self.payload)
         advice=self.payload.advice or {}
-        undecided=advice.get("action")=="review"
-        neutral = (undecided or key or disputed(self.payload) or hold_warning(self.payload)
-                   or (self.payload.kind=="submission" and advice.get("action")!="approve"))
+        if advice.get("manual_notice"):
+            key=None
+        neutral = (not suggests_approval(self.payload) if self.payload.kind=="submission"
+                   else key or disputed(self.payload) or advice.get("action")=="review")
         ask_first = dispute.can_ask(self.payload)
         self.approve_button.style=discord.ButtonStyle.secondary if neutral or ask_first else discord.ButtonStyle.success
         # Keep rmd_explain attached to what the previous version displayed on existing cards.
