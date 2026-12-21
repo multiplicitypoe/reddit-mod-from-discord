@@ -1474,3 +1474,80 @@ def test_refreshed_shortcut_opens_visible_rule_even_with_old_picker_callback(mon
         i.response.send_message.assert_awaited_once()
         service.remove_item.assert_not_awaited()
     asyncio.run(run())
+
+
+def test_inline_evidence_requires_a_complete_native_set_and_safe_post():
+    from reddit_mod_from_discord.discord_ui import post_advice as m
+    body='![img](abc1234567890 "Before")\n\n![img](def1234567890)\nWhat unlocks the next door?'
+    raw=dict(body=body,is_self=True,nsfw=False)
+    assert m.evidence_images(raw,False)==["https://i.redd.it/abc1234567890.png","https://i.redd.it/def1234567890.png"]
+    for change in (dict(nsfw=True),dict(nsfw=None),dict(is_video=True),dict(parent_id="t3_other"),
+                   dict(body=body+"\n![img](broken)"),dict(body=body+"\nhttps://example.org"),
+                   dict(body=body+"\n"+body),dict(body=body+"\n![video](test)"),
+                   dict(gallery_urls=["https://i.redd.it/other.png"])):
+        assert not m.evidence_images(dict(raw,**change),False)
+
+
+def test_inline_gameplay_question_has_no_pricing_assumption_or_automatic_action():
+    from reddit_mod_from_discord.discord_ui import post_advice as m
+    from reddit_mod_from_discord.discord_ui.queue_guidance import review_guidance
+    title="Which key opens this door?"
+    facts=dict(community=m.SECOND_GAME,title=title,body="",reports=[],unseen_media=True,incomplete=False,
+               rules=dict(public={},removal_reasons=[dict(rule="8a",title="Short question")]))
+    plan=dict(action="remove",rule="8a",why="They need a single key to open the door.",quote=title)
+    checks=[dict(name=k,type="predicate",probability=.01 if k in ("account","accusation","inflammatory","scope") else .99)
+            for k in m.checks_for(facts)]
+    first=m.choose(facts,plan,checks)
+    assert m.needs_context(first,facts) and "price" not in first["why"]
+    second=m.choose(dict(facts,unseen_media=False),plan,checks)
+    final=m.reconcile(first,dict(second,image_reviewed=True))
+    assert final["action"]=="review" and final["variant"]=="short_help"
+    assert "Questions Thread" in review_guidance(payload(advice=final))
+
+
+def test_advice_and_controls_agree_with_multiple_reports_or_unavailable_notices():
+    from reddit_mod_from_discord.discord_ui.report_view import build_report_embed
+    advice=dict(action="review",rule="8a",recommendation="remove",why="They need one setting.")
+    v=view_for(advice=advice,user_reports=["General", "Other"])
+    button=next(b for b in v.children if getattr(b,"label",None)=="Remove under Rule 8a…")
+    assert button.style==discord.ButtonStyle.primary
+    assert any(f.value.startswith("Remove under Rule 8a") for f in build_report_embed(v.payload).fields)
+    v=view_for(advice=dict(advice,manual_notice=True))
+    assert "Remove under Rule 8a…" not in labels(v) and "Remove + reason…" in labels(v)
+    assert any("Remove + reason…" in f.value for f in build_report_embed(v.payload).fields)
+    v=view_for(advice=dict(action="review",recommendation="approve",why="The fix is documented.",rule=None))
+    assert v.approve_button.style==discord.ButtonStyle.success
+    assert any(f.value.startswith("Approve") for f in build_report_embed(v.payload).fields)
+
+
+def test_verifier_gets_each_native_panel_in_order():
+    from unittest.mock import AsyncMock
+    from reddit_mod_from_discord.discord_ui import post_advice as m
+    facts=dict(rules=dict(removal_reasons=[],public={}))
+    urls=["https://i.redd.it/abc1234567890.png","https://i.redd.it/def1234567890.png"]
+    call=AsyncMock()
+    asyncio.run(m.verify(call,facts,dict(rule="none"),facts["rules"],images=urls))
+    content=call.await_args.kwargs["input"][0]["content"]
+    assert content[0]["type"]=="input_text"
+    assert [item["image_url"] for item in content[1:]]==urls
+
+
+def test_missing_inline_panel_gets_one_text_review_without_approval(monkeypatch):
+    from types import SimpleNamespace as Obj
+    from unittest.mock import AsyncMock
+    import time
+    from reddit_mod_from_discord.discord_ui import post_advice as m
+    monkeypatch.setenv("DISCUSSION_EVIDENCE_SETUPS",m.SECOND_GAME)
+    monkeypatch.setenv("MAIL_ADVICE_KEY","sample")
+    p=payload(created_utc=time.time(),num_reports=0,removed_by_category="automod_filtered")
+    raw=dict(body='![img](abc1234567890)',is_self=True,nsfw=False)
+    rt=Obj(setup_id=m.SECOND_GAME,reddit=Obj(review_state=AsyncMock(return_value=raw),review_item=lambda _:p))
+    store=Obj(reserve_advice=AsyncMock(return_value=True))
+    rules=dict(removal_reasons=[dict(rule="8a",title="Short questions")],public={})
+    monkeypatch.setattr(m,"current_rules",AsyncMock(return_value=rules))
+    read=AsyncMock(side_effect=[TimeoutError(),dict(action="approve",why="The text looks fine.",rule=None)])
+    monkeypatch.setattr(m,"assess",read)
+    asyncio.run(m.enrich(p,rt,store))
+    assert read.await_count==2 and read.await_args.args[1]["unseen_media"]
+    assert p.advice["action"]=="review" and not p.advice.get("recommendation")
+    assert not m.missing_review(p,rt)

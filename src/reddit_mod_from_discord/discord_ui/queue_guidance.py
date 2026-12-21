@@ -97,38 +97,47 @@ def rule_hint(p):
     return None
 
 
+def matches_notice(title,key,advice):
+    title=title.strip().casefold()
+    expected=RULES[key][0].casefold()
+    if key=="3b" and (advice or {}).get("variant")=="accusation":
+        return title=="be kind (accusation)"
+    if key=="3b" and (advice or {}).get("variant")=="inflammatory":
+        return title=="be kind (inflammatory)"
+    if key=="8a":
+        return expected in title
+    if key=="4":
+        return title.startswith(expected)
+    if key=="8":
+        title=title.replace("do not offer, trade,", "do not trade,")
+    return title==expected
+
+
 def matching_reason(reason_set,kind,key,advice=None):
     if key not in RULES or reason_set.source!="toolbox_wiki":
         return None
-    def matches(title):
-        title=title.strip().casefold()
-        expected=RULES[key][0].casefold()
-        if key=="3b" and (advice or {}).get("variant")=="accusation":
-            return title=="be kind (accusation)"
-        if key=="3b" and (advice or {}).get("variant")=="inflammatory":
-            return title=="be kind (inflammatory)"
-        if key=="8a":
-            return expected in title
-        if key=="4":
-            return title.startswith(expected)
-        if key=="8":
-            title=title.replace("do not offer, trade,", "do not trade,")
-        return title==expected
     choices=[r for r in reason_set.applicable_reasons(kind) if r.key.casefold()==key and
-             matches(r.title) and r.text.strip()]
+             matches_notice(r.title,key,advice) and r.text.strip()]
     return choices[0] if len(choices)==1 else None
 
 def suggests_removal(p):
     advice=p.advice or {}
-    if not rule_hint(p) or p.handled or busy(p):
+    if not rule_hint(p) or p.handled or busy(p) or not advice.get("why"):
         return False
     visual=advice.get("image_reviewed") and (
         (advice.get("variant")=="identity_only" and advice.get("context_checked")) or
         (advice.get("rule")=="4" and advice.get("redirect")))
-    if len(reasons(p))>1 and not visual:
+    if len(reasons(p))>1 and not (visual or advice.get("recommendation")=="remove"):
         return False
     return (advice.get("action")=="remove" or advice.get("recommendation")=="remove"
             or (advice.get("variant")=="accusation" and bool(advice.get("quote"))))
+
+
+def suggests_approval(p):
+    advice=p.advice or {}
+    return (not p.handled and not busy(p) and not rule_hint(p) and not hold_warning(p)
+            and not disputed(p) and bool(advice.get("why"))
+            and (advice.get("action")=="approve" or advice.get("recommendation")=="approve"))
 
 
 def review_guidance(p):
@@ -143,14 +152,16 @@ def review_guidance(p):
         if not p.advice.get("why"):
             return "No verified recommendation. Check the post against the rules before deciding."
         key = rule_hint(p)
-        if suggests_removal(p) or (key and p.advice.get("recommendation")=="remove"):
+        if suggests_removal(p):
             label=f"Remove under Rule {key}"
             if key=="8a":
                 label+=" and redirect to the Questions Thread"
-        elif p.advice["action"]=="approve" or p.advice.get("recommendation")=="approve":
+        elif suggests_approval(p):
             label="Approve"
         else:
             label=f"Rule {key}" if key else "Review needed"
+        if p.advice.get("manual_notice") and suggests_removal(p):
+            label+=" via Remove + reason…"
         from discord.utils import escape_markdown
         quote=p.advice.get("quote")
         detail="\n> "+escape_markdown(quote,ignore_links=False) if quote else ""
