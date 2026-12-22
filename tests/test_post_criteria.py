@@ -63,3 +63,14 @@ def test_help_requires_a_matching_rule():
     assert result["recommendation"] == "remove" and result["variant"] == "short_help"
     facts = post(title=title, rules=dict(removal_reasons=[]))
     assert not asyncio.run(m.reference_card(reply("help", title), facts, [], None))
+
+
+def test_uncited_tone_flag_still_gets_an_independent_read():
+    uncertain = dict(action="review", rule="3b", why="Check the wording.")
+    result = asyncio.run(m.reference_card(reply(), post(), [], uncertain))
+    assert result["action"] == "review" and result["recommendation"] == "approve"
+    for change in (dict(quote="a real passage"), dict(recommendation="remove"), dict(rule="1d")):
+        cited = dict(uncertain, **change)
+        call = reply()
+        assert asyncio.run(m.reference_card(call, post(), [], cited)) == cited
+        call.assert_not_awaited()
