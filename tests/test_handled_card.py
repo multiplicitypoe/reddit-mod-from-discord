@@ -1793,3 +1793,61 @@ def test_unverified_image_ruling_can_retain_corroborated_observations(monkeypatc
             assert result==dict(action="review",rule=None,why=summary,image_reviewed=True)
         else:
             assert result is None
+
+
+def test_visual_verdict_survives_as_a_suggestion_without_enabling_automation():
+    import json
+    from reddit_mod_from_discord.discord_ui import post_advice as m
+    from reddit_mod_from_discord.discord_ui.report_view import build_report_embed
+
+    title="Chat restricted until tomorrow"
+    for sub in (m.FIRST_GAME,m.SECOND_GAME):
+        for remove in (True,False):
+            facts=m.with_policy(dict(community=sub,body="",reports=[],incomplete=False,unseen_media=False,
+                title=title if remove else "How chat controls have evolved",
+                rules=dict(public={},removal_reasons=[dict(rule="1d")])))
+            assert "mute" in facts["account_policy"]
+            async def call(method,**payload):
+                if method=="decisions":
+                    assert "mute" in next(q for q in payload["questions"] if q["name"]=="account")["instructions"]
+                    scores=dict(account=.99 if remove else .01,scope=.01,accusation=0,inflammatory=0,sequel=0)
+                    return dict(answers=[dict(type="predicate",name=q["name"],probability=scores.get(q["name"],.99))
+                                         for q in payload["questions"]])
+                answer=(dict(action="remove",rule="1d",why="Only support can review their chat penalty.",quote=title)
+                        if remove else dict(action="approve",rule="none",why="They compare chat settings across seasons.",quote=""))
+                return dict(choices=[dict(finish_reason="stop",message=dict(content=json.dumps(answer)))])
+            result=asyncio.run(m.read_post(call,facts,facts["rules"],["https://i.redd.it/example123.png"]))
+            assert result["action"]=="review" and result["image_reviewed"] and "quote" not in result
+            assert result["recommendation"]==("remove" if remove else "approve")
+            v=view_for(advice=result,title=facts["title"],num_reports=0,removed_by_category="automod_filtered")
+            fields={field.name:field.value for field in build_report_embed(v.payload).fields}
+            assert "Decision needed" not in fields
+            assert fields["Suggested action"].startswith("Remove under Rule 1d" if remove else "Approve")
+            assert ("Remove under Rule 1d…" in labels(v))==remove
+            assert "Remove + reason…" in labels(v)
+
+
+def test_visual_mute_requires_personal_case_and_real_game_notice(monkeypatch):
+    from unittest.mock import AsyncMock
+    from reddit_mod_from_discord.discord_ui import post_advice as m
+    import time
+    from types import SimpleNamespace
+    facts=dict(community=m.SECOND_GAME,title="A chat issue",body="",unseen_media=False,incomplete=False,
+               rules=dict(removal_reasons=[dict(rule="1d")]),triggers=["Account filter"])
+    fallback=dict(action="review",rule=None,why="Audio controls are shown.",image_reviewed=True)
+    for notice,personal in ((.99,.99),(.98,.1),(.01,.99)):
+        check=AsyncMock(return_value=dict(notice=notice,personal=personal))
+        monkeypatch.setattr(m,"check_decision_from_post",check)
+        r=asyncio.run(m.visual_summary(None,facts,"System notification",fallback))
+        assert "triggers" not in check.await_args.args[1]
+        if min(notice,personal)<.9:
+            assert r==fallback
+        else:
+            assert r["action"]=="review" and r["rule"]=="1d" and r["recommendation"]=="remove"
+    monkeypatch.setenv("DISCUSSION_EVIDENCE_SETUPS",m.SECOND_GAME)
+    monkeypatch.setenv("MAIL_ADVICE_KEY","sample")
+    rt=SimpleNamespace(setup_id=m.SECOND_GAME)
+    p=payload(advice=fallback,num_reports=0,created_utc=time.time(),removed_by_category="automod_filtered")
+    assert m.missing_review(p,rt)
+    p.advice["checked_visual_action"]=True
+    assert not m.missing_review(p,rt)
