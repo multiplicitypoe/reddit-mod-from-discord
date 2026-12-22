@@ -508,6 +508,11 @@ def test_reputation_hold_points_to_the_open_queue_card_only():
     logs.append("2026 UTC - u/Example: removelink [modlog] (another reason)")
     asyncio.run(add_history(store, SECOND_GAME, t))
     assert asyncio.run(m.held_post_plan(rt, store, t)) is None
+    # A filter can also hold a post after enough reports. Pass on what its card suggests.
+    item["status"] = "filtered"
+    record.payload.update(removed_by_category="automod_filtered", advice=dict(recommendation="remove", rule="3b"))
+    why = asyncio.run(m.held_post_plan(rt, store, t)).why
+    assert "removing it under Rule 3b" in why and "discord.com/channels/42/9/12" in why
 
 
 def test_video_requires_own_work_explicit_history_and_complete_sample():

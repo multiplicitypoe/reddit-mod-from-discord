@@ -885,7 +885,8 @@ async def held_post_plan(runtime, store, thread, plan=None):
         return
     item, member = items[0], thread.get("member")
     if (not member or not item.get("linked") or item.get("differentAuthor")
-            or item.get("status") != "removed" or not item.get("history", "").endswith(REPUTATION_HOLD)):
+            or not (item.get("status") == "filtered" or
+                    (item.get("status") == "removed" and item.get("history", "").endswith(REPUTATION_HOLD)))):
         return
     ref = item["id"]
     channel, message, handled = await store.get_alert_message(ref, runtime.setup_id)
@@ -897,12 +898,17 @@ async def held_post_plan(runtime, store, thread, plan=None):
     post = record.payload
     if (post.get("fullname") != ref or post.get("setup_id") != runtime.setup_id
             or post.get("author", "").casefold() != member.casefold()
-            or post.get("approved") or post.get("handled") or post.get("removed_by_category") != "reddit"):
+            or post.get("approved") or post.get("handled") or post.get("removed_by_category") not in ("reddit", "automod_filtered")):
         return
     link = f"https://discord.com/channels/{runtime.guild_id}/{channel}/{message}"
     if plan and plan.draft and not plan.post and not plan.archive_first and not plan.close:
         return replace(plan,why=plan.why+f" [Queue post]({link})")
-    return Plan("Reddit’s reputation filter held this post. "
+    advice = post.get("advice") or {}
+    click = advice.get("recommendation")
+    lean = (f" The card suggests removing it under Rule {advice['rule']}." if click == "remove" and advice.get("rule") else
+            " The card suggests approving it." if click == "approve" else "")
+    held = "A filter is holding" if item["status"] == "filtered" else "Reddit’s reputation filter held"
+    return Plan(f"{held} their post, “{item['label'][:90]}”.{lean} "
                 f"I’d decide it [in the queue]({link}) first, then reply here with the outcome.")
 
 
