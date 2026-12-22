@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {discussionEvidence} from './evidence.ts'
+import {discussionEvidence,questionCopy} from './evidence.ts'
 
 const post={id:'t3_abc',subredditName:'ExAmPle',authorId:'t2_def',numberOfReports:3,score:501,numberOfComments:100,title:'Example'}
 const reply={id:'t1_xyz',authorId:'t2_abc',subredditName:'example',postId:post.id,parentId:post.id,body:'x'.repeat(999)}
@@ -42,4 +42,27 @@ test('a second look uses new public replies under the same restrictions',async()
     assert.equal((await discussionEvidence('example',post.id,api,true,follow)).replies.length,1)
   }
   assert.deepEqual(sorts,['top','new'])
+})
+
+test('only link a unique, visible copy from the local mod team in the pinned thread',async()=>{
+  const removed={...post,removedByCategory:'moderator',authorName:'guest',createdAt:new Date(1),
+    body:'How do I unlock this extra row?',url:'https://i.redd.it/sample.png'}
+  const pin={...post,id:'t3_pin',title:'Questions Thread',stickied:true}
+  const copy={...reply,authorName:'helper',parentId:pin.id,postId:pin.id,createdAt:new Date(2),
+    body:'u/guest asks:\n\n**Sample**\n\n'+removed.body+'\n\n---\n\nMore'}
+  const lookup=(comments:object[],source=removed,mods=['helper'])=>questionCopy('example',post.id,{
+    getPostById:async()=>source,getHotPosts:()=>({get:async()=>[pin]}),
+    getComments:()=>({get:async()=>comments}),
+    getModerators:()=>({get:async()=>mods.map(username=>({username}))})
+  } as never)
+  const receipt={post:post.id,thread:pin.id,comment:copy.id}
+  assert.deepEqual(await lookup([copy]),receipt)
+  assert.deepEqual(await lookup([{...copy,body:'u/guest asks:\n\n[Image 1]('+removed.url+')'}]),receipt)
+  for (const change of [{removed:true},{parentId:'t1_other'},{subredditName:'other'},
+    {body:copy.body.replace('guest','other')},{body:copy.body.replace('extra','last')},{createdAt:new Date(0)}]){
+    assert.deepEqual(await lookup([{...copy,...change}]),{})
+  }
+  assert.deepEqual(await lookup([copy],removed,[]),{})
+  assert.deepEqual(await lookup([copy,copy]),{})
+  assert.deepEqual(await lookup([copy],{...removed,removedByCategory:'reddit'}),{})
 })
