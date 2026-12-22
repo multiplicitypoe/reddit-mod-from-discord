@@ -11,16 +11,16 @@ export async function discussionEvidence(sub: string, id: unknown, api = reddit,
   const held = brief && authorContext && post.removedByCategory === 'automod_filtered'
   if (post.id !== id || post.subredditName.toLowerCase() !== sub.toLowerCase() ||
       !post.authorId || post.authorName === '[deleted]' || post.nsfw || post.spam ||
-      post.ignoringReports || post.approved ||
+      post.ignoringReports || (post.approved && !(brief && post.numberOfReports > 0)) ||
       (!held && (post.removed || post.removedByCategory || !(post.numberOfReports > 0 &&
         (brief || post.score > 500 || post.numberOfComments > 100))))) return empty
 
-  const limit=brief?5:35
+  const limit=brief?10:35
   const comments = held ? [] : await api.getComments({postId:post.id, sort:brief && followup?'new':'top', depth:1, limit, pageSize:limit}).get(limit)
   const visible = (c: typeof comments[number]) =>
     c.postId === id && c.subredditName.toLowerCase() === sub.toLowerCase() &&
     c.authorId && c.authorName !== '[deleted]' && !c.spam && !c.removed && !c.bannedAtUtc &&
-    !c.collapsedBecauseCrowdControl && !c.numReports && c.body.trim().length >= (brief?8:40) &&
+    !c.collapsedBecauseCrowdControl && !c.numReports && c.body.trim().length >= (brief?2:40) &&
     !/^\s*\[(?:deleted|removed)\]/i.test(c.body)
   const replies = comments.filter(c => c.parentId === id && visible(c))
     .map(c=>({id:c.id, text:c.body.slice(0,brief?220:650)}))

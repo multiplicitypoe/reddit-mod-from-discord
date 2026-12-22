@@ -8,7 +8,7 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from reddit_mod_from_discord.discord_ui import outage, post_decision as d  # noqa: E402
+from reddit_mod_from_discord.discord_ui import outage, post_advice, post_decision as d  # noqa: E402
 
 
 def plan(**kw):
@@ -88,3 +88,11 @@ def test_the_first_outage_post_is_kept_and_later_ones_point_at_it():
     assert run_outage([dict(id="t3_old", created=now - 5 * 3600)])["recommendation"] == "approve"
     waiting = dict(fullname="t3_card", title="Servers down", snippet="", created_utc=now - 30, num_comments=0)
     assert "also held" in run_outage([], [("https://discord.com/channels/1/2/3", waiting)])["why"]
+
+
+def test_new_reports_reopen_the_review_of_an_approved_post(monkeypatch):
+    monkeypatch.setattr(post_advice, "eligible", lambda *_: True)
+    p = Obj(advice=None, approved=True, num_reports=0, removed=False, held_by=None, action_log=[], title="t", snippet="", link_url=None)
+    assert not post_advice.missing_review(p, Obj(setup_id="pathofexile"))
+    p.num_reports = 3
+    assert post_advice.missing_review(p, Obj(setup_id="pathofexile"))

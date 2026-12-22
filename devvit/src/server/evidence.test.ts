@@ -28,7 +28,9 @@ test('short public replies on small active reports are available for card contex
   const api=service(small,[c,{...c,removed:true},{...c,numReports:2}])
   assert.deepEqual((await discussionEvidence('example',post.id,api,true)).replies,[{id:c.id,text:c.body}])
   assert.deepEqual((await discussionEvidence('example',post.id,api)).replies,[])
-  for(const flag of [{numberOfReports:0},{nsfw:true},{removed:true},{approved:true}]){
+  // Reports that arrive after an approval still need their context.
+  assert.equal((await discussionEvidence('example',post.id,service({...small,approved:true},[{...c,body:'ai'}]),true)).replies[0]?.text,'ai')
+  for(const flag of [{numberOfReports:0},{nsfw:true},{removed:true},{approved:true,numberOfReports:0}]){
     assert.deepEqual((await discussionEvidence('example',post.id,service({...small,...flag},[c]),true)).replies,[])
   }
 })

@@ -251,7 +251,7 @@ export async function handleRpc(body: unknown, reddit: RedditLike, subreddit: st
     }
     case 'recentPosts': {
       // Visible posts only, to find the thread already open on a topic.
-      const posts = await reddit.getNewPosts?.({subredditName: subreddit, limit: 100, pageSize: 100}).get(100) ?? []
+      const posts = await reddit.getNewPosts?.({subredditName: subreddit, limit: 300, pageSize: 100}).get(300) ?? []
       return {items: posts.filter(p => p.subredditName.toLowerCase() === subreddit.toLowerCase() && !p.removed && !p.spam &&
         !p.removedByCategory && p.authorName && p.authorName !== '[deleted]').map(p => ({
         id: p.id, title: p.title.slice(0, 300), body: (p.body ?? '').slice(0, 300),

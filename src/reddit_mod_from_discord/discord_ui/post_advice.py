@@ -243,7 +243,7 @@ async def reply_context(client,p, *, newest=False, author_replies=None):
         if data.get("post")==p.fullname and data.get("title")==p.title:
             if author_replies is not None:
                 author_replies.extend(clean(text,360) for text in data.get("authorReplies",[])[:3])
-            return [clean(c["text"],220) for c in data["replies"][:5]]
+            return [clean(c["text"],220) for c in data["replies"][:10]]
     except Exception:
         pass
     return []
@@ -1234,7 +1234,7 @@ def missing_review(p, runtime):
     short_hold=(p.advice and p.advice.get("action")=="approve" and p.held_by
                 and runtime.setup_id in (FIRST_GAME,SECOND_GAME) and not p.advice.get("checked_help")
                 and not p.link_url and len(p.title or "")+len(p.snippet or "")<=500)
-    return bool((retry or deferred or old_inline or old_visual_help or prior_media or prior_native or old_visual or short_hold or unassessed or new_trigger or old_missing_count or old_price_review or old_tone_review or old_tone_media or old_text_media) and not p.approved and (not p.removed or p.held_by)
+    return bool((retry or deferred or old_inline or old_visual_help or prior_media or prior_native or old_visual or short_hold or unassessed or new_trigger or old_missing_count or old_price_review or old_tone_review or old_tone_media or old_text_media) and (not p.approved or p.num_reports>0) and (not p.removed or p.held_by)
                 and eligible(p,runtime))
 
 
