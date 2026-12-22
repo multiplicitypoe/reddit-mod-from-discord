@@ -1155,6 +1155,7 @@ class RedditModBot(discord.Client):
                 changed = True
             raw = refreshed_state.get("num_comments")
             if isinstance(raw, (int, float)) and payload.num_comments != int(raw):
+                refresh_advice |= bool(post_advice.new_author_evidence(payload, raw))
                 payload.num_comments = max(0, int(raw))
                 changed = True
 
@@ -1215,8 +1216,9 @@ class RedditModBot(discord.Client):
         if refresh_advice and not payload.handled:
             # Never retain an unsupported recommendation after a substantive edit.
             retry = "retry_at" in (payload.advice or {})
+            author_check=bool((payload.advice or {}).get("creation_checked"))
             payload.advice = None
-            await post_advice.enrich(payload, runtime, self.store, lambda: self._get_runtimes_for_guild(guild.id), retry=retry)
+            await post_advice.enrich(payload, runtime, self.store, lambda: self._get_runtimes_for_guild(guild.id), retry=retry, rechecking_author=author_check)
             if await self.store.get_view(message_id) != view_record:
                 return False
             changed = True

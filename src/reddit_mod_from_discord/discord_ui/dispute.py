@@ -13,7 +13,7 @@ import aiohttp
 import discord
 
 from .mail_advice import BAD, MASK, MODEL, request
-from .queue_guidance import busy, disputed
+from .queue_guidance import busy, disputed, suggests_approval
 from .post_rules import clean, current_rules, reports_for, report_rules, triggers
 
 log = logging.getLogger(__name__)
@@ -52,6 +52,7 @@ def can_ask(p):
         and not p.reports_ignored
         and p.num_reports > 0
         and disputed(p)
+        and not (getattr(p,"advice",None) and suggests_approval(p))
         and bool(re.fullmatch(r"t3_[a-z0-9]{3,16}", p.fullname))
     )
 
