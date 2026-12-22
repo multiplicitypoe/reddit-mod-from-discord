@@ -29,9 +29,11 @@ simple choice for their own character, and their own bug, crash, connection or p
 Extra details about their situation don't make a basic question complex. Players can't answer when or whether
 the developers will add, change or bring over something, so 8a never fits that, however short it is.
 Keep a question that needs more:
-- theorycrafting, a build worked out in depth, or how several mechanics interact,
+- theorycrafting, a build worked out in depth, or how several skills, passives or stats combine, including a
+  detailed account of why a combination doesn't give the numbers it should,
 - how the game works or is designed more broadly, or its story and lore, even in one line,
 - an unusual question that experienced players would have to test or argue about,
+- a question about playing Ruthless, a Path of Exile 1 mode with too few players to be seen in the thread,
 - something only the developers could answer, such as when old cosmetics will work in the new game,
 - a joke or meme phrased as a question,
 - one that asks many players for opinions or experiences, or opens a discussion.
@@ -117,6 +119,8 @@ def settle(answer, first, facts, *, held):
         return answer if held and not facts["reports"] else first
     rule = answer["rule"]
     reported = {k for k in facts["report_rules"].values() if k != "5"}
+    if any("Short question" in label for label in facts.get("triggers", ())):
+        reported.add("8a")
     if rule in reported or rule == (first or {}).get("rule") or (rule == "4" and answer.get("video")):
         return answer
     if first and first.get("why"):

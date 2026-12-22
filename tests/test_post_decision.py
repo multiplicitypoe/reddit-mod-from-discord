@@ -32,6 +32,8 @@ def test_a_removal_needs_a_second_sign():
     assert d.settle(answer, lead, facts(), held=True) is answer
     assert d.settle(answer, other, facts(), held=True) is other
     assert "recommendation" not in d.settle(answer, None, facts(), held=True)
+    short = dict(facts(), triggers=["AutoModerator · [Review] Short question"])
+    assert d.settle(answer, dict(other, rule=None), short, held=True) is answer
     ai = d.parse(plan(rule="11", why="Readers call it AI."), "pathofexile")
     assert d.settle(ai, None, facts(["AI slop"], {"AI slop": "11"}), held=False) is ai
     low = d.parse(plan(rule="5", why="Short joke."), "pathofexile")

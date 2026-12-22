@@ -1475,6 +1475,10 @@ async def enrich(p,runtime,store,get_setups=tuple,*,retry=False,rechecking_autho
                 result=await assess(key,facts,followup=more,lookup=(runtime.reddit,p.fullname))
             else:
                 result=await assess(key,facts,images=images) if images else await assess(key,facts)
+            if (runtime.setup_id==FIRST_GAME and result and result.get("rule")=="8a"
+                    and re.search(r"(?i)\bruthless\b",f"{facts['title']} {facts['body']} {facts['flair']}")):
+                # Too few people play the mode to send its questions to the thread. Let the direct read tell it from the gem.
+                result.pop("recommendation",None)
             if (runtime.setup_id in (FIRST_GAME, SECOND_GAME) and not accusation_report(facts) and not disputed(p)
                     and not (result and (result.get("recommendation") or result["action"]!="review"))):
                 try:
