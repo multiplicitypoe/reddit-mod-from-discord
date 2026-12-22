@@ -96,3 +96,11 @@ def test_new_reports_reopen_the_review_of_an_approved_post(monkeypatch):
     assert not post_advice.missing_review(p, Obj(setup_id="pathofexile"))
     p.num_reports = 3
     assert post_advice.missing_review(p, Obj(setup_id="pathofexile"))
+
+
+def test_every_question_check_leaves_deeper_questions_up():
+    deep = post_advice.CRITERIA["deepQuestion"]
+    facts = dict(community="pathofexile2", rules=dict(removal_reasons=[dict(rule="8a")]))
+    for card in (True, False):
+        assert deep in post_advice.checks_for(dict(facts, card_review=card))["short_help"]
+    assert deep in post_advice.CARD_POLICY and deep in post_advice.PROMPT
