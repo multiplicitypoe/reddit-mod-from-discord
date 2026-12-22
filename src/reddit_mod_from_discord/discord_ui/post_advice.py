@@ -678,8 +678,10 @@ def reference_scope(facts):
 
 async def reference_card(call,facts,images,result):
     """Separate a supporting citation from a post that depends on a clip."""
+    # A proposed tone rule without a citation or verified action is a
+    # hypothesis. Preserve actual evidence and unresolved high-risk flags.
     if (result and (result.get("recommendation") or result.get("quote")
-                    or result.get("rule") not in (None,"5","8a"))):
+                    or result.get("rule") not in (None,"5","8a","3b"))):
         return result
     if not reference_scope(facts):
         return result
@@ -723,8 +725,7 @@ For depends or other leave excerpt blank. Never include usernames, formatting or
         if (answer["kind"]=="help" and any(r["rule"]=="8a" for r in facts["rules"]["removal_reasons"])):
             return dict(action="review",rule="8a",recommendation="remove",variant="short_help",
                         image_reviewed=bool(images),why=why)
-        if (answer["kind"]=="feedback" and excerpt in facts["body"]
-                and (result or {}).get("rule") in (None,"5")):
+        if answer["kind"]=="feedback" and excerpt in facts["body"]:
             return dict(action="review",rule=None,recommendation="approve",image_reviewed=bool(images),why=why)
         return result
     except Exception as exc:
@@ -837,6 +838,8 @@ def card_advice(facts, plan, answers, result):
         # confirms that the missing source cannot change this decision.
         complete = reference_scope(facts) and scores.get("standalone",0)>=.90
         if not complete or not supported:
+            if result.get("quote") and scores.get("supported",0)>=.85:
+                return dict(action="review",rule=result.get("rule"),why=plan["why"],quote=result["quote"])
             if action=="review" and scores.get("supported",0)>=.85:
                 return dict(action="review",rule=result.get("rule"),why=plan["why"])
             return dict(action="review",rule=result.get("rule"),
@@ -1206,8 +1209,10 @@ def missing_review(p, runtime):
         and p.advice.get("why")=="Reddit didn’t supply a complete report list for this review.")
     old_tone_review = p.advice and p.advice.get("why")=="Is this the author’s own jab, or are they discussing someone else’s words?"
     old_text_media = (p.held_by and not p.link_url and not p.num_reports and p.advice
-                      and not p.advice.get("checked_references") and not p.advice.get("recommendation")
-                      and p.advice.get("why")=="Check the media before deciding. I could only read the text.")
+                      and not p.advice.get("recommendation") and not p.advice.get("quote")
+                      and p.advice.get("checked_references") != 2
+                      and (p.advice.get("why")=="Check the media before deciding. I could only read the text."
+                           or (p.advice.get("text_checked") and p.advice.get("rule")=="3b")))
     old_tone_media = (p.advice and not p.advice.get("checked_tone")
                       and p.advice.get("why")=="Check the media before deciding. I could only read the text."
                       and any("possible flaming" in t.lower() for t in p.advice.get("triggers",[])))
@@ -1496,7 +1501,7 @@ async def enrich(p,runtime,store,get_setups=tuple,*,retry=False,rechecking_autho
             p.advice["checked_visual_help"]=True
             p.advice["checked_evidence"]=True
             p.advice["checked_native"]=True
-            p.advice["checked_references"]=True
+            p.advice["checked_references"]=2
             if p.advice.get("image_reviewed"):
                 p.advice["checked_visual_action"]=True
             if p.advice.get("rule")=="8a" and p.link_url:

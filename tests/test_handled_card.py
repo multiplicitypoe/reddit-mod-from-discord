@@ -1984,3 +1984,19 @@ def test_held_discussion_with_links_retries_text_once_and_keeps_checked_advice(m
     assert check.await_args.args[1]["references"] and check.await_args.args[1]["unseen_media"]
     assert p.advice["action"]=="review" and suggests_approval(p)
     assert not m.missing_review(p,rt)
+
+
+def test_uncited_linked_feedback_gets_one_new_read(monkeypatch):
+    import time
+    from types import SimpleNamespace
+    from reddit_mod_from_discord.discord_ui import post_advice as m
+    monkeypatch.setenv("DISCUSSION_EVIDENCE_SETUPS",m.SECOND_GAME)
+    monkeypatch.setenv("MAIL_ADVICE_KEY","sample")
+    p=payload(created_utc=time.time(),num_reports=0,removed_by_category="reddit",subreddit=m.SECOND_GAME)
+    rt=SimpleNamespace(setup_id=m.SECOND_GAME)
+    p.advice=dict(action="review",rule="3b",text_checked=True,checked_references=True)
+    assert m.missing_review(p,rt)
+    p.advice["checked_references"]=2
+    assert not m.missing_review(p,rt)
+    p.advice.update(checked_references=True,quote="a cited issue")
+    assert not m.missing_review(p,rt)
