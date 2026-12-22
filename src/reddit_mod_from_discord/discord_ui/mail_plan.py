@@ -270,6 +270,8 @@ def crossed_approval(thread):
         why = "Their post was down when they wrote this. It was approved " + (f"{_minutes(after)} later." if after else "within a minute.")
     if not item.get("linked"):
         why += " They didn’t link it, but the timing fits."
+    if re.search(r"(?i)\b(?:wh(?:at|ich)\S* .{0,12}\brules?|how (?:do|can|to|should)|avoid|prevent|(?:the|in) future|next time)\b", asked):
+        return replace(update, why=why + " I’d send them the link and answer their other question.", close=False)
     return replace(update, why=why + " I’d send them the link.")
 
 

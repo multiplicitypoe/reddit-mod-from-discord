@@ -32,6 +32,12 @@ def test_a_post_approved_while_they_wrote_gets_a_ready_reply():
     assert plan.draft.startswith("Hey! Sorry your post got caught in Reddit’s filters.") and "redd.it/a" in plan.draft and plan.close
 
 
+def test_a_second_question_is_pointed_out():
+    plan = plan_for(mail("My post was removed, what's the rule on trade screenshots?"))
+    assert "answer their other question" in plan.why and plan.draft and not plan.close
+    assert "other question" not in plan_for(mail("Can you approve my post? If it doesn't violate any rules of course")).why
+
+
 def test_an_approval_just_before_they_sent_it_counts_too():
     assert "approved 6 minutes before they sent this" in plan_for(mail(at="2026-12-22T19:50:30+00:00")).why
     assert crossed_approval(mail(at="2026-12-22T21:30:00+00:00")) is None

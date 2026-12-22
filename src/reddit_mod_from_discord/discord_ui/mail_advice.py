@@ -576,7 +576,7 @@ async def redirect_check(session, facts):
     return dict(quick_help=min(result.values()))
 
 
-async def assess(key, facts, *, lookup=None, crossed=False):
+async def assess(key, facts, *, lookup=None, crossed=None):
     async with aiohttp.ClientSession(headers={"Authorization":"Bearer "+key},
                                     timeout=aiohttp.ClientTimeout(total=12)) as session:
         facts = facts.copy()
@@ -675,12 +675,18 @@ async def assess(key, facts, *, lookup=None, crossed=False):
             body=re.sub(r"(?:;\s+|\s+[—–]\s+)(\w)",lambda m:". "+m[1].upper(),plan["reply"])
             plan["reply"]=member_copy(body, facts["first_reply"])
         questions=QUESTIONS.copy()
-        if crossed or (len(facts.get("items", [])) == 1 and facts["items"][0]["status"] == "approved"
+        if crossed:
+            questions["approval_only"] = (
+                "Ignore the proposal. The member wrote about their own post while a filter was holding it, "
+                "and it has since been approved. Would sending exactly this reply settle their latest message? "
+                f"\"{crossed}\" It answers both why the post was down and a request to approve it. Describing "
+                "what the post is about, or saying it breaks no rules, asks for nothing more. Reject a message that "
+                "also asks how to avoid this next time, about another post, a ban, a moderator's decision or anything else.")
+        elif (len(facts.get("items", [])) == 1 and facts["items"][0]["status"] == "approved"
                 and facts["items"][0]["match"] == "linked" and facts["first_reply"]):
             questions["approval_only"] = (
                 "Independently of the proposed wording, would confirmation that the linked item "
                 "is approved and a link fully answer this request? A repeated filter hold is fine. "
-                "Asking why it was held is answered too, since the reply says which filter caught it. "
                 "Reject any separate request, continuing issue after approval, dispute, question "
                 "about changes, prevention or another item, or need for a moderator decision.")
         if any(r["rule"]=="1d" for r in facts.get("removal_policies",[])):
@@ -1315,7 +1321,8 @@ async def _suggest(runtime, store, thread, *, live):
             facts=await submission_evidence(runtime,thread,rules)
             if copied:
                 facts["copy_verified"]=True
-            crossed=dict(crossed=True) if crossed_approval(thread) else {}
+            crossed=crossed_approval(thread)
+            crossed=dict(crossed=crossed.draft) if crossed else {}
             if ("catalog" in facts and len(items)==1 and not items[0].get("differentAuthor")
                     and items[0].get("linked") and items[0]["id"].startswith("t3_")):
                 proposal, checks=await assess(key,facts,lookup=(runtime.reddit,items[0]["id"]),**crossed)
