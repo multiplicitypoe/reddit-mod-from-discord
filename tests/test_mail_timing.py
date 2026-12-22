@@ -38,6 +38,13 @@ def test_a_second_question_is_pointed_out():
     assert "other question" not in plan_for(mail("Can you approve my post? If it doesn't violate any rules of course")).why
 
 
+def test_the_order_of_events_beats_an_unrelated_check():
+    proposal = dict(action="answer", why="The divine orb post is up.", reply="Your other post is approved.")
+    checks = dict(grounded=.95, reply=.95, resolve=.95, account=.95, approval_only=.31)
+    assert "approved 2 minutes later" in mail_advice.choose(mail(), proposal, checks).why
+    assert mail_advice.choose(mail("Approve my post, and also my flair is broken"), proposal, dict(checks, approval_only=.05)).draft == proposal["reply"]
+
+
 def test_an_approval_just_before_they_sent_it_counts_too():
     assert "approved 6 minutes before they sent this" in plan_for(mail(at="2026-12-22T19:50:30+00:00")).why
     assert crossed_approval(mail(at="2026-12-22T21:30:00+00:00")) is None

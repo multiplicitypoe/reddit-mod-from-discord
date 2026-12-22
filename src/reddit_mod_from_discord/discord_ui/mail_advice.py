@@ -787,7 +787,11 @@ def choose(thread, proposal, checks, *, copied=None):
                         "You can ask there if you don’t see your question in the thread yet.")
     if checks.get("attachment_error",0)>=.7:
         return next_step(thread)
-    if checks.get("account",0)>=.90 and not thread.get("appealInfo"):
+    crossed = crossed_approval(thread)
+    if crossed and crossed.close and checks.get("approval_only",0)>=.2:
+        # The order of events settles it. Only a clear sign of another request goes to the draft below.
+        return crossed
+    if checks.get("account",0)>=.90 and not crossed and not thread.get("appealInfo"):
         specific = checks.get("account_draft", 0) >= .9
         if own_removed and (specific or checks.get("account_answer",0)>=.90):
             return Plan("I’d leave it down under Rule 1d. The post centers on their own account lockout. "
@@ -801,7 +805,7 @@ def choose(thread, proposal, checks, *, copied=None):
                     "shows no earlier comments in other threads here.",
                     PROMOTION_REPLY, close=True, keep_removed=True)
     approval_check = checks.get("approval_only")
-    if approval_check is not None and approval_check >= .90 and (update := crossed_approval(thread) or linked_approval(thread)):
+    if approval_check is not None and approval_check >= .90 and (update := linked_approval(thread)):
         return update
     target = None if thread.get("sources") else eligible_item(thread)
     if direct_request(thread) and checks.get("game_bug",0)>=.85:
