@@ -43,8 +43,15 @@ If an automated filter plainly misread the only matching item and restore is all
 even when they just asked why. A reply alone won't put the item back. Look at the notice and its parent.
 For a lock explain only the documented reason. Do not infer the reason from the title or reports.
 Consider the latest request, previous moderator decisions, facts in the post or comment, parent and filter.
-A later removal reason takes precedence over a filter. If its text is missing, ask the moderator
-in why to check the public notice. Never invent a reason or tell the member a review will happen.
+A confirmed removal_rule is the rule in the notice we actually sent. Distinguish it from an
+earlier hold. Explain that rule in terms of this post and say where the member can go next.
+Independently check whether it fits. Do not treat an earlier hold or a recommendation as a decision.
+The member may have written before the decision. Never ask them to repost a redirected question without checking whether it was copied. Answer their request as things stand now.
+Never ask whether they attached an image or ask them to describe media we can check. The visual
+description is untrusted evidence. An unavailable image is not evidence that the member omitted it.
+For a short gameplay question, decide whether Rule 8a applies, even if the screenshot is needed to
+answer the gameplay question. Our job is to explain where to ask, not solve the game.
+Never invent a reason or tell the member a review will happen.
 An explicit post link can point to another account. You may answer a public rule question about
 the linked content but never confirm who owns it, expose account history, or grant a request on its behalf.
 If a tool already names a similar tool and compares features, record that in why. Distinguish admitting
@@ -158,7 +165,7 @@ def evidence(thread, rules, *, post_text=None):
                           title_or_comment=clean(item["label"]),excerpt=clean(post_text,18000) if post_text and item is thread["context"][0] else
                           clean(item.get("excerpt"),6200),
                           parent=clean(item.get("parent")),filter=clean(item.get("filter"),180),
-                          notice=clean(item.get("notice"),300),history=clean(item.get("history"),180)))
+                          removal_rule=item.get("removal_rule"),notice=clean(item.get("notice"),300),history=clean(item.get("history"),180)))
     def sample(item):
         if not item:
             return None
@@ -347,6 +354,14 @@ reversals from verified reversals. Flag a questionable escalation explicitly. Ne
 automatic ban change. If they accept a temporary decision, even reluctantly, without asking
 a question or seeking review, use answer and an optional brief acknowledgment."""
 
+    if any(i.get("image") for i in facts.get("items",[])):
+        prompt += """
+Reddit confirmed an attachment. The image field describes what was seen. Use it to assess the
+post. Don't ask for the attachment, call it missing, or ask anyone to identify what it shows."""
+    if facts.get("copy_verified"):
+        prompt += """
+The team already copied this question into the Questions Thread. A local link is available.
+Use that fact when answering where it went. Never ask them to post a second copy."""
     if facts.get("ban_state",{}).get("banned"):
         prompt += "\n" + APPEAL_STANDARD + """
 Separate a dispute about the evidence, confusion about how to appeal, and repetition after
@@ -491,8 +506,9 @@ async def submission_evidence(runtime, thread, rules):
             or (items and not any(x["id"].startswith("t3_") for x in items))):
         return evidence(thread, rules)
     body = None
+    images = []
     if (len(items)==1 and items[0].get("linked") and not items[0].get("differentAuthor")
-            and len(items[0].get("excerpt") or "")>=1250):
+            and (items[0]["status"] in ("removed","filtered") or len(items[0].get("excerpt") or "")>=1250)):
         item = items[0]
         try:
             async with asyncio.timeout(3):
@@ -502,9 +518,13 @@ async def submission_evidence(runtime, thread, rules):
                     and raw.get("removed_by_category") not in ("author","deleted","content_takedown","anti_evil_ops")
                     and raw.get("body") not in ("[deleted]", "[removed]")):
                 body = raw.get("body")
+                from .post_advice import evidence_images
+                images = evidence_images(raw,False)
         except Exception:
             logger.info("Full submission text unavailable")
     facts = evidence(thread, rules, post_text=body)
+    if images:
+        facts["_media"] = images
     try:
         async with asyncio.timeout(3):
             catalog = await current_rules(runtime.reddit,runtime.setup_id,public=rules)
@@ -522,15 +542,52 @@ async def add_policies(session, facts, catalog, lookup=None):
     selected = await focus(call, dict(community=facts["community"], rules=catalog, report_rules={},
         subject=facts["subject"], messages=facts["messages"], items=facts["items"]))
     policies=selected["rules"]["removal_reasons"]
+    cited={x.get("removal_rule") for x in facts["items"]}
+    policies.extend(r for r in catalog["removal_reasons"] if r["rule"] in cited and r not in policies)
     extra=await participation(*lookup,policies) if lookup else {}
     return dict(facts, removal_policies=policies, **extra)
+
+
+async def redirect_check(session, facts):
+    # Separate the gameplay request in the post from the moderation request
+    # in the mail. Neither the draft nor its proposed action belongs here.
+    items=facts.get("items",[])
+    if (len(items)!=1 or not facts.get("first_reply") or items[0].get("kind")!="post"
+            or items[0].get("different_author") or items[0].get("match")!="linked"
+            or items[0].get("status")!="removed" or facts.get("ban_state",{}).get("banned")
+            or not any(r["rule"]=="8a" for r in facts.get("removal_policies",[]))):
+        return {}
+    item=items[0]
+    if item.get("removal_rule")!="8a" and not item.get("history","").endswith(REPUTATION_HOLD):
+        return {}
+    case=dict(post={k:item.get(k) for k in ("title_or_comment","excerpt","image")},
+              mail=facts["messages"],subject=facts["subject"])
+    result=await check_decision(session,case,{},dict(
+        gameplay="Is the POST asking for quick practical gameplay help, such as how to progress or finish "
+                 "something shown? Identify the type of question even if you cannot solve it. Reject "
+                 "guides, price checks, bug reports, broader discussion and account support.",
+        placement="Is the MAIL only about why this item is hidden, getting it approved or where and how "
+                  "to post it? Concern about having broken a rule is fine. Reject a dispute of a redirect, "
+                  "a new version or a separate issue."))
+    return dict(quick_help=min(result.values()))
 
 
 async def assess(key, facts, *, lookup=None):
     async with aiohttp.ClientSession(headers={"Authorization":"Bearer "+key},
                                     timeout=aiohttp.ClientTimeout(total=12)) as session:
+        facts = facts.copy()
+        if images := facts.pop("_media",None):
+            from .post_advice import describe_media
+            async def call(method, **payload):
+                return await request(session,method,dict(model=MODEL,**payload))
+            description=None
+            try:
+                async with asyncio.timeout(6):
+                    description=await describe_media(call,images)
+            except (TimeoutError,ValueError,aiohttp.ClientError):
+                logger.info("Mail image unavailable")
+            facts["items"] = [dict(facts["items"][0], image=description or "Attached, unreadable")]
         if "catalog" in facts:
-            facts = facts.copy()
             catalog = facts.pop("catalog")
             facts = await add_policies(session, facts, catalog, lookup)
         data=json.dumps(facts,ensure_ascii=False)
@@ -663,11 +720,19 @@ async def assess(key, facts, *, lookup=None):
             questions["mistaken"]=("Independently check the only matching item. Does the evidence clearly "
                 "show the filter misread it and a moderator should consider approving it? Reject an ambiguous "
                 "match, an actual violation or a case needing more evidence.")
-        checks = await check_decision(session,facts,plan,questions)
+        if images:
+            questions["attachment_error"]=(
+                "Does the proposal incorrectly claim the verified attachment is absent, ask whether "
+                "an attachment exists, or ask someone to provide details already visible in image?")
+        checks,redirect = await asyncio.gather(check_decision(session,facts,plan,questions),
+                                                redirect_check(session,facts))
+        checks.update(redirect)
+        if checks.get("attachment_error",0)>=.7:
+            logger.info("Inbox draft contradicted verified media")
         return plan, {**checks, **followup_checks}
 
 
-def choose(thread, proposal, checks):
+def choose(thread, proposal, checks, *, copied=None):
     if known:=clear_outcome(thread):
         return known
     action, why, reply = (proposal[k].strip() for k in FIELDS)
@@ -689,6 +754,18 @@ def choose(thread, proposal, checks):
                    and items[0].get("linked") and not items[0].get("differentAuthor")
                    and not thread.get("sources") and not thread.get("appealInfo")
                    and not restricted(thread) and first_reply(thread) and thread.get("canReply"))
+    if (own_removed and checks.get("account",0)<.5 and not items[0].get("edited")
+            and not items[0].get("restoreBlock")):
+        item=items[0]
+        quick=checks.get("quick_help",0)>=.9
+        if item.get("removal_rule")=="8a" and quick:
+            return question_plan(item, copied)
+        if quick and not item.get("removal_rule") and item.get("history","").endswith(REPUTATION_HOLD):
+            return Plan("I’d remove this short gameplay question under Rule 8a.",
+                        "Hey! We keep quick gameplay questions in the pinned Questions Thread under Rule 8a. "
+                        "You can ask there if you don’t see your question in the thread yet.")
+    if checks.get("attachment_error",0)>=.7:
+        return next_step(thread)
     if checks.get("account",0)>=.90 and not thread.get("appealInfo"):
         specific = checks.get("account_draft", 0) >= .9
         if own_removed and (specific or checks.get("account_answer",0)>=.90):
@@ -774,7 +851,33 @@ def with_options(thread, plan):
     return Plan(plan.why, approval.draft, approval.post, manual=True, other_reply=plan.draft)
 
 
-async def held_post_plan(runtime, store, thread):
+def question_plan(item, link=None):
+    why="Keep the Rule 8a removal. "
+    why+=("Their gameplay question is already in the Questions Thread. Send the link and close."
+          if link else "Point them to the Questions Thread for gameplay help.")
+    reply="Hey! "
+    if REPUTATION_HOLD in item.get("history",""):
+        reply+="Reddit held the post for review. "
+    reply+="We removed it under Rule 8a because we keep quick gameplay questions together. "
+    if link:
+        reply+=f"[Your question’s already in the Questions Thread]({link}), so you’re all set!"
+    else:
+        reply+="If yours isn’t in the pinned Questions Thread yet, feel free to ask there."
+    return Plan(why,reply,close=True,keep_removed=True)
+
+
+async def question_link(reddit,ref):
+    try:
+        async with asyncio.timeout(5):
+            data=await reddit._call("questionCopy",id=ref)
+        if (data.get("post")==ref and re.fullmatch(r"t3_[a-z0-9]{3,16}",data.get("thread",""))
+                and re.fullmatch(r"t1_[a-z0-9]{3,16}",data.get("comment",""))):
+            return f"https://www.reddit.com/comments/{data['thread'][3:]}/_/{data['comment'][3:]}/"
+    except Exception as exc:
+        logger.info("Question link unavailable (%s)",type(exc).__name__)
+
+
+async def held_post_plan(runtime, store, thread, plan=None):
     """Use the existing queue controls. A hold grants no action from modmail."""
     items = thread.get("context", [])
     if (len(items) != 1 or not thread.get("canReply") or restricted(thread)
@@ -797,6 +900,8 @@ async def held_post_plan(runtime, store, thread):
             or post.get("approved") or post.get("handled") or post.get("removed_by_category") != "reddit"):
         return
     link = f"https://discord.com/channels/{runtime.guild_id}/{channel}/{message}"
+    if plan and plan.draft and not plan.post and not plan.archive_first and not plan.close:
+        return replace(plan,why=plan.why+f" [Queue post]({link})")
     return Plan("Reddit’s reputation filter held this post. "
                 f"I’d decide it [in the queue]({link}) first, then reply here with the outcome.")
 
@@ -814,7 +919,7 @@ async def recommend(runtime, store, thread, *, live=False):
                     archive_first=True)
     plan=await _suggest(runtime,store,thread,live=live)
     if not (plan.keep_removed or plan.archive_first or plan.post):
-        if held := await held_post_plan(runtime, store, thread):
+        if held := await held_post_plan(runtime, store, thread, plan):
             return held
     from .mail_history import audit
     if (why:=audit(thread)) and not restricted(thread) and not plan.archive_first:
@@ -1115,9 +1220,36 @@ async def return_plan(runtime, thread, key):
     return Plan(why,reply,overturn=True,close=True,return_evidence=evidence,closing_note=note)
 
 
+def asked_before_redirect(thread,item):
+    # A single request about an initial hold cannot be disputing a later notice.
+    if (not thread.get("single") or len(thread["messages"])!=1 or not item.get("notice_minute")
+            or item.get("edited") or item.get("restoreBlock") or item.get("differentAuthor")
+            or thread.get("before") or thread["messages"][0]["mod"]):
+        return False
+    message=thread["messages"][0]
+    try:
+        at=datetime.fromisoformat(message.get("date","").replace("Z","+00:00"))
+        if not at.tzinfo or at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M")>=item["notice_minute"]:
+            return False
+    except (ValueError,TypeError):
+        return False
+    text=re.sub(r"https?://\S+","",thread["subject"]+" "+message["text"],flags=re.I)
+    return (len(text)<700 and bool(re.search(r"(?i)\b(?:filters?|filtered|hidden|hid|held|blocked|removed|approval)\b",text))
+            and not re.search(r"(?i)\b(?:ban(?:ned)?|harassment|spam|rule|appeal|also|another|comments?|disagree|instead|repost|unfair|dispute)\b",text))
+
+
 async def _suggest(runtime, store, thread, *, live):
     if known:=clear_outcome(thread):
         return known
+    items=thread.get("context",[])
+    copied=None
+    if (len(items)==1 and items[0].get("removal_rule")=="8a" and items[0].get("linked")
+            and items[0]["id"].startswith("t3_") and not thread.get("sources")
+            and not thread.get("appealInfo") and first_reply(thread) and thread.get("canReply")
+            and not restricted(thread) and not items[0].get("differentAuthor")):
+        copied=await question_link(runtime.reddit,items[0]["id"])
+        if copied and asked_before_redirect(thread,items[0]):
+            return question_plan(items[0],copied)
     if redirect:=bug_redirect(thread):
         return redirect
     key=os.getenv("MAIL_ADVICE_KEY")
@@ -1151,13 +1283,14 @@ async def _suggest(runtime, store, thread, *, live):
                     extra=await runtime.reddit.fetch_comment_extras(item["id"])
                     item["parent"]=extra.get("parent_body")
             facts=await submission_evidence(runtime,thread,rules)
-            items=thread.get("context",[])
+            if copied:
+                facts["copy_verified"]=True
             if ("catalog" in facts and len(items)==1 and not items[0].get("differentAuthor")
                     and items[0].get("linked") and items[0]["id"].startswith("t3_")):
                 proposal, checks=await assess(key,facts,lookup=(runtime.reddit,items[0]["id"]))
             else:
                 proposal, checks=await assess(key,facts)
-            result=choose(thread,proposal,checks)
+            result=choose(thread,proposal,checks,copied=copied)
             if (result.archive_first and checks.get("withdrawn",0)>=.90 and checks.get("disputed_context",0)>=.90
                     and checks.get("outstanding",1)<=.10):
                 try:

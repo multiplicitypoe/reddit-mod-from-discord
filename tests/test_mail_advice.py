@@ -553,3 +553,120 @@ def test_part_two_needs_the_same_author_full_text_and_current_original():
         before, obj[key] = obj[key], val
         assert asyncio.run(original_request(rt,store,second)) is None
         obj[key] = before
+
+
+def test_queue_notice_replaces_hold_and_invalidates_open_draft():
+    from reddit_mod_from_discord.discord_ui.mail import add_history
+    from reddit_mod_from_discord.discord_ui.mail_cards import binding, evidence_changed
+
+    t = sample()
+    item = t["context"][0]
+    logs = ["2026-01-02 10:20 UTC - u/reddit: removelink [modlog] (Reputation Filter)",
+            "2026-01-02 10:25 UTC - u/helper: removelink [modlog] (remove)"]
+    post = dict(setup_id="example", fullname=item["id"], author=t["member"], removed=True,
+                removed_by_category="moderator", handled=True, action_log=[], advice={"rule": "3"})
+    store = Obj(list_modlog_entries=AsyncMock(return_value=logs),
+                get_view=AsyncMock(return_value=Obj(channel_id=5, payload=post)),
+                get_alert_message=AsyncMock(return_value=(5, 12, True)))
+    def history():
+        asyncio.run(add_history(store, "example", t))
+        return item.get("removal_rule")
+
+    assert history() is None
+    old = dict(decision=binding(t, m.Plan("")))
+    post["action_log"].append("2026-01-02 10:25 UTC - Mod: sent the removal notice · Rule 8a")
+    assert asyncio.run(evidence_changed(store, "example", t, old))
+    assert history()=="8a" and "Rule 8a" in item["history"]
+    assert m.evidence(t,[])["items"][0]["removal_rule"]=="8a"
+    assert not asyncio.run(evidence_changed(store,"example",t,dict(decision=binding(t,m.Plan("")))))
+    checks = dict(grounded=.99, reply=.99, resolve=.99, quick_help=.96)
+    plan=m.choose(t,response("answer"),checks,copied="https://example.invalid/destination")
+    assert "8a" in plan.why and "destination" in plan.draft and plan.close and plan.keep_removed
+    assert not plan.post and "already" not in m.choose(t,response("answer"),checks).why
+    assert not m.choose(t,response("answer"),dict(checks,quick_help=.2)).keep_removed
+    for field, value in (("setup_id","other"),("author","other"),("approved",True),("handled",False)):
+        old = post.get(field)
+        post[field] = value
+        assert history() is None
+        post[field] = old
+    logs.append("2026-01-02 10:28 UTC - u/helper: approvelink [modlog]")
+    assert history() is None
+    logs.append("2026-01-02 10:29 UTC - u/helper: removelink [modlog] (another decision)")
+    assert history() is None
+
+
+def test_short_removed_post_uses_validated_native_media(monkeypatch):
+    from reddit_mod_from_discord.discord_ui import post_rules
+    t=sample()
+    item=t["context"][0]
+    raw=dict(name=item["id"],author=t["member"],title=item["label"],subreddit=SECOND_GAME,
+             nsfw=False,is_self=False,url="https://i.redd.it/abc123.png",body="How do I open this?")
+    api=Obj(review_state=AsyncMock(return_value=raw))
+    rt=Obj(setup_id=SECOND_GAME,reddit=api)
+    monkeypatch.setattr(post_rules,"current_rules",AsyncMock(return_value={}))
+    assert asyncio.run(m.submission_evidence(rt,t,[]))["_media"]==[raw["url"]]
+    for change in [dict(nsfw=True),dict(subreddit=FIRST_GAME),dict(author="other"),
+                   dict(url="https://example.invalid/example.png"),dict(removed_by_category="deleted")]:
+        api.review_state.return_value=dict(raw,**change)
+        assert "_media" not in asyncio.run(m.submission_evidence(rt,t,[]))
+
+
+def test_verified_question_link_only():
+    hit = dict(post="t3_abc",thread="t3_def",comment="t1_ghi")
+    api=Obj(_call=AsyncMock(return_value=hit))
+    assert asyncio.run(m.question_link(api,"t3_abc"))=="https://www.reddit.com/comments/def/_/ghi/"
+    for result in ({},dict(hit,post="t3_other"),dict(hit,comment="t1_bad/path")):
+        api._call.return_value=result
+        assert not asyncio.run(m.question_link(api,"t3_abc"))
+
+
+def test_pending_question_does_not_claim_a_decision_or_ask_for_existing_media():
+    t=sample()
+    item=t["context"][0]
+    item.pop("filter")
+    item["history"]=m.REPUTATION_HOLD
+    confused=dict(action="clarify",why="Was there an image?",reply="Please attach the image.")
+    checks=dict(grounded=.9,reply=.9,resolve=.9,quick_help=.98,attachment_error=.99)
+    held=m.choose(t,confused,checks)
+    assert "remove" in held.why and "Questions Thread" in held.draft
+    assert not held.close and not held.post and "removed" not in held.draft
+    assert "attach" not in (m.choose(t,confused,dict(checks,quick_help=0)).draft or "")
+    item["removal_rule"]="8a"
+    other=m.choose(t,confused,dict(checks,quick_help=.1),copied="https://example.invalid/post")
+    assert not other.keep_removed and "example.invalid/post" not in (other.draft or "")
+
+
+def test_copy_can_arrive_after_notice_without_new_mail():
+    from reddit_mod_from_discord.discord_ui.mail_cards import MailCards
+    cards=MailCards(None)
+    hit=dict(post="t3_xyz",thread="t3_def",comment="t1_ghi")
+    rt=Obj(setup_id="example",reddit=Obj(_call=AsyncMock(side_effect=[{},hit])))
+    t=sample()
+    item=t["context"][0]
+    item["removal_rule"]="8a"
+    row=dict(suggestion=m.question_plan(item).draft)
+    assert not asyncio.run(cards.copy_arrived(rt,t,row))
+    assert not asyncio.run(cards.copy_arrived(rt,t,row))
+    assert rt.reddit._call.await_count==1
+    cards.copy_checks[("example","t3_xyz")]=(1,0)
+    assert asyncio.run(cards.copy_arrived(rt,t,row))
+    row["suggestion"]=m.question_plan(item,"https://example.invalid/copy").draft
+    cards.copy_checks.clear()
+    assert not asyncio.run(cards.copy_arrived(rt,t,row))
+    assert rt.reddit._call.await_count==2
+
+
+def test_verified_redirect_after_member_wrote_needs_no_guess_or_model(monkeypatch):
+    t=sample()
+    t["messages"]=[dict(mod=False,text="My submission is hidden. What now?",date="2026-01-02T10:15:00Z")]
+    item=t["context"][0]
+    item.update(removal_rule="8a",notice_minute="2026-01-02 10:30")
+    rt=Obj(setup_id=SECOND_GAME,reddit=Obj(_call=AsyncMock(return_value=dict(
+        post=item["id"],thread="t3_abc",comment="t1_def"))))
+    monkeypatch.delenv("MAIL_ADVICE_KEY",raising=False)
+    plan=asyncio.run(m._suggest(rt,None,t,live=False))
+    assert plan.close and plan.keep_removed and "abc/_/def/" in plan.draft
+    t["messages"][0]["date"]="2026-01-02T10:31:00Z"
+    assert not m.asked_before_redirect(t,item)
+    t["messages"][0].update(date="2026-01-02T10:15:00Z",text="I disagree with the rule. My post was removed.")
+    assert not m.asked_before_redirect(t,item)
