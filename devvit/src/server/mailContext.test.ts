@@ -98,3 +98,19 @@ test('visibility follow-ups distinguish unconditional account rules without retu
   assert.deepEqual(accountRules(managed+'\nbody: foo','Example'),[])
   assert.deepEqual(accountRules(manual,'exam'),[])
 })
+
+test('a link to someone else’s reply leads back to the member’s own post',async()=>{
+  const link='https://www.reddit.com/r/examplesub/comments/abc/_/reply/'
+  const reads=(author:string):Lookup=>async id=>({...await own(id),postId:'t3_abc',
+    ...(id==='t1_reply'?{authorName:'heckler',removed:false,body:'Skill issue, said the skeleton'}:{authorName:author,approved:false,removed:true})}) as PostLike
+  const items=await mailContext(reads('exampleguest'),'examplesub','ExampleGuest','My feedback got deleted',link,user)
+  assert.deepEqual(items.map(x=>[x.id,x.status]),[['t3_abc','removed']])
+  assert.ok(!items[0]?.restorable)
+  assert.deepEqual(await mailContext(reads('somebody'),'examplesub','ExampleGuest','My feedback got deleted',link,user),[])
+})
+test('a locked post is found even when the message mentions muted people or threats',async()=>{
+  const read:Lookup=async id=>({...await own(id),approved:false,locked:true})
+  const ask=(subject:string,text:string)=>mailContext(read,'examplesub','ExampleGuest',subject,text,user)
+  assert.equal((await ask('Campaign Post locked','People keep getting muted over what I never saw as threats.'))[0]?.status,'locked')
+  assert.deepEqual(await ask('Campaign Post locked','Why was I banned?'),[])
+})

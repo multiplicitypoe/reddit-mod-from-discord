@@ -213,3 +213,14 @@ test('participation is bounded, local and excludes the author’s own and later 
   assert.deepEqual(await read(), {sample:{other_threads_in_sample:1, earlier_posts_in_week:1, limited:false}})
   await assert.rejects(raw('participation', {id:'t3_other'}), (e: RpcError) => e.status === 403)
 })
+
+test('recent posts leave out anything removed or from another community', async () => {
+  const {rpc, posts, reddit} = fakes()
+  const p = posts.t3_p1!
+  reddit.getNewPosts = () => ({get: async () => [
+    {...p, id: 't3_up', removed: false, spam: false}, {...p, id: 't3_gone', removed: true},
+    {...p, id: 't3_held', removedByCategory: 'automod_filtered'}, {...p, id: 't3_far', subredditName: 'elsewhere'},
+  ]})
+  const {items} = await rpc('recentPosts') as {items: {id: string}[]}
+  assert.deepEqual(items.map(x => x.id), ['t3_up'])
+})

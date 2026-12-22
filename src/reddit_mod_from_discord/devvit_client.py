@@ -42,7 +42,7 @@ logger = logging.getLogger("reddit_mod_from_discord")
 REQUEST_TIMEOUT_S = 35  # Devvit server calls are cut off at 30s.
 # About 1% of calls fail on Reddit's side with a 5xx ("app invocation failed", "token validation
 # failed"). These ops are safe to repeat, so they get one retry; replies, bans and modmail don't.
-RETRYABLE_OPS = {"mailOpen", "topicCheck", "whoami", "reports", "state", "commentExtras", "wiki", "rules", "modlog", "approve", "remove", "lock", "ignoreReports"}
+RETRYABLE_OPS = {"mailOpen", "topicCheck", "whoami", "reports", "state", "commentExtras", "wiki", "rules", "modlog", "recentPosts", "approve", "remove", "lock", "ignoreReports"}
 RETRY_DELAY_S = 1.0
 # Calls that act on Reddit. Setups with reddit_mod_accounts send the acting mod with these.
 ACTING_OPS = {"approve", "remove", "lock", "ignoreReports", "reply", "ban", "modmail", "feedbackRequest"}
@@ -211,6 +211,9 @@ class DevvitRedditService:
 
     async def crosspost_context(self, fullname: str):
         return (await self._call("crosspostContext", id=fullname)).get("source")
+
+    async def recent_posts(self) -> list[dict[str, Any]]:
+        return (await self._call("recentPosts")).get("items", [])
 
     async def review_state(self, fullname: str) -> dict[str, object]:
         raw = (await self._call("state", id=fullname)).get("item") or {}

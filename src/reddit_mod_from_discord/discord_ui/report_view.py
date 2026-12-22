@@ -973,6 +973,13 @@ def reason_form(view,ref,reason_set,reason,*,suggested=False):
                if re.fullmatch(r"[a-z0-9]{1,16}",source) else
                "Hey! This looks like a Path of Exile 2 post. Could you repost it in r/PathOfExile2?")
         reason=replace(reason,text=intro+" We keep this sub focused on Path of Exile 1 under [Rule 4](https://www.reddit.com/r/pathofexile/wiki/rules/#wiki_4._content_must_feature_path_of_exile_1).")
+    topic=(p.advice or {}).get("topic") or ""
+    if (suggested and p.kind=="submission" and reason.key=="7" and (p.advice or {}).get("variant")=="outage"
+            and re.fullmatch(r"[a-z0-9]{1,16}",topic)):
+        from dataclasses import replace
+        reason=replace(reason,text=(
+            f"Hey! There’s already a [thread for the current server problems](https://redd.it/{topic}). "
+            "We’re keeping it to one so everyone can find the updates. Could you post there instead?"))
     if (suggested and p.kind=="submission" and reason.key=="8" and (p.advice or {}).get("variant")=="referral"):
         from dataclasses import replace
         reason=replace(reason,text=(

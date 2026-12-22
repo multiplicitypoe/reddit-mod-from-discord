@@ -468,6 +468,17 @@ class BotStore:
             return [(r["guild_id"],r["channel_id"],r["message_id"],json.loads(r["payload_json"]))
                     for r in await cursor.fetchall()]
 
+    async def open_posts(self, setup_id, since):
+        """Posts still waiting on a card, with a link to it."""
+        async with self._require_conn().execute(
+            """SELECT av.message_id, av.channel_id, av.guild_id, av.payload_json FROM reported_items ri
+               JOIN alert_views av ON av.message_id=ri.discord_message_id
+               WHERE ri.setup_id=? AND ri.handled=0 AND ri.fullname LIKE 't3_%'
+                 AND json_extract(av.payload_json,'$.created_utc')>=?""", (setup_id, since),
+        ) as cursor:
+            return [(f"https://discord.com/channels/{r['guild_id']}/{r['channel_id']}/{r['message_id']}",
+                     json.loads(r["payload_json"])) for r in await cursor.fetchall()]
+
     async def list_unhandled_alerts(
         self, setup_id: str
     ) -> list[tuple[str, int, int]]:

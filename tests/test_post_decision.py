@@ -1,0 +1,90 @@
+import asyncio
+import os
+import sys
+import time
+from types import SimpleNamespace as Obj
+
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+
+from reddit_mod_from_discord.discord_ui import outage, post_decision as d  # noqa: E402
+
+
+def plan(**kw):
+    return dict(dict(why="It asks if a gem is good.", click="remove", rule="8a", confidence=97), **kw)
+
+
+def facts(reports=(), rules=None):
+    return dict(reports=list(reports), report_rules=rules or {})
+
+
+def test_an_unsure_or_unsupported_answer_suggests_nothing():
+    for changed in (dict(click="unsure"), dict(confidence=80), dict(why=" "), dict(rule="2a"), dict(rule="none")):
+        assert d.parse(plan(**changed), "pathofexile2") is None
+    assert d.parse(plan(), "pathofexile2")["variant"] == "short_help"
+
+
+def test_a_removal_needs_a_second_sign():
+    answer = d.parse(plan(), "pathofexile2")
+    lead = dict(action="review", rule="8a", why="A gem question.")
+    other = dict(action="review", rule="3b", why="Check the tone.")
+    assert d.settle(answer, lead, facts(), held=True) is answer
+    assert d.settle(answer, other, facts(), held=True) is other
+    assert "recommendation" not in d.settle(answer, None, facts(), held=True)
+    ai = d.parse(plan(rule="11", why="Readers call it AI."), "pathofexile")
+    assert d.settle(ai, None, facts(["AI slop"], {"AI slop": "11"}), held=False) is ai
+    low = d.parse(plan(rule="5", why="Short joke."), "pathofexile")
+    assert "recommendation" not in d.settle(low, None, facts(["low effort"], {"low effort": "5"}), held=False)
+
+
+def test_approval_is_only_for_an_unreported_hold():
+    answer = d.parse(plan(click="approve", rule="none", why="A screenshot of a statue."), "pathofexile2")
+    lead = dict(action="review", rule=None, why="Check the media.")
+    assert d.settle(answer, lead, facts(), held=True) is answer
+    assert d.settle(answer, lead, facts(["spam"]), held=True) is lead
+    assert d.settle(answer, lead, facts(), held=False) is lead
+
+
+def test_only_reddit_pictures_are_read_and_each_one_once():
+    raw = dict(url="https://i.redd.it/statue.png", body="https://preview.redd.it/statue.png?width=9 https://evil.example/a.png")
+    assert d.media(raw) == ["https://preview.redd.it/statue.png?width=9"]
+
+
+@pytest.mark.parametrize("title,body,expected", [
+    ("EU servers down?", "Since about 3 minutes ago...", True),
+    ("are eu servers ok?", "constant disconnects, teleporting", True),
+    ("What is up with Eu servers?", "", True),
+    ("+200 ping in game", "For some reason my ping is high", False),
+    ("Lost Ascendancy Skillpoints because I got disconnected", "", False),
+    ("Private server economy feels dead", "", False),
+    ("Which boss is down the stairs?", "", False),
+])
+def test_outage_posts_are_recognised(title, body, expected):
+    assert outage.about_outage(title, body) is expected
+
+
+def run_outage(others, held=(), created=None):
+    now = time.time()
+    p = Obj(title="EU servers down?", snippet="Since 3 minutes ago", held_by="automod", link_url=None, setup_id="pathofexile2",
+            fullname="t3_mine", created_utc=now, num_comments=0)
+
+    async def recent():
+        return [dict(dict(title="EU servers down again", body="", comments=0, created=now - 60), **o) for o in others]
+
+    async def open_posts(*_):
+        return list(held)
+    return asyncio.run(outage.advice(p, Obj(recent_posts=recent), Obj(open_posts=open_posts)))
+
+
+def test_the_first_outage_post_is_kept_and_later_ones_point_at_it():
+    now = time.time()
+    assert run_outage([])["recommendation"] == "approve"
+    assert run_outage([dict(id="t3_later", created=now + 60)])["recommendation"] == "approve"
+    later = run_outage([dict(id="t3_first", created=now - 300), dict(id="t3_second")])
+    assert (later["rule"], later["recommendation"], later["topic"]) == ("7", "remove", "first")
+    # A thread people already use wins over an earlier quiet one.
+    assert run_outage([dict(id="t3_first", created=now - 300), dict(id="t3_busy", comments=25)])["topic"] == "busy"
+    assert run_outage([dict(id="t3_old", created=now - 5 * 3600)])["recommendation"] == "approve"
+    waiting = dict(fullname="t3_card", title="Servers down", snippet="", created_utc=now - 30, num_comments=0)
+    assert "also held" in run_outage([], [("https://discord.com/channels/1/2/3", waiting)])["why"]

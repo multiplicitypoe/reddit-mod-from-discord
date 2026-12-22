@@ -26,7 +26,9 @@ export async function mailContext(
   const links = text.match(/https?:\/\/[^\s<>\])]+/gi) ?? []
   const lock = /\b(?:locked|lock|unlock|locking)\b/i.test(text)
   if ((!links.length && !lock && !/\b(?:posts?|comments?|removed?|removal|hidden|approved?|approval|filter(?:ed)?|disappeared|visible|showing)\b/i.test(text))
-    || /\b(?:ban(?:ned|s)?|muted?|reporting|harass\w*|threat\w*|scam\w*|dox\w*)\b/i.test(text)) return []
+    || (/\b(?:ban(?:ned|s)?|muted?|reporting|harass\w*|threat\w*|scam\w*|dox\w*)\b/i.test(text) &&
+      // A subject like "my post got locked" names the topic, whatever words the message goes on to use.
+      (!/\bpost\b.*\b(?:un)?lock(?:ed|ing)?\b/i.test(subject) || /\bban(?:ned|s)?\b/i.test(text)))) return []
   if (/\b(?:appeal|report(?:s|ed)?)\b/i.test(text) &&
       !/\b(?:removed?|removal|filtered|hidden|disappeared|wrongly reported|falsely reported)\b/i.test(text)) return []
   const ids = new Set<string>()
@@ -71,6 +73,14 @@ export async function mailContext(
         item=await lookup(notice.parentId)
         if ('title' in item || item.id!==notice.parentId || item.postId!==notice.postId) continue
       }
+      // People often link a reply they were shown under their own post.
+      let reply = false
+      if (linked && !notice && !('title' in item) && item.authorName?.toLowerCase()!==sender.toLowerCase()) {
+        const post=await lookup(item.postId)
+        if (!('title' in post) || post.id!==item.postId || post.authorName?.toLowerCase()!==sender.toLowerCase()) continue
+        item=post
+        reply=true
+      }
       if (results.some(x=>x.id===item.id) || item.subredditName.toLowerCase() !== sub.toLowerCase() ||
           !item.authorName || item.authorName === '[deleted]') continue
       const differentAuthor = item.authorName.toLowerCase() !== sender.toLowerCase()
@@ -92,7 +102,7 @@ export async function mailContext(
       if ('title' in item && (item.edited || (item.body?.length??0)>1300)) detail.contentHash=postDigest(item)
       if (item.edited) detail.edited=true
       if (differentAuthor) detail.differentAuthor=true
-      if (!differentAuthor && (!linked || (ids.size===1 && links.every(x=>fromLink(x.replace(/[.,!]+$/, ''),sub)))) && ('title' in item ? canRestore(item) :
+      if (!differentAuthor && !reply && (!linked || (ids.size===1 && links.every(x=>fromLink(x.replace(/[.,!]+$/, ''),sub)))) && ('title' in item ? canRestore(item) :
           linked && canRestoreComment(item) && detail.path)) detail.restorable=true
       if (detail.restorable && 'title' in item) candidate=item
       results.push(detail)

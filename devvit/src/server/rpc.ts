@@ -64,6 +64,7 @@ export type RedditLike = {
   getSubredditByName?(name: string): Promise<{name: string; type: string; nsfw: boolean}>
   getCommentsByUser?(args:{username:string;sort:'new';limit:number;pageSize:number}): ListingLike<CommentLike>
   getPostsByUser?(args:{username:string;sort:'new';limit:number;pageSize:number}): ListingLike<PostLike>
+  getNewPosts?(o: {subredditName: string; limit: number; pageSize: number}): ListingLike<PostLike>
   getPostById(id: `t3_${string}`): Promise<PostLike>
   getCommentById(id: `t1_${string}`): Promise<CommentLike>
   getReports(o: {type: 'all'; subreddit: string; limit?: number}): ListingLike<PostLike | CommentLike>
@@ -247,6 +248,14 @@ export async function handleRpc(body: unknown, reddit: RedditLike, subreddit: st
       const limit = Math.min(Math.max(Number(a.limit ?? 100) || 100, 1), 100)
       const items = await reddit.getReports({type: 'all', subreddit, limit}).get(limit)
       return {items: await Promise.all(items.map(raw))}
+    }
+    case 'recentPosts': {
+      // Visible posts only, to find the thread already open on a topic.
+      const posts = await reddit.getNewPosts?.({subredditName: subreddit, limit: 100, pageSize: 100}).get(100) ?? []
+      return {items: posts.filter(p => p.subredditName.toLowerCase() === subreddit.toLowerCase() && !p.removed && !p.spam &&
+        !p.removedByCategory && p.authorName && p.authorName !== '[deleted]').map(p => ({
+        id: p.id, title: p.title.slice(0, 300), body: (p.body ?? '').slice(0, 300),
+        created: p.createdAt.getTime() / 1000, comments: p.numberOfComments}))}
     }
     case 'participation': {
       // Count local activity only. A bounded sample cannot prove inactivity or promotion.

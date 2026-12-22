@@ -14,6 +14,8 @@ import aiohttp
 from .post_rules import ACCOUNT_SCOPE, clean, current_rules, focus, panels, participation, report_rules, reports_for, triggers, verification_input
 from .mail_advice import BAD, MASK, MODEL, request
 from .queue_guidance import busy, hold_warning, RULES, disputed, reasons, matches_notice
+from .outage import advice as outage_advice
+from .post_decision import decide, settle
 from .stream_promo import is_channel_ad
 
 log = logging.getLogger(__name__)
@@ -1368,6 +1370,10 @@ async def enrich(p,runtime,store,get_setups=tuple,*,retry=False,rechecking_autho
             cleared=bool(p.held_by and fresh.num_reports<0 and not reasons(fresh))
             if reasons(fresh)!=reasons(p) and not cleared:
                 return
+            if (runtime.setup_id in (FIRST_GAME, SECOND_GAME) and not disputed(fresh) and not reasons(fresh)
+                    and (found:=await outage_advice(p,runtime.reddit,store))):
+                p.advice=found
+                return
             stage = "The subreddit rules didn’t load."
             rules=await current_rules(runtime.reddit,p.subreddit)
             if not rules or not rules["removal_reasons"]:
@@ -1469,6 +1475,12 @@ async def enrich(p,runtime,store,get_setups=tuple,*,retry=False,rechecking_autho
                 result=await assess(key,facts,followup=more,lookup=(runtime.reddit,p.fullname))
             else:
                 result=await assess(key,facts,images=images) if images else await assess(key,facts)
+            if (runtime.setup_id in (FIRST_GAME, SECOND_GAME) and not accusation_report(facts) and not disputed(p)
+                    and not (result and (result.get("recommendation") or result["action"]!="review"))):
+                try:
+                    result=settle(await decide(key,facts,raw),result,facts,held=bool(p.held_by))
+                except Exception as exc:
+                    log.info("Direct answer unavailable (%s)",type(exc).__name__)
             if result and (key_hint:=result.get("rule")) in RULES:
                 matches=[r for r in rules["removal_reasons"] if r["rule"]==key_hint
                          and matches_notice(r["title"],key_hint,result)]
