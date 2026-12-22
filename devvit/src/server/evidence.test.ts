@@ -66,3 +66,29 @@ test('only link a unique, visible copy from the local mod team in the pinned thr
   assert.deepEqual(await lookup([copy,copy]),{})
   assert.deepEqual(await lookup([copy],{...removed,removedByCategory:'reddit'}),{})
 })
+
+test('only returns visible same-post author context when requested',async()=>{
+  const own={...reply,id:'t1_own',authorId:post.authorId,parentId:'t1_parent',body:'I created this illustration.'}
+  const api={...service({...post,authorName:'example_author'},[reply]) as object,
+    getCommentsByUser:()=>({get:async()=>[own,own,...[
+      {postId:'t3_other'},{authorId:'t2_other'},{subredditName:'other'},{removed:true},
+      {spam:true},{bannedAtUtc:2},{numReports:1},{collapsedBecauseCrowdControl:true}
+    ].map((v,i)=>({...own,id:'t1_bad'+i,body:'Out of scope',...v}))]})} as never
+  const read=(enabled:boolean)=>discussionEvidence('example',post.id,api,true,false,enabled)
+  assert.equal('authorReplies' in await read(false),false)
+  const data=await read(true)
+  assert.deepEqual('authorReplies' in data && data.authorReplies,[own.body])
+  assert.equal(data.replies.length,1)
+})
+
+test('an AutoMod hold only permits scoped author context',async()=>{
+  const read=(category:string,enabled:boolean)=>discussionEvidence('example',post.id,{
+    getPostById:async()=>({...post,removedByCategory:category,removed:true,numberOfReports:0,authorName:'example_author'}),
+    getCommentsByUser:()=>({get:async()=>[{...reply,authorId:post.authorId,body:'Here is how I made it.'}]})
+  } as never,true,false,enabled)
+  assert.deepEqual(await read('moderator',true),{replies:[]})
+  assert.deepEqual(await read('automod_filtered',false),{replies:[]})
+  const data=await read('automod_filtered',true)
+  assert.deepEqual(data.replies,[])
+  assert.deepEqual('authorReplies' in data && data.authorReplies,['Here is how I made it.'])
+})

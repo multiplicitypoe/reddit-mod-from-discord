@@ -1356,7 +1356,7 @@ def test_help_redirect_requires_both_reads_and_specific_policy(monkeypatch):
             return dict(answers=[dict(type="predicate",name=k,probability=v) for k,v in scores.items()])
         response=plan if data["response_format"]["json_schema"]["name"]=="post_review" else dict(keys=[])
         return dict(choices=[dict(finish_reason="stop",message=dict(content=json.dumps(response)))])
-    scores={k:0 if k in ("account","scope","inflammatory","accusation") else .99 for k in mod.checks_for(facts)}
+    scores={k:0 if k in ("account","scope","inflammatory","accusation") else .99 for k in mod.checks_for(dict(facts,card_review=True))}
     monkeypatch.setattr(mod,"request",send)
     extra=AsyncMock(return_value=None)
     result=asyncio.run(mod.assess("fake",facts,followup=extra))
@@ -1851,3 +1851,108 @@ def test_visual_mute_requires_personal_case_and_real_game_notice(monkeypatch):
     assert m.missing_review(p,rt)
     p.advice["checked_visual_action"]=True
     assert not m.missing_review(p,rt)
+
+
+def test_review_clicks_require_grounding_and_do_not_authorize_execution():
+    from reddit_mod_from_discord.discord_ui import post_advice as a
+    facts=dict(community=a.SECOND_GAME,rules=dict(removal_reasons=[dict(rule="8a")]))
+    fallback=dict(action="review",rule="8a",why="Decide whether it is a question.")
+    plan=dict(action="remove",rule="8a",quote="Which skill",why="They need one gem for their build.")
+    scores=dict(covered=.98,supported=.96,relevant=.96,advice=.97,short_help=.97)
+    def review(data,plan,base,**updates):
+        return a.card_advice(data,plan,[dict(type="predicate",name=k,probability=v)
+                             for k,v in dict(scores,**updates).items()],base)
+    decision=review(facts,plan,fallback)
+    assert decision["action"]=="review" and decision["recommendation"]=="remove"
+    assert decision["variant"]=="short_help"
+    for patch in [dict(covered=.1),dict(supported=.2),dict(short_help=.01),dict(account=.95)]:
+        assert not review(facts,plan,fallback,**patch).get("recommendation")
+    assert not review(dict(facts,unseen_media=True),plan,fallback).get("recommendation")
+    approve=dict(action="approve",rule="none",quote="",why="They discuss enforcement in general.")
+    result=review(facts,approve,dict(fallback,rule=None),short_help=.01)
+    assert result["action"]=="review" and result["recommendation"]=="approve"
+
+
+def test_clear_joke_can_show_approve_without_asking_for_evidence():
+    from reddit_mod_from_discord.discord_ui import post_advice as a,queue_guidance as q
+    scores=dict(covered=.99,supported=.98,relevant=.97,advice=.98,no_claim=.98)
+    plan=dict(action="approve",rule="none",why="The punchline explains the headline.",quote="")
+    def decide():
+        return a.card_advice(dict(claim_report=True),plan,
+            [dict(type="predicate",name=k,probability=v) for k,v in scores.items()],dict(plan,rule=None))
+    v=view_for(user_reports=["Misinformation"],advice=decide())
+    assert v.payload.advice["action"]=="review"
+    assert q.review_guidance(v.payload).startswith("Approve")
+    assert v.approve_button.style==discord.ButtonStyle.success
+    assert "Ask for evidence…" not in labels(v)
+    scores["no_claim"]=.02
+    unresolved=view_for(user_reports=["Misinformation"],advice=decide())
+    assert not q.suggests_approval(unresolved.payload)
+    assert "Ask for evidence…" in labels(unresolved)
+
+
+def test_creation_report_only_rechecks_once_as_replies_arrive():
+    from reddit_mod_from_discord.discord_ui import post_advice as a
+    p=payload(advice=dict(creation_checked=True),num_comments=3)
+    assert not a.new_author_evidence(p,3)
+    assert a.new_author_evidence(p,4)
+    p.advice["author_rechecked"]=True
+    assert not a.new_author_evidence(p,7)
+
+
+def test_crafting_decision_keeps_native_image_review():
+    from reddit_mod_from_discord.discord_ui import post_advice as a
+    raw=dict(title="Is this worth upgrading?",body="",nsfw=False,is_self=False,url="https://i.redd.it/item.png")
+    assert not a.pricing_images(raw)
+    assert a.evidence_images(raw,False)==[raw["url"]]
+    assert a.pricing_images(dict(raw,title="What is this worth?"))
+
+
+def test_independent_card_check_keeps_cases_separate(monkeypatch):
+    from unittest.mock import AsyncMock
+    from reddit_mod_from_discord.discord_ui import post_advice as a
+    facts=dict(community=a.SECOND_GAME,title="A drawing",body="",reports=["Creation disclosure"],
+               creation_report=True,rules=dict(removal_reasons=[dict(rule="11")]))
+    check=AsyncMock(return_value={"generated":.99,"insufficient":.99})
+    monkeypatch.setattr(a,"check_decision_from_post",check)
+    def run(data):
+        return asyncio.run(a.focused_card(None,data,["https://i.redd.it/scene.png"],None))
+    assert not run(facts).get("recommendation")
+    own=dict(facts,author_replies=["This is the prompt I used for the whole picture."])
+    assert run(own)["recommendation"]=="remove"
+    assert "author_replies" in check.await_args.args[1]
+    check.return_value={"generated":.99,"insufficient":.1}
+    assert not run(own).get("recommendation")
+    assert run(dict(own,incomplete=True)) is None
+    visual=dict(community=a.SECOND_GAME,title="What happened?",reports=[],rules=dict(removal_reasons=[dict(rule="8a")]))
+    check.return_value={"gag":.98,"harmless":.98,"help":.1,"focused":.1}
+    result=run(visual)
+    assert result["recommendation"]=="approve" and result["action"]=="review"
+    check.return_value.update(help=.99,focused=.99)
+    assert run(visual) is None
+    assert run(dict(visual,reports=["Abuse"])) is None
+
+
+def test_focused_second_read_only_advises_on_clear_scope(monkeypatch):
+    from unittest.mock import AsyncMock
+    from reddit_mod_from_discord.discord_ui import post_advice as a
+    facts=dict(community=a.FIRST_GAME,title="Returning player",body="",reports=["Scope"],
+               report_rules={"Scope":"4"},rules=dict(removal_reasons=[dict(rule="4")]),
+               original=dict(community=a.SECOND_GAME,title="Choosing a class",body="Which class should I use?"))
+    check=AsyncMock()
+    monkeypatch.setattr(a,"check_decision_from_post",check)
+    def check_case(**scores):
+        check.return_value=scores
+        return asyncio.run(a.focused_card(None,facts,[],None))
+    case=check_case(subject=.82,background=.02,request=.99,destination=.6)
+    assert case["action"]=="review" and case["recommendation"]=="remove" and case["rule"]=="4"
+    assert not check_case(subject=.01,background=.01,request=.01,destination=.01).get("recommendation")
+    facts.pop("original")
+    facts.update(reports=[],triggers=["Possible accusation"])
+    assert check_case(enforcement=.98,civil=.1) is None
+    case=check_case(enforcement=.98,civil=.99)
+    assert case["action"]=="review" and case["recommendation"]=="approve"
+    facts.update(claim_report=True,reports=["Misinformation"])
+    assert check_case(humor=.01,harmless=.98,allowed=.98) is None
+    case=check_case(humor=.99,harmless=.98,allowed=.98)
+    assert case["claim_cleared"] and case["action"]=="review"

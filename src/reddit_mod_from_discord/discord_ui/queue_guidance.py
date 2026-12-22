@@ -136,7 +136,7 @@ def suggests_removal(p):
 def suggests_approval(p):
     advice=p.advice or {}
     return (not p.handled and not busy(p) and not rule_hint(p) and not hold_warning(p)
-            and not disputed(p) and bool(advice.get("why"))
+            and (not disputed(p) or advice.get("claim_cleared")) and bool(advice.get("why"))
             and (advice.get("action")=="approve" or advice.get("recommendation")=="approve"))
 
 
@@ -144,7 +144,7 @@ def review_guidance(p):
     """Give a concrete next check without treating a report as proof."""
     if warning:=hold_warning(p):
         return warning
-    if disputed(p):
+    if disputed(p) and not suggests_approval(p):
         if p.held_by or p.removed:
             return "Check the disputed claim against the discussion before deciding whether to restore it."
         return "Check the claim against the replies. Ask for evidence or a correction if needed. A report alone doesn't settle it."

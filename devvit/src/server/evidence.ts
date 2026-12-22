@@ -2,24 +2,42 @@ import {reddit} from '@devvit/web/server'
 
 // The relay can only ask about an active, reported discussion in this installation.
 // Return short public excerpts with stable references. Never include private reports.
-export async function discussionEvidence(sub: string, id: unknown, api = reddit, brief = false, followup = false) {
+export async function discussionEvidence(sub: string, id: unknown, api = reddit, brief = false, followup = false, authorContext = false) {
   const empty = {replies: []}
   if (typeof id !== 'string' || !/^t3_[a-z0-9]{3,16}$/.test(id)) return empty
   const post = await api.getPostById(id as `t3_${string}`)
+  // A report threshold can move the post into an AutoMod hold and clear
+  // the reports. Only return the author's own public context in that case.
+  const held = brief && authorContext && post.removedByCategory === 'automod_filtered'
   if (post.id !== id || post.subredditName.toLowerCase() !== sub.toLowerCase() ||
       !post.authorId || post.authorName === '[deleted]' || post.nsfw || post.spam ||
-      post.removed || post.removedByCategory || post.ignoringReports || post.approved ||
-      !(post.numberOfReports > 0 && (brief || post.score > 500 || post.numberOfComments > 100))) return empty
+      post.ignoringReports || post.approved ||
+      (!held && (post.removed || post.removedByCategory || !(post.numberOfReports > 0 &&
+        (brief || post.score > 500 || post.numberOfComments > 100))))) return empty
 
   const limit=brief?5:35
-  const comments = await api.getComments({postId:post.id, sort:brief && followup?'new':'top', depth:1, limit, pageSize:limit}).get(limit)
-  const replies = comments.filter(c =>
-    c.postId === id && c.parentId === id && c.subredditName.toLowerCase() === sub.toLowerCase() &&
+  const comments = held ? [] : await api.getComments({postId:post.id, sort:brief && followup?'new':'top', depth:1, limit, pageSize:limit}).get(limit)
+  const visible = (c: typeof comments[number]) =>
+    c.postId === id && c.subredditName.toLowerCase() === sub.toLowerCase() &&
     c.authorId && c.authorName !== '[deleted]' && !c.spam && !c.removed && !c.bannedAtUtc &&
     !c.collapsedBecauseCrowdControl && !c.numReports && c.body.trim().length >= (brief?8:40) &&
     !/^\s*\[(?:deleted|removed)\]/i.test(c.body)
-  ).map(c=>({id:c.id, text:c.body.slice(0,brief?220:650)}))
-  return {post:post.id, title:post.title, body:(post.body??'').slice(0,900), replies}
+  const replies = comments.filter(c => c.parentId === id && visible(c))
+    .map(c=>({id:c.id, text:c.body.slice(0,brief?220:650)}))
+  const result = {post:post.id, title:post.title, body:held?'':(post.body??'').slice(0,900), replies}
+  if (!brief || !authorContext || !post.authorName) return result
+  // A creator often answers a question in a nested reply. Only return their
+  // public words in this thread, even if the listing contains other activity.
+  const own = (c: typeof comments[number]) => c.authorId === post.authorId && visible(c)
+  let recent: typeof comments = []
+  try {
+    recent = await api.getCommentsByUser({username:post.authorName,sort:'new',limit:25,pageSize:25}).get(25)
+  } catch {
+    // Top level evidence remains useful when the profile is unavailable.
+  }
+  const selected = new Map([...recent, ...comments].filter(own).map(c=>[c.id,c.body.slice(0,360)]))
+  return {...result, replies: replies.filter(r=>!selected.has(r.id)), authorReplies:[...selected.values()].slice(0,3)}
+
 }
 
 // Return only a verified jump target. Never pass the rest of the thread to the relay.

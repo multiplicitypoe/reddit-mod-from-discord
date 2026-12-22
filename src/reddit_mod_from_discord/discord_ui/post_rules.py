@@ -124,6 +124,8 @@ async def focus(call, facts):
         raise ValueError("invalid rule keys")
     parents = set(facts["report_rules"].values())
     selected = {"1", "1d", "4", *keys}
+    if facts.get("creation_report"):
+        selected.add("11")
     if "9" in selected or "9d" in selected:
         selected.update(("9", "9d"))
     if facts.get("pricing_images") or facts.get("community") in ("pathofexile", "pathofexile2"):

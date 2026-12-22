@@ -87,10 +87,10 @@ const server = createServer(async (req, res) => {
           }
         }
         if (op === 'discussionEvidence' || op === 'questionCopy') {
-          const args = (body as {args?: {id?: unknown;brief?:boolean;followup?:boolean}}).args
+          const args = (body as {args?: {id?: unknown;brief?:boolean;followup?:boolean;authorContext?:boolean}}).args
           try {
             if (op === 'questionCopy') return send(res, 200, await questionCopy(context.subredditName!, args?.id))
-            return send(res, 200, await discussionEvidence(context.subredditName!, args?.id, reddit, args?.brief===true, args?.followup===true))
+            return send(res, 200, await discussionEvidence(context.subredditName!, args?.id, reddit, args?.brief===true, args?.followup===true, args?.authorContext===true))
           } catch {
             return send(res, 503, {error:'discussion unavailable'})
           }
