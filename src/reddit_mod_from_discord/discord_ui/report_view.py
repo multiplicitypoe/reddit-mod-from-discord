@@ -40,7 +40,6 @@ _BACKGROUND_TASKS: set[asyncio.Task] = set()
 
 # A successful write can be visible in stages. Read at 0, 1, 4, 10,
 # 20, 40 and 60 seconds without repeating a write or a public notice.
-_TASKS: set[asyncio.Task] = set()
 _CONFIRM_DELAYS = (0, 1, 3, 6, 10, 20, 20)
 
 
@@ -1720,9 +1719,7 @@ class ReportView(discord.ui.View):
                 logger.exception("Failed to mark item handled: %s", self.payload.fullname)
             mail = getattr(interaction.client, "mail_cards", None)
             if mail and self.payload.kind == "submission":
-                task = asyncio.create_task(mail.post_decided(setup_id, self.payload.fullname, ref.guild_id))
-                _TASKS.add(task)
-                task.add_done_callback(_TASKS.discard)
+                _spawn(mail.post_decided(setup_id, self.payload.fullname, ref.guild_id), "modmail refresh")
         if await through_press(interaction, ref.message_id, **self._card()):
             self.payload.undrawn = False
             await self._persist(ref)

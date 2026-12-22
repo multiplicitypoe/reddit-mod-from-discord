@@ -68,3 +68,18 @@ def test_open_modmail_refreshes_when_its_post_changes():
     cards.refresh = AsyncMock()
     asyncio.run(cards.posts_changed(rt, "guild", {"t3_a"}))
     assert [c.args[2] for c in cards.refresh.await_args_list] == ["mine"]
+
+
+def test_a_new_approval_in_the_log_refreshes_open_modmail():
+    from reddit_mod_from_discord.bot import RedditModBot
+
+    async def go():
+        entries = [("t3_a", 20.0, UP), ("t3_b", 21.0, "2026-12-22 19:45 UTC - u/mod: lock [modlog]")]
+        bot = Obj(settings=Obj(demo_mode=False), get_guild=lambda _: "guild", mail_cards=Obj(posts_changed=AsyncMock()),
+                  store=Obj(get_modlog_state=AsyncMock(return_value=10.0), save_modlog_entries=AsyncMock(), update_modlog_state=AsyncMock()))
+        rt = Obj(setup_id="pathofexile2", guild_id=1, modlog_disabled=False, reddit=Obj(fetch_recent_modlog_entries=AsyncMock(return_value=entries)),
+                 settings=Obj(modlog_fetch_limit=50, reddit_subreddit="PathOfExile2", modlog_max_age_days=0))
+        await RedditModBot._refresh_modlog_cache(bot, rt)
+        await asyncio.sleep(0)
+        bot.mail_cards.posts_changed.assert_awaited_once_with(rt, "guild", {"t3_a"})
+    asyncio.run(go())

@@ -26,7 +26,7 @@ from reddit_mod_from_discord.discord_ui.mail import mail_command
 from reddit_mod_from_discord.discord_ui.mail_topics import Inbox
 from reddit_mod_from_discord.discord_ui.mail_cards import Decision, MailCards, MARKER as MAIL_MARKER
 from reddit_mod_from_discord.discord_ui.condense import PreviewButton, PublishDraftButton, condense_command
-from reddit_mod_from_discord.discord_ui.report_view import ReportView, deleted_post, report_title, build_report_message, expired_menu, MessageRef, show_reasons
+from reddit_mod_from_discord.discord_ui.report_view import _spawn, ReportView, deleted_post, report_title, build_report_message, expired_menu, MessageRef, show_reasons
 from reddit_mod_from_discord.logging_filters import install_discord_reconnect_log_compaction
 from reddit_mod_from_discord.models import ReportViewPayload, ReportedItem
 from reddit_mod_from_discord.permissions import is_allowed_moderator
@@ -703,7 +703,7 @@ class RedditModBot(discord.Client):
                 decided = {name for name, _, line in entries if re.search(r": (?:approve|remove|spam)(?:link|comment) ", line)}
                 if last_seen and decided and (guild := self.get_guild(runtime.guild_id)):
                     # An automatic approval can land while its modmail card is already up.
-                    (self.mail_cards.posts_changed(runtime, guild, decided), "modmail refresh")
+                    _spawn(self.mail_cards.posts_changed(runtime, guild, decided), "modmail refresh")
                 newest = max(entry[1] for entry in entries if entry[1])
                 if newest:
                     await self.store.update_modlog_state(runtime.setup_id, newest)
