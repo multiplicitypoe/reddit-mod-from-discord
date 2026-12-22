@@ -47,6 +47,37 @@ def plain(value: str) -> str:
 REPUTATION_HOLD = "held by Reddit’s reputation filter"
 
 
+_NOTICE = re.compile(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}) UTC - (?!u/)[^\n]+: sent the removal notice(?: · Rule (\d{1,2}[a-z]?))?", re.I)
+
+
+async def removal_rule(store, setup, item, member, latest):
+    """Look up the completed notice for this item, never a suggested rule."""
+    if not member or item.get("differentAuthor") or item.get("status")!="removed":
+        return
+    try:
+        channel, message, handled = await store.get_alert_message(item["id"],setup)
+        if not handled or not channel or not message:
+            return
+        record = await store.get_view(message)
+        if not record or record.channel_id != channel:
+            return
+        post = record.payload
+        if (post.get("setup_id")!=setup or post.get("fullname")!=item["id"]
+                or (post.get("author") or "").casefold()!=member.casefold()
+                or not post.get("handled") or not post.get("removed") or post.get("approved")
+                or post.get("removed_by_category")!="moderator"):
+            return
+        for line in reversed(post.get("action_log",[])):
+            if match := _NOTICE.fullmatch(line):
+                # Log entries arrive out of order. Never bind an earlier receipt
+                # to an item removed again after a reversal.
+                if match[2] and latest[:16] <= match[1]:
+                    return match[2].lower(),match[1]
+                return
+    except Exception as exc:
+        logging.getLogger(__name__).info("Queue notice lookup unavailable (%s)",type(exc).__name__)
+
+
 async def add_history(store, setup: str, thread: dict) -> None:
     # Check a pattern across the sender's own local activity even when a
     # follow-up says only "why here?". Never turn a sample into an action.
@@ -83,11 +114,16 @@ async def add_history(store, setup: str, thread: dict) -> None:
         except Exception:
             continue
         decisions = []
+        item.pop("removal_rule",None)
+        item.pop("notice_minute",None)
+        latest = None
         for line in rows:
             match = _ACTION.fullmatch(line)
             if not match:
                 continue
             actor, action, reason = match.groups()
+            if action in ("addremovalreason","removelink","removecomment","spamlink","spamcomment"):
+                latest = None if action.startswith("spam") else line
             if action == "addremovalreason" and actor.casefold() not in ("automoderator","reddit"):
                 # The numeric reason is not an explanation. A later decision
                 # supersedes the filter even when its removal log is missing.
@@ -120,6 +156,11 @@ async def add_history(store, setup: str, thread: dict) -> None:
                 item["previous_filter"]=reason
             decisions.append(label)
         if decisions:
+            if latest and decisions[-1] in ("removed","removal reason added"):
+                if receipt := await removal_rule(store,setup,item,thread.get("member"),latest):
+                    rule,item["notice_minute"] = receipt
+                    item["removal_rule"] = rule
+                    decisions[-1] = "removed under Rule "+rule
             item["history"] = " • Log: " + " → ".join(decisions[-2:])
 
 

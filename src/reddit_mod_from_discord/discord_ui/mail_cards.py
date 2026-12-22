@@ -15,7 +15,7 @@ from .. import mail_metrics
 from ..acting import acting_discord_user
 from . import mail_topics as topics, mail_sources, mail_history
 from .mail_plan import same_versions, Plan, eligible_item, plan_for, moderator_application
-from .mail_advice import recommend
+from .mail_advice import recommend, question_plan, question_link
 from .mail_tools import TEMPLATES, quick_replies, repeat_card, repeat_key
 from .mail import PRIVATE_SIGNAL, saved_text, Reply, add_history, conversation_pages, full_thread, plain, resolve
 
@@ -392,6 +392,7 @@ class MailCards:
         # this process verified were one private discussion note apart.
         self.note_changes = {}
         self.offset = {}
+        self.copy_checks = {}
 
     def view(self, *, reply=True, draft=False, plan=None, tag=None, page=None, count=0, register=False, unban=False):
         view = discord.ui.View(timeout=None)
@@ -1174,6 +1175,23 @@ class MailCards:
                     return False
             return await topics.archive_room(channel,room)
 
+    async def copy_arrived(self,runtime,thread,row):
+        # Copying runs separately from removal. Only revisit the pending
+        # redirect draft, at most five times, without polling the model.
+        items=thread.get("context",[])
+        if (len(items)!=1 or items[0].get("removal_rule")!="8a"
+                or row["suggestion"]!=question_plan(items[0]).draft):
+            return False
+        key=(runtime.setup_id,items[0]["id"])
+        count,due=self.copy_checks.get(key,(0,0))
+        now=time.monotonic()
+        if count>=5 or now<due:
+            return False
+        if len(self.copy_checks)>=500 and key not in self.copy_checks:
+            self.copy_checks.pop(next(iter(self.copy_checks)))
+        self.copy_checks[key]=(count+1,now+180)
+        return bool(await question_link(runtime.reddit,items[0]["id"]))
+
     async def sync_known(self,runtime,guild):
         # Reddit's new-mail listing omits archived threads and older turns.
         # Rotate through existing open cards with a bounded number of reads.
@@ -1232,6 +1250,8 @@ class MailCards:
                     if (not changed and not sent and thread.get("canReply")
                             and not row["answered"] and not row["duplicate_of"]):
                         changed=await evidence_changed(self.bot.store,setup,thread,row)
+                        if not changed:
+                            changed=await self.copy_arrived(runtime,thread,row)
                     if (isinstance(channel,discord.TextChannel) and not changed and not sent
                             and not row["answered"] and thread["canReply"] and not row["duplicate_of"]):
                         topic=await self.bot.store.mail_topic(setup,cid)
