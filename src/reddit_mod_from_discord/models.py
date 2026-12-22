@@ -80,6 +80,8 @@ class ReportViewPayload:
     evidence: dict | None = None
     review_reason: str | None = None
     reopened_at: float | None = None
+    # Saved, but the Discord message still shows an older version.
+    undrawn: bool = False
 
     @property
     def held_by(self) -> str | None:
@@ -118,6 +120,7 @@ class ReportViewPayload:
     def to_dict(self) -> dict[str, Any]:
         return {
             "view_version": self.view_version,
+            "undrawn": self.undrawn,
             "fullname": self.fullname,
             "kind": self.kind,
             "subreddit": self.subreddit,
@@ -195,6 +198,7 @@ class ReportViewPayload:
 
         return cls(
             view_version=int(payload.get("view_version", 1)),
+            undrawn=payload.get("undrawn") is True,
             fullname=str(payload.get("fullname", "")),
             kind=kind,
             subreddit=str(payload.get("subreddit", "")),

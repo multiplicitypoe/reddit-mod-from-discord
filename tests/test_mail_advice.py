@@ -485,7 +485,7 @@ def test_application_and_followup_stay_with_moderators(monkeypatch):
     assert not m.moderator_application(dict(subject="[apply] mod application complaint"))
 
 
-def test_reputation_hold_points_to_the_open_queue_card_only():
+def test_reputation_hold_points_to_the_open_queue_card_only(monkeypatch):
     from reddit_mod_from_discord.discord_ui.mail import add_history
     rt = Obj(setup_id=SECOND_GAME, guild_id=42, settings=Obj(discord_mod_channel_id=9))
     t = sample()
@@ -511,8 +511,16 @@ def test_reputation_hold_points_to_the_open_queue_card_only():
     # A filter can also hold a post after enough reports. Pass on what its card suggests.
     item["status"] = "filtered"
     record.payload.update(removed_by_category="automod_filtered", advice=dict(recommendation="remove", rule="3b"))
-    why = asyncio.run(m.held_post_plan(rt, store, t)).why
-    assert "removing it under Rule 3b" in why and "discord.com/channels/42/9/12" in why
+    seen = []
+
+    async def suggest(_, __, thread, *, live):
+        seen.append(thread["context"][0])
+        return m.Plan("They called the company names.", "Hey! The feedback is fine without the insult.")
+    monkeypatch.setattr(m, "_suggest", suggest)
+    plan = asyncio.run(m.held_post_plan(rt, store, t))
+    assert "removing it under Rule 3b" in plan.why and "discord.com/channels/42/9/12" in plan.why
+    assert plan.draft == "Hey! The feedback is fine without the insult."
+    assert seen[0]["status"] == "removed" and seen[0]["removal_rule"] == "3b" and item["status"] == "filtered"
 
 
 def test_video_requires_own_work_explicit_history_and_complete_sample():

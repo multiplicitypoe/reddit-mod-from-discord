@@ -479,6 +479,15 @@ class BotStore:
             return [(f"https://discord.com/channels/{r['guild_id']}/{r['channel_id']}/{r['message_id']}",
                      json.loads(r["payload_json"])) for r in await cursor.fetchall()]
 
+    async def note_post_action(self, setup_id, fullname, person, action):
+        """Credit a moderator on the post's card for something done elsewhere in Discord."""
+        _, message_id, _ = await self.get_alert_message(fullname, setup_id)
+        record = await self.get_view(message_id) if message_id else None
+        if record:
+            stamp = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())
+            record.payload.setdefault("action_log", []).append(f"{stamp} - {person}: {action}")
+            await self.save_view(record)
+
     async def list_unhandled_alerts(
         self, setup_id: str
     ) -> list[tuple[str, int, int]]:

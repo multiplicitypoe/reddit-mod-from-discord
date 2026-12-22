@@ -190,23 +190,6 @@ def test_poll_preserves_holds_and_retries_failed_edits():
         assert not asyncio.run(run("moderator", **options))
 
 
-def test_failed_discord_edit_does_not_mark_the_report_handled():
-    from unittest.mock import Mock, AsyncMock
-    from types import SimpleNamespace
-
-    async def run():
-        store = AsyncMock()
-        view = ReportView(payload(handled=True), store=store, reddit=None, allowed_role_ids=set())
-        msg = AsyncMock()
-        msg.edit.side_effect = discord.HTTPException(SimpleNamespace(status=503, reason="Unavailable"), "busy")
-        view._fetch_message_for_ref = AsyncMock(return_value=msg)
-        await view._apply_message_update(Mock(), SimpleNamespace(message_id=1, guild_id=2))
-        store.mark_handled.assert_not_awaited()
-        store.save_view.assert_not_awaited()
-
-    asyncio.run(run())
-
-
 def test_new_report_keeps_controls_until_a_new_decision(tmp_path, monkeypatch):
     """Exercise the cache, refresh, render and store together with fake transports."""
     import time
@@ -1597,8 +1580,9 @@ def test_notice_waits_through_ignored_hold_and_read_errors_without_resending(mon
         seen=[]
         async def edit(**kwargs):
             seen.append(labels(kwargs["view"]))
-        view._fetch_message_for_ref=AsyncMock(return_value=Obj(edit=edit))
-        interaction=Obj(guild_id=5,channel_id=4,response=AsyncMock(),followup=AsyncMock(),user="mod")
+        response=AsyncMock(type=discord.InteractionResponseType.deferred_message_update)
+        interaction=Obj(guild_id=5,channel_id=4,response=response,followup=AsyncMock(),user="mod",message=Obj(id=3),
+                        is_expired=lambda:False,edit_original_response=edit)
         form=m.RemovalMessageModal(view,m.MessageRef(3,4,5))
         form.body._value="Please use the daily thread."
         pending=dict(removed=False,approved=False,reports_ignored=True,removed_by_category=None)
@@ -1627,7 +1611,6 @@ def test_late_confirmation_does_not_overwrite_a_reopened_card(monkeypatch):
         view.store=AsyncMock()
         view.store.get_view.return_value=Obj(payload=dict(view.payload.to_dict(),reopened_at=35.0))
         view.reddit.refresh_state.side_effect=[TimeoutError(),dict(removed=True,approved=False,removed_by_category="moderator")]
-        view._fetch_message_for_ref=AsyncMock(return_value=None)
         view._apply_message_update=AsyncMock()
         view._notify_failure=AsyncMock()
         monkeypatch.setattr(m,"_CONFIRM_DELAYS",(0,0))

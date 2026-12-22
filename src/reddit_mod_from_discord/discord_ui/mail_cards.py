@@ -868,6 +868,12 @@ class MailCards:
             return "I checked Reddit after retrying. The action still isn’t confirmed. Don’t resubmit yet."
         label = " · ".join(done)
         try:
+            person = guild and guild.get_member(acting_discord_user.get() or 0)
+            if post and result.get("approved") and person:
+                await self.bot.store.note_post_action(runtime.setup_id,post,person.display_name,"approved from modmail")
+        except Exception as exc:
+            logger.warning("Queue card not credited (%s)",type(exc).__name__)
+        try:
             if result.get("sent") or result.get("closed"):
                 if not result.get("closed"):
                     label += " · Archive unconfirmed"
@@ -920,6 +926,24 @@ class MailCards:
         if thread.get("canReply"):
             return await self.refresh(runtime,guild,cid,row,reopening=True)
         return False
+
+    async def post_decided(self,setup,fullname,guild_id):
+        """Bring open modmail about a post up to date as soon as a moderator handles it."""
+        try:
+            guild=self.bot.get_guild(guild_id)
+            runtime=next((r for r in self.bot._get_runtimes_for_guild(guild_id) if r.setup_id==setup),None)
+            if not guild or not runtime or not runtime.settings.discord_mail_channel_id:
+                return
+            rows=[r for r in await self.bot.store.tracked_mail(setup)
+                  if not r["answered"] and f"/{fullname}:" in (r["revision"] or "")]
+            if not rows:
+                return
+            entries=await runtime.reddit.fetch_recent_modlog_entries(runtime.settings.reddit_subreddit,limit=100)
+            await self.bot.store.save_modlog_entries(setup,entries)
+            for row in rows:
+                await self.refresh(runtime,guild,row["cid"],row)
+        except Exception as exc:
+            logger.warning("Modmail about %s not refreshed (%s)",fullname,type(exc).__name__)
 
     async def refresh(self,runtime,guild,cid,row,*,approved=None,reopening=False):
         async with self.lock:

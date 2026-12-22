@@ -17,6 +17,7 @@ from reddit_mod_from_discord.config import ResolvedSettings, Settings, load_sett
 from reddit_mod_from_discord import report_preview
 from reddit_mod_from_discord.devvit_alerts import parse_alert
 from reddit_mod_from_discord.discord_ui import dispute, post_advice
+from reddit_mod_from_discord.discord_ui.card_edits import EDITS
 from reddit_mod_from_discord.discord_ui.topics import check_topics
 from reddit_mod_from_discord.discord_ui.held import held_command
 from reddit_mod_from_discord.discord_ui.report_list import reports_command
@@ -1237,6 +1238,11 @@ class RedditModBot(discord.Client):
 
         if not changed:
             return True
+        if view_record and self._only_counts_changed(view_record, payload):
+            # Discord rations edits to old messages. Save the new counts and show them with the next real change.
+            view_record.payload = payload.to_dict()
+            await self.store.save_view(view_record)
+            return True
 
         channel = guild.get_channel(channel_id)
         if not isinstance(channel, (discord.TextChannel, discord.Thread)):
@@ -1279,7 +1285,7 @@ class RedditModBot(discord.Client):
             embeds, attachment = build_report_message(payload)
             edit_kwargs: dict[str, object] = {"embeds": embeds, "view": view, "content":report_title(payload), "allowed_mentions":discord.AllowedMentions.none()}
             edit_kwargs["attachments"] = [attachment] if attachment else []
-            await message.edit(**edit_kwargs)
+            await EDITS.background(lambda: message.edit(**edit_kwargs))
         except discord.NotFound:
             try:
                 await self.store.clear_discord_message(fullname, runtime.setup_id)
@@ -1290,6 +1296,7 @@ class RedditModBot(discord.Client):
         except (discord.Forbidden, discord.HTTPException):
             logger.exception("Failed to edit alert message %s", message_id)
             return False
+        payload.undrawn = False
         await self.store.save_view(
             ViewRecord(
                 message_id=message_id,
@@ -1300,6 +1307,15 @@ class RedditModBot(discord.Client):
             )
         )
         return True
+
+    @staticmethod
+    def _only_counts_changed(record, payload) -> bool:
+        if time.time() - discord.utils.snowflake_time(record.message_id).timestamp() < 3600:
+            return False
+        shown = ReportViewPayload.from_dict(record.payload)
+        before, after = shown.to_dict(), payload.to_dict()
+        changed = {k for k in after if before.get(k) != after[k]}
+        return changed <= {"score", "num_comments"} and dispute.busy(shown) == dispute.busy(payload)
 
     async def _restore_views(self) -> None:
         await self.store.prune_views(ttl_s=self.settings.view_store_ttl_hours * 3600)
@@ -1337,6 +1353,8 @@ class RedditModBot(discord.Client):
             except ValueError:
                 skipped += 1
                 continue
+            if payload.undrawn:
+                view.redraw_later(self, MessageRef(record.message_id, record.channel_id, record.guild_id))
             restored += 1
 
         if restored:

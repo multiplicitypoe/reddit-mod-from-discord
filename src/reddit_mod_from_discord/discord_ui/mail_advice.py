@@ -632,14 +632,24 @@ async def assess(key, facts, *, lookup=None):
             checks=await check_decision(session,exchange,candidate,questions)
             if process_match(checks):
                 return candidate,checks
-        response=await request(session,"chat/completions",dict(model=MODEL,store=False,reasoning_effort="none",
-            messages=[dict(role="system",content=instructions_for(facts)),dict(role="user",content=data)],
-            max_completion_tokens=480,response_format=dict(type="json_schema",json_schema=dict(
-                name="inbox_plan",strict=True,schema=SCHEMA))))
-        choice=response["choices"][0]
-        if choice["finish_reason"]!="stop" or choice["message"].get("refusal"):
-            raise ValueError("incomplete assessment")
-        plan=check_proposal(json.loads(choice["message"]["content"]),facts["allowed"])
+        messages=[dict(role="system",content=instructions_for(facts)),dict(role="user",content=data)]
+        for attempt in range(2):
+            response=await request(session,"chat/completions",dict(model=MODEL,store=False,reasoning_effort="none",
+                messages=messages,max_completion_tokens=480,response_format=dict(type="json_schema",json_schema=dict(
+                    name="inbox_plan",strict=True,schema=SCHEMA))))
+            choice=response["choices"][0]
+            if choice["finish_reason"]!="stop" or choice["message"].get("refusal"):
+                raise ValueError("incomplete assessment")
+            try:
+                plan=check_proposal(json.loads(choice["message"]["content"]),facts["allowed"])
+                break
+            except ValueError as exc:
+                if attempt:
+                    raise
+                logger.info("Inbox draft rewritten (%s)",exc)
+                messages+=[dict(role="assistant",content=choice["message"]["content"]),dict(role="user",content=(
+                    f"That can't be used: {exc}. Answer again. The reply can't say anyone restored, removed or will check "
+                    "something, mention account flags or repeat private details. Explain the rule and what they can change."))]
         if plan["action"]=="bug_forum":
             url=bug_forum(facts)
             if not url:
@@ -877,7 +887,7 @@ async def question_link(reddit,ref):
         logger.info("Question link unavailable (%s)",type(exc).__name__)
 
 
-async def held_post_plan(runtime, store, thread, plan=None):
+async def held_post_plan(runtime, store, thread, plan=None, *, live=False):
     """Use the existing queue controls. A hold grants no action from modmail."""
     items = thread.get("context", [])
     if (len(items) != 1 or not thread.get("canReply") or restricted(thread)
@@ -908,6 +918,15 @@ async def held_post_plan(runtime, store, thread, plan=None):
     lean = (f" The card suggests removing it under Rule {advice['rule']}." if click == "remove" and advice.get("rule") else
             " The card suggests approving it." if click == "approve" else "")
     held = "A filter is holding" if item["status"] == "filtered" else "Reddit’s reputation filter held"
+    if click == "remove" and advice.get("rule"):
+        # Write the answer now, as it would read once the queue card is done.
+        settled = dict(thread, context=[dict(
+            {k:v for k,v in item.items() if k not in ("filter","restorable")}, status="removed",
+            removal_rule=advice["rule"], notice=advice.get("why",""), history=f" • Log: removed under Rule {advice['rule']}")])
+        reply = (await _suggest(runtime, store, settled, live=live)).draft
+        if reply:
+            return Plan(f"{held} their post, “{item['label'][:90]}”.{lean} "
+                        f"I’d remove it [in the queue]({link}) first. Then this reply fits.", reply)
     return Plan(f"{held} their post, “{item['label'][:90]}”.{lean} "
                 f"I’d decide it [in the queue]({link}) first, then reply here with the outcome.")
 
@@ -925,7 +944,7 @@ async def recommend(runtime, store, thread, *, live=False):
                     archive_first=True)
     plan=await _suggest(runtime,store,thread,live=live)
     if not (plan.keep_removed or plan.archive_first or plan.post):
-        if held := await held_post_plan(runtime, store, thread, plan):
+        if held := await held_post_plan(runtime, store, thread, plan, live=live):
             return held
     from .mail_history import audit
     if (why:=audit(thread)) and not restricted(thread) and not plan.archive_first:

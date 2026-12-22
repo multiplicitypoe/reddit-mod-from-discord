@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 import discord
 
 from . import dispute
+from .card_edits import EDITS, through_press
 from .queue_guidance import hold_warning, review_guidance, suggests_removal, suggests_approval, rule_hint, matching_reason, disputed, reasons
 from reddit_mod_from_discord.discord_ui.reddit_card import render_reddit_card
 from reddit_mod_from_discord.models import ReportViewPayload
@@ -39,6 +40,7 @@ _BACKGROUND_TASKS: set[asyncio.Task] = set()
 
 # A successful write can be visible in stages. Read at 0, 1, 4, 10,
 # 20, 40 and 60 seconds without repeating a write or a public notice.
+_TASKS: set[asyncio.Task] = set()
 _CONFIRM_DELAYS = (0, 1, 3, 6, 10, 20, 20)
 
 
@@ -244,6 +246,34 @@ def _normalize_audit_log_entry(line: str, now_utc: datetime = None) -> str:
     return f"{stamp} - {rest}"
 
 
+_ECHO_S = 15 * 60
+_OUTCOMES = (("approved", r"approve"), ("removed", r"remove|spam|sent the removal notice"))
+
+
+def _outcome(line):
+    """(time, by a moderator in Discord, approved or removed) for a stored log line."""
+    match = _UTC_STAMP_WITH_DATE_RE.match(line)
+    if not match or line.endswith("(FAILED)"):
+        return None
+    rest = match.group("rest").strip()
+    actor, _, action = rest.partition(": ")
+    if actor.casefold() in ("u/automoderator", "u/reddit"):
+        return None
+    for name, pattern in _OUTCOMES:
+        if re.match(pattern, action):
+            at = datetime.strptime(f"{match.group('date')} {match.group('hour')}:{match.group('minute')}", "%Y-%m-%d %H:%M")
+            return at, not actor.startswith("u/") and actor != "Marked Handled", name
+    return None
+
+
+def credited_log(lines: list[str]) -> list[str]:
+    """Reddit logs a button press under the app's name. Keep the moderator's own line and drop that copy."""
+    read = [(line, _outcome(line)) for line in lines]
+    presses = [seen for _, seen in read if seen and seen[1]]
+    return [line for line, seen in read if not seen or seen[1] or not any(
+        name == seen[2] and abs((at - seen[0]).total_seconds()) <= _ECHO_S for at, _, name in presses)]
+
+
 def _escape_discord_text(text: str) -> str:
     escaped = discord.utils.escape_markdown(str(text))
     return discord.utils.escape_mentions(escaped)
@@ -378,7 +408,9 @@ def build_report_embed(payload: ReportViewPayload, *, has_card: bool = False) ->
     summary = _escape_discord_text(payload.title if payload.title else thing_label)
     if payload.handled:
         item = payload.title if payload.kind=="submission" else payload.snippet
-        last = _format_audit_log_line(_normalize_audit_log_entry(payload.action_log[-1])) if payload.action_log else "Marked handled"
+        log = credited_log(payload.action_log)
+        last = _format_audit_log_line(_normalize_audit_log_entry(log[-1])) if log else "Marked handled"
+        last = last.replace(": sent the removal notice", ": removed").replace(": approved + ignored reports", ": approved")
         for verb, name in _MODLOG_ACTION_NAMES.items():
             last=last.replace("Marked Handled: "+verb+" on Reddit", name.capitalize()+" on Reddit")
         if deleted_post(payload):
@@ -518,7 +550,7 @@ def build_report_embed(payload: ReportViewPayload, *, has_card: bool = False) ->
 
     if payload.action_log:
         normalized_audit = [
-            _normalize_audit_log_entry(line) for line in payload.action_log[-10:]
+            _normalize_audit_log_entry(line) for line in credited_log(payload.action_log)[-10:]
         ]
         escaped_audit = [_format_audit_log_line(line) for line in normalized_audit]
         embed.add_field(
@@ -1465,6 +1497,9 @@ class ReportView(discord.ui.View):
     async def reserve_notice(self, interaction, ref) -> bool:
         row = await self.store.get_view(ref.message_id)
         p = self.payload
+        if p.handled or (row and row.payload.get("fullname") == p.fullname and row.payload.get("handled")):
+            await self._notify_failure(interaction,"This one’s already done. Nothing else was sent.")
+            return False
         if (self._pending or not row or row.guild_id != interaction.guild_id or row.channel_id != interaction.channel_id
                 or row.payload.get("fullname") != p.fullname or row.payload.get("setup_id") != p.setup_id
                 or row.payload.get("reopened_at") != p.reopened_at or row.payload.get("handled") or p.handled):
@@ -1670,17 +1705,8 @@ class ReportView(discord.ui.View):
             await self._apply_message_update(interaction, ref)
 
     async def _apply_message_update(self, interaction: discord.Interaction, ref: MessageRef) -> bool:
-        msg = await self._fetch_message_for_ref(interaction, ref)
-        if msg is None:
-            return False
-        embeds, attachment = build_report_message(self.payload)
-        edit_kwargs: dict[str, object] = {"embeds": embeds, "view": self, "content":report_title(self.payload), "allowed_mentions":discord.AllowedMentions.none()}
-        edit_kwargs["attachments"] = [attachment] if attachment else []
-        try:
-            await msg.edit(**edit_kwargs)
-        except (discord.Forbidden, discord.NotFound, discord.HTTPException):
-            logger.exception("Failed to edit alert message %s", ref.message_id)
-            return False
+        """Save the decision, then redraw. A slow or failed redraw never loses the decision."""
+        self.payload.undrawn = True
         try:
             await self._persist(ref)
         except Exception:
@@ -1692,6 +1718,46 @@ class ReportView(discord.ui.View):
                 await self.store.mark_handled(self.payload.fullname, setup_id)
             except Exception:
                 logger.exception("Failed to mark item handled: %s", self.payload.fullname)
+            mail = getattr(interaction.client, "mail_cards", None)
+            if mail and self.payload.kind == "submission":
+                task = asyncio.create_task(mail.post_decided(setup_id, self.payload.fullname, ref.guild_id))
+                _TASKS.add(task)
+                task.add_done_callback(_TASKS.discard)
+        if await through_press(interaction, ref.message_id, **self._card()):
+            self.payload.undrawn = False
+            await self._persist(ref)
+        else:
+            self.redraw_later(interaction.client, ref)
+        return True
+
+    def _card(self) -> dict[str, object]:
+        embeds, attachment = build_report_message(self.payload)
+        return {"embeds": embeds, "view": self, "content": report_title(self.payload),
+                "attachments": [attachment] if attachment else [], "allowed_mentions": discord.AllowedMentions.none()}
+
+    def redraw_later(self, client, ref: MessageRef) -> None:
+        EDITS.later(ref.message_id, lambda: self._draw_saved(client, ref))
+
+    async def _draw_saved(self, client, ref: MessageRef) -> bool:
+        row = await self.store.get_view(ref.message_id)
+        if not row or not row.payload.get("undrawn"):
+            return True
+        channel = client.get_channel(ref.channel_id) or await client.fetch_channel(ref.channel_id)
+        saved = ReportView(ReportViewPayload.from_dict(row.payload), self.store, self.reddit,
+                           self.allowed_role_ids, demo_mode=self.demo_mode)
+        try:
+            await channel.get_partial_message(ref.message_id).edit(**saved._card())
+        except discord.NotFound:
+            return True
+        except discord.HTTPException as exc:
+            logger.info("Card %s redraw refused (%s)", ref.message_id, exc.code)
+            return False
+        latest = await self.store.get_view(ref.message_id)
+        if latest and latest.payload != row.payload:
+            return False
+        saved.payload.undrawn = self.payload.undrawn = False
+        await self.store.save_view(ViewRecord(message_id=ref.message_id, channel_id=ref.channel_id, guild_id=ref.guild_id,
+                                              payload=saved.payload.to_dict(), created_at=row.created_at))
         return True
 
     async def _confirm_decision(self, interaction, ref, decision, *, notice=False):
@@ -1708,9 +1774,7 @@ class ReportView(discord.ui.View):
                         self.add_item(discord.ui.Button(label=label, disabled=True, row=0))
                         self._open_button.row=1
                         self.add_item(self._open_button)
-                        message = await self._fetch_message_for_ref(interaction,ref)
-                        if message:
-                            await message.edit(view=self)
+                        await through_press(interaction,ref.message_id,view=self)
                     except Exception:
                         logger.warning("Could not display pending decision")
                 if delay:
@@ -1770,10 +1834,10 @@ class ReportView(discord.ui.View):
         update_start = time.monotonic()
         try:
             if await self._apply_message_update(interaction, ref) is False:
-                await self._notify_failure(interaction,"Action sent but the card could not refresh. Check Reddit before retrying.")
+                await self._notify_failure(interaction,"The action went through, but I couldn’t save it to the card. Check Reddit before pressing again.")
         except Exception:
             logger.exception("Failed to refresh card after modal action")
-            await self._notify_failure(interaction,"Action sent but the card could not refresh. Check Reddit before retrying.")
+            await self._notify_failure(interaction,"The action went through, but I couldn’t save it to the card. Check Reddit before pressing again.")
         update_s = time.monotonic() - update_start
         total_s = time.monotonic() - total_start
         if action_duration_s is not None:
