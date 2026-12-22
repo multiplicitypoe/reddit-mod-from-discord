@@ -185,3 +185,15 @@ Use `/reports` in a private mod channel to see recent reported posts, including 
 Set `REPORT_PREVIEW_SETUPS` to the comma-separated setup IDs for the pilot. It uses the existing private review configuration, scheduled Devvit polling, held-post review access and model key. Remove the setup IDs to stop the pilot. Preview records expire after 32 days.
 
 A new reason or edit changes the evidence. More reports for the same reason only change priority. The preview considers two reads per revision per day, reserves a cent per attempt and limits its own estimated model spend to four dollars per rolling 31 days. A missing usage record stops further paid review. The existing automatic actions and alert thresholds stay in place. Images, prior decisions, high-engagement cases, conflicting counts, staff reports and serious safety concerns stay with a moderator.
+
+### Post criteria
+
+The source for shared post guidance is `src/postCriteria.json` in
+`aitomoderator/aitomoderator-devvit`. Run
+`python3 tools/sync_post_criteria.py /path/to/devvit-checkout` before releasing.
+Use `--write` to pin reviewed changes, then run the tests and commit the
+generated JSON. Production never fetches live instructions from GitHub.
+
+A moderator may choose to redirect a focused build choice. The automatic
+review has a narrower single-answer requirement. Changing the card must
+never grant permission to act on a post.

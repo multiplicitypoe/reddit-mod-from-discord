@@ -1956,3 +1956,31 @@ def test_focused_second_read_only_advises_on_clear_scope(monkeypatch):
     assert check_case(humor=.01,harmless=.98,allowed=.98) is None
     case=check_case(humor=.99,harmless=.98,allowed=.98)
     assert case["claim_cleared"] and case["action"]=="review"
+
+
+def test_held_discussion_with_links_retries_text_once_and_keeps_checked_advice(monkeypatch):
+    from types import SimpleNamespace as Obj
+    from unittest.mock import AsyncMock
+    import time
+    from reddit_mod_from_discord.discord_ui import post_advice as m
+    from reddit_mod_from_discord.discord_ui.queue_guidance import suggests_approval
+
+    monkeypatch.setenv("DISCUSSION_EVIDENCE_SETUPS",m.SECOND_GAME)
+    monkeypatch.setenv("MAIL_ADVICE_KEY","sample")
+    p=payload(created_utc=time.time(),num_reports=0,removed_by_category="reddit",subreddit=m.SECOND_GAME)
+    p.advice=dict(action="review",rule=None,why="Check the media before deciding. I could only read the text.")
+    raw=dict(body="These bosses share the same arena. https://example.org/clip\n![img](abc1234567890)",
+             nsfw=False,is_self=True)
+    rt=Obj(setup_id=m.SECOND_GAME,reddit=Obj(review_state=AsyncMock(return_value=raw),review_item=lambda _:p))
+    store=Obj(reserve_advice=AsyncMock(return_value=True))
+    rules=dict(removal_reasons=[dict(rule="8a",title="Quick question")],public={})
+    monkeypatch.setattr(m,"current_rules",AsyncMock(return_value=rules))
+    check=AsyncMock(side_effect=[TimeoutError(),dict(action="review",recommendation="approve",rule=None,
+        text_checked=True,why="They compare two arenas and explain why they feel too similar.")])
+    monkeypatch.setattr(m,"assess",check)
+    assert m.missing_review(p,rt)
+    asyncio.run(m.enrich(p,rt,store))
+    assert check.call_args_list[0].kwargs["images"]==["https://i.redd.it/abc1234567890.png"]
+    assert check.await_args.args[1]["references"] and check.await_args.args[1]["unseen_media"]
+    assert p.advice["action"]=="review" and suggests_approval(p)
+    assert not m.missing_review(p,rt)
