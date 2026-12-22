@@ -932,18 +932,26 @@ class MailCards:
         try:
             guild=self.bot.get_guild(guild_id)
             runtime=next((r for r in self.bot._get_runtimes_for_guild(guild_id) if r.setup_id==setup),None)
-            if not guild or not runtime or not runtime.settings.discord_mail_channel_id:
-                return
-            rows=[r for r in await self.bot.store.tracked_mail(setup)
-                  if not r["answered"] and f"/{fullname}:" in (r["revision"] or "")]
-            if not rows:
-                return
-            entries=await runtime.reddit.fetch_recent_modlog_entries(runtime.settings.reddit_subreddit,limit=100)
-            await self.bot.store.save_modlog_entries(setup,entries)
-            for row in rows:
-                await self.refresh(runtime,guild,row["cid"],row)
+            if guild and runtime and await self.about(runtime,{fullname}):
+                entries=await runtime.reddit.fetch_recent_modlog_entries(runtime.settings.reddit_subreddit,limit=100)
+                await self.bot.store.save_modlog_entries(setup,entries)
+                await self.posts_changed(runtime,guild,{fullname})
         except Exception as exc:
             logger.warning("Modmail about %s not refreshed (%s)",fullname,type(exc).__name__)
+
+    async def about(self,runtime,names):
+        """Unanswered modmail that concerns any of these posts or comments."""
+        if not runtime.settings.discord_mail_channel_id:
+            return []
+        return [r for r in await self.bot.store.tracked_mail(runtime.setup_id)
+                if not r["answered"] and any(f"/{x}:" in (r["revision"] or "").replace(",","/") for x in names)]
+
+    async def posts_changed(self,runtime,guild,names):
+        for row in await self.about(runtime,names):
+            try:
+                await self.refresh(runtime,guild,row["cid"],row)
+            except Exception as exc:
+                logger.warning("Modmail %s not refreshed (%s)",row["cid"],type(exc).__name__)
 
     async def refresh(self,runtime,guild,cid,row,*,approved=None,reopening=False):
         async with self.lock:

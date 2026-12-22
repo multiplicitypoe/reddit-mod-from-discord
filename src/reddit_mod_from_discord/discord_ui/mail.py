@@ -5,6 +5,7 @@ import re
 import os
 import logging
 import time
+from datetime import datetime, timezone
 from .. import mail_metrics
 from typing import Any
 
@@ -78,6 +79,34 @@ async def removal_rule(store, setup, item, member, latest):
         logging.getLogger(__name__).info("Queue notice lookup unavailable (%s)",type(exc).__name__)
 
 
+# Writing a modmail takes a while. An approval this close before one likely happened mid-draft.
+_WRITING_MIN = 15
+
+
+def _minutes(n):
+    n = abs(n)
+    value, unit = (n, "minute") if n < 60 else (n // 60, "hour") if n < 2880 else (n // 1440, "day")
+    return f"{value} {unit}" + ("s" if value != 1 else "")
+
+
+def order_events(thread, item, events):
+    """Place an item's removals and approvals around the member's latest message."""
+    for key in ("timeline", "approved_after"):
+        item.pop(key, None)
+    wrote = next((m.get("date") for m in reversed(thread.get("messages", [])) if not m["mod"]), None)
+    try:
+        wrote = datetime.fromisoformat(wrote.replace("Z", "+00:00")).astimezone(timezone.utc).replace(second=0, microsecond=0)
+        gaps = [(round((datetime.strptime(stamp, "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc) - wrote).total_seconds() / 60), label)
+                for stamp, label in events]
+    except (AttributeError, TypeError, ValueError):
+        return
+    item["timeline"] = [label + (" the same minute they wrote" if not gap else
+                                 f" {_minutes(gap)} {'after' if gap > 0 else 'before'} they wrote") for gap, label in gaps[-3:]]
+    if len(gaps) > 1 and gaps[-1][1] == "approved" and gaps[-2][1] != "approved":
+        if gaps[-2][0] <= 0 and gaps[-1][0] >= -_WRITING_MIN:
+            item["approved_after"] = gaps[-1][0]
+
+
 async def add_history(store, setup: str, thread: dict) -> None:
     # Check a pattern across the sender's own local activity even when a
     # follow-up says only "why here?". Never turn a sample into an action.
@@ -114,6 +143,7 @@ async def add_history(store, setup: str, thread: dict) -> None:
         except Exception:
             continue
         decisions = []
+        events = []
         item.pop("removal_rule",None)
         item.pop("notice_minute",None)
         latest = None
@@ -155,6 +185,8 @@ async def add_history(store, setup: str, thread: dict) -> None:
             if action in ("removelink","removecomment") and actor.lower()=="automoderator" and reason:
                 item["previous_filter"]=reason
             decisions.append(label)
+            events.append((line[:16], label))
+        order_events(thread, item, events)
         if decisions:
             if latest and decisions[-1] in ("removed","removal reason added"):
                 if receipt := await removal_rule(store,setup,item,thread.get("member"),latest):

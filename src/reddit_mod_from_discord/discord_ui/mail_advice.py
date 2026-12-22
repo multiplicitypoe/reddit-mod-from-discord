@@ -13,7 +13,7 @@ import re
 import aiohttp
 
 from .mail import PRIVATE_SIGNAL, REPUTATION_HOLD
-from .mail_plan import linked_approval, moderator_application, review_focus, shared_sections, bug_redirect, bug_forum, direct_request, game_bug_plan, ban_facts, network_case, network_response, next_step, addressed, first_reply, member_copy, clear_outcome, restricted, Plan, appeal, eligible_item, item_url, inspect_removal, plan_for
+from .mail_plan import crossed_approval, linked_approval, moderator_application, review_focus, shared_sections, bug_redirect, bug_forum, direct_request, game_bug_plan, ban_facts, network_case, network_response, next_step, addressed, first_reply, member_copy, clear_outcome, restricted, Plan, appeal, eligible_item, item_url, inspect_removal, plan_for
 
 logger = logging.getLogger("reddit_mod_from_discord")
 MODEL = "gpt-6-luna"
@@ -37,7 +37,10 @@ one current link, use it unless they explicitly identify a different item. Disti
 or edited may be asking about the new version. Don't restore an earlier version just because
 it's still in the context. If they're asking how to fix it, explain the specific missing detail
 and where to put it, even if there's no approval decision yet. If we made a mistake,
-own it briefly and say what changed. Don't claim we took an action based on a member's
+own it briefly and say what changed. Read timeline before judging what they knew. Filters and
+automatic approvals run on a delay and writing a message takes a few minutes, so a post can go back
+up while they write. Then answer about the hold they saw and tell them it's up now. Don't
+question which post they mean or treat the approved status as a contradiction. Don't claim we took an action based on a member's
 account or the latest status of another item. Never promise to review a resolved case. Use the current item status over an older log line.
 If an automated filter plainly misread the only matching item and restore is allowed, choose restore,
 even when they just asked why. A reply alone won't put the item back. Look at the notice and its parent.
@@ -165,7 +168,8 @@ def evidence(thread, rules, *, post_text=None):
                           title_or_comment=clean(item["label"]),excerpt=clean(post_text,18000) if post_text and item is thread["context"][0] else
                           clean(item.get("excerpt"),6200),
                           parent=clean(item.get("parent")),filter=clean(item.get("filter"),180),
-                          removal_rule=item.get("removal_rule"),notice=clean(item.get("notice"),300),history=clean(item.get("history"),180)))
+                          removal_rule=item.get("removal_rule"),notice=clean(item.get("notice"),300),history=clean(item.get("history"),180),
+                          timeline=[clean(x,90) for x in item.get("timeline",[])]))
     def sample(item):
         if not item:
             return None
@@ -572,7 +576,7 @@ async def redirect_check(session, facts):
     return dict(quick_help=min(result.values()))
 
 
-async def assess(key, facts, *, lookup=None):
+async def assess(key, facts, *, lookup=None, crossed=False):
     async with aiohttp.ClientSession(headers={"Authorization":"Bearer "+key},
                                     timeout=aiohttp.ClientTimeout(total=12)) as session:
         facts = facts.copy()
@@ -671,11 +675,12 @@ async def assess(key, facts, *, lookup=None):
             body=re.sub(r"(?:;\s+|\s+[—–]\s+)(\w)",lambda m:". "+m[1].upper(),plan["reply"])
             plan["reply"]=member_copy(body, facts["first_reply"])
         questions=QUESTIONS.copy()
-        if (len(facts.get("items", [])) == 1 and facts["items"][0]["status"] == "approved"
+        if crossed or (len(facts.get("items", [])) == 1 and facts["items"][0]["status"] == "approved"
                 and facts["items"][0]["match"] == "linked" and facts["first_reply"]):
             questions["approval_only"] = (
                 "Independently of the proposed wording, would confirmation that the linked item "
                 "is approved and a link fully answer this request? A repeated filter hold is fine. "
+                "Asking why it was held is answered too, since the reply says which filter caught it. "
                 "Reject any separate request, continuing issue after approval, dispute, question "
                 "about changes, prevention or another item, or need for a moderator decision.")
         if any(r["rule"]=="1d" for r in facts.get("removal_policies",[])):
@@ -790,7 +795,7 @@ def choose(thread, proposal, checks, *, copied=None):
                     "shows no earlier comments in other threads here.",
                     PROMOTION_REPLY, close=True, keep_removed=True)
     approval_check = checks.get("approval_only")
-    if approval_check is not None and approval_check >= .90 and (update := linked_approval(thread)):
+    if approval_check is not None and approval_check >= .90 and (update := crossed_approval(thread) or linked_approval(thread)):
         return update
     target = None if thread.get("sources") else eligible_item(thread)
     if direct_request(thread) and checks.get("game_bug",0)>=.85:
@@ -1310,11 +1315,12 @@ async def _suggest(runtime, store, thread, *, live):
             facts=await submission_evidence(runtime,thread,rules)
             if copied:
                 facts["copy_verified"]=True
+            crossed=dict(crossed=True) if crossed_approval(thread) else {}
             if ("catalog" in facts and len(items)==1 and not items[0].get("differentAuthor")
                     and items[0].get("linked") and items[0]["id"].startswith("t3_")):
-                proposal, checks=await assess(key,facts,lookup=(runtime.reddit,items[0]["id"]))
+                proposal, checks=await assess(key,facts,lookup=(runtime.reddit,items[0]["id"]),**crossed)
             else:
-                proposal, checks=await assess(key,facts)
+                proposal, checks=await assess(key,facts,**crossed)
             result=choose(thread,proposal,checks,copied=copied)
             if (result.archive_first and checks.get("withdrawn",0)>=.90 and checks.get("disputed_context",0)>=.90
                     and checks.get("outstanding",1)<=.10):

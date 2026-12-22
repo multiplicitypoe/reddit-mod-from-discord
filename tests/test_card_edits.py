@@ -109,8 +109,9 @@ def test_modmail_about_a_handled_post_is_refreshed():
                 dict(cid="done", answered=1, revision="2026/1/z/t3_a:filtered:1")]
         bot = Obj(get_guild=lambda _: Obj(), _get_runtimes_for_guild=lambda _: [rt],
                   store=Obj(tracked_mail=AsyncMock(return_value=rows), save_modlog_entries=AsyncMock()))
-        mail = Obj(bot=bot, refresh=AsyncMock())
-        await MailCards.post_decided(mail, "pathofexile2", "t3_a", 1)
+        mail = MailCards(bot)
+        mail.refresh = AsyncMock()
+        await mail.post_decided("pathofexile2", "t3_a", 1)
         assert [c.args[2] for c in mail.refresh.await_args_list] == ["mine"]
     asyncio.run(go())
 

@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass, replace
 from datetime import datetime
 
-from .mail import REPUTATION_HOLD, SENSITIVE, PRIVATE_SIGNAL, ASK_LINK, draft_for, offer_link_request
+from .mail import _minutes, REPUTATION_HOLD, SENSITIVE, PRIVATE_SIGNAL, ASK_LINK, draft_for, offer_link_request
 
 
 @dataclass(frozen=True)
@@ -245,6 +245,32 @@ def linked_approval(thread):
             or item.get("restoreBlock") or item.get("cited_by_mod")):
         return None
     return approved_update(item)
+
+
+def crossed_approval(thread):
+    """The post went back up around the time they wrote, so they were asking about the earlier hold."""
+    items = thread.get("context", [])
+    if (len(items) != 1 or not thread.get("canReply") or thread.get("appealInfo") or restricted(thread)
+            or not thread.get("messages") or thread["messages"][-1]["mod"] or moderator_application(thread)):
+        return None
+    item = items[0]
+    if (type(item.get("approved_after")) is not int or item["status"] != "approved" or not item["id"].startswith("t3_")
+            or item.get("differentAuthor") or item.get("cited_by_mod")):
+        return None
+    text = (thread["subject"] or "") + " " + thread["messages"][-1]["text"]
+    asked = re.sub(r"(?i)https?://\S+", "", text)
+    if (not re.search(r"(?i)\b(?:remov\w*|filter\w*|hid(?:den|ing)|delet\w*|blocked|taken down|visible|show\w*|approv\w*|aprov\w*|restor\w*)\b", asked)
+            or (not item.get("linked") and (asked != text or not re.search(r"(?i)\bposts?\b", asked)))):
+        return None
+    update = approved_update(dict(item, linked=True))
+    after = item["approved_after"]
+    if after < 0:
+        why = f"Their post was approved {_minutes(after)} before they sent this, so they may not have seen it yet."
+    else:
+        why = "Their post was down when they wrote this. It was approved " + (f"{_minutes(after)} later." if after else "within a minute.")
+    if not item.get("linked"):
+        why += " They didn’t link it, but the timing fits."
+    return replace(update, why=why + " I’d send them the link.")
 
 
 def filter_status(thread):
@@ -643,6 +669,8 @@ def _plan_for(thread):
     if account and not any(m["mod"] for m in thread["messages"]) and len(thread["messages"][-1]["text"])<150:
         return Plan("Ask what changed before deciding the appeal.",
                     "Hey, what would you like us to reconsider, and what’s changed since the ban?")
+    if crossed := crossed_approval(thread):
+        return crossed
     if thread.get("sources"):
         if redirect:=bug_redirect(thread):
             return redirect

@@ -700,6 +700,10 @@ class RedditModBot(discord.Client):
             )
             if entries:
                 await self.store.save_modlog_entries(runtime.setup_id, entries)
+                decided = {name for name, _, line in entries if re.search(r": (?:approve|remove|spam)(?:link|comment) ", line)}
+                if last_seen and decided and (guild := self.get_guild(runtime.guild_id)):
+                    # An automatic approval can land while its modmail card is already up.
+                    (self.mail_cards.posts_changed(runtime, guild, decided), "modmail refresh")
                 newest = max(entry[1] for entry in entries if entry[1])
                 if newest:
                     await self.store.update_modlog_state(runtime.setup_id, newest)
