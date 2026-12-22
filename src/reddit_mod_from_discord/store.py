@@ -11,6 +11,36 @@ import aiosqlite
 from reddit_mod_from_discord.models import ReportedItem
 
 
+# Live rows are pruned, replaced and cleared when answered. Triggers keep a copy whichever way that happens.
+ARCHIVE = """
+CREATE TABLE IF NOT EXISTS card_archive (
+    kind TEXT NOT NULL, key TEXT NOT NULL, archived_at INTEGER NOT NULL, data TEXT NOT NULL,
+    PRIMARY KEY(kind, key)
+);
+CREATE TRIGGER IF NOT EXISTS archive_view AFTER DELETE ON alert_views BEGIN
+    INSERT OR REPLACE INTO card_archive VALUES('post', OLD.message_id, CAST(strftime('%s','now') AS INTEGER), json_object(
+        'channel', OLD.channel_id, 'created', OLD.created_at, 'payload', json(OLD.payload_json)));
+END;
+CREATE TRIGGER IF NOT EXISTS archive_mail_answered AFTER UPDATE OF answered ON mail_cards
+WHEN OLD.answered=0 AND NEW.answered=1 BEGIN
+    INSERT OR REPLACE INTO card_archive VALUES('mail', OLD.setup||'/'||OLD.cid||'/'||OLD.event, CAST(strftime('%s','now') AS INTEGER), json_object(
+        'card', OLD.card, 'changed', OLD.changed, 'suggestion', OLD.suggestion, 'decision', OLD.decision,
+        'result', NEW.decision, 'closed', NEW.closed, 'note_kind', OLD.note_kind));
+END;
+CREATE TRIGGER IF NOT EXISTS archive_mail_deleted AFTER DELETE ON mail_cards WHEN OLD.answered=0 BEGIN
+    INSERT OR REPLACE INTO card_archive VALUES('mail', OLD.setup||'/'||OLD.cid||'/'||OLD.event, CAST(strftime('%s','now') AS INTEGER), json_object(
+        'card', OLD.card, 'changed', OLD.changed, 'suggestion', OLD.suggestion, 'decision', OLD.decision,
+        'result', NULL, 'closed', OLD.closed, 'note_kind', OLD.note_kind));
+END;
+CREATE TRIGGER IF NOT EXISTS archive_mail_replaced BEFORE INSERT ON mail_cards BEGIN
+    INSERT OR REPLACE INTO card_archive SELECT 'mail', setup||'/'||cid||'/'||event, CAST(strftime('%s','now') AS INTEGER), json_object(
+        'card', card, 'changed', changed, 'suggestion', suggestion, 'decision', decision,
+        'result', NULL, 'closed', closed, 'note_kind', note_kind)
+    FROM mail_cards WHERE setup=NEW.setup AND cid=NEW.cid AND event<>NEW.event AND answered=0;
+END;
+"""
+
+
 @dataclass
 class ViewRecord:
     message_id: int
@@ -198,6 +228,7 @@ class BotStore:
         for column in ("revision", "suggestion", "decision", "initial_digest", "closed", "duplicate_of", "note_kind"):
             if column not in columns:
                 await conn.execute(f"ALTER TABLE mail_cards ADD COLUMN {column} TEXT")
+        await conn.executescript(ARCHIVE)
         cursor = await conn.execute("PRAGMA table_info(reported_items)")
         columns = [row["name"] for row in await cursor.fetchall()]
         await cursor.close()
