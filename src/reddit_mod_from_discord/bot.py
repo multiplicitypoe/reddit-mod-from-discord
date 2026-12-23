@@ -955,13 +955,6 @@ class RedditModBot(discord.Client):
             return
         if channel_id is None or message_id is None:
             return
-        record = await self.store.get_view(message_id)
-        if record:
-            # Its suggestion can arrive after the card. The next refresh closes the card.
-            payload = ReportViewPayload.from_dict(record.payload)
-            payload.removed_by_category, payload.num_reports = report.removed_by_category, report.num_reports
-            if await question_moves.move(payload, runtime, self.store, has_card=True):
-                return
         await self._edit_alert_message(
             guild,
             runtime,
@@ -1073,6 +1066,13 @@ class RedditModBot(discord.Client):
                         record = await self.store.get_view(message_id)
                         if record and not record.payload.get("reopened_at"):
                             resolved_action = "removelink"
+                if state and not resolved_action and (record := await self.store.get_view(message_id)):
+                    # A suggestion can arrive after its card. The next refresh closes the card.
+                    payload = ReportViewPayload.from_dict(record.payload)
+                    payload.removed_by_category = state.get("removed_by_category")
+                    payload.num_reports = max(0, int(state.get("num_reports") or 0))
+                    if await question_moves.move(payload, runtime, self.store, has_card=True):
+                        continue
                 saved = await self._edit_alert_message(
                     guild, runtime, fullname=fullname, channel_id=channel_id,
                     message_id=message_id, refreshed_state=state, resolved_action=resolved_action,
