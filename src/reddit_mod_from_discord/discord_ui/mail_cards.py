@@ -1247,9 +1247,12 @@ class MailCards:
         member=await guild.fetch_member(guild.owner_id)
         if not runtime.allowed_role_ids.intersection(role.id for role in member.roles):
             return
-        start=self.offset.get(setup,0)%max(len(rows),1)
-        self.offset[setup]=start+4
-        batch=(rows[start:]+rows[:start])[:4]
+        batch=[]
+        # Open cards come first, so that a stale suggestion doesn't wait behind weeks of answered mail.
+        for name,group in (("open",[r for r in rows if not r["answered"]]),("answered",[r for r in rows if r["answered"]])):
+            start=self.offset.get((setup,name),0)%max(len(group),1)
+            self.offset[setup,name]=start+4
+            batch+=(group[start:]+group[:start])[:4]
         # A member can reopen archived mail. Check one older case per pass
         # without crowding out the open queue or bringing back closed cards.
         if closed:

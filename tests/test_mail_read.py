@@ -1,8 +1,6 @@
 import asyncio
 import os
 import sys
-from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
 
@@ -31,9 +29,9 @@ def test_never_drafts_numbers_or_ban_steps(reply):
 
 def test_knows_when_the_other_copy_is_up():
     other = dict(CAKE, id="t3_cake2", status="approved", label="I baked another cake")
-    store = SimpleNamespace(list_modlog_entries=AsyncMock(return_value=[]), get_alert_message=AsyncMock(return_value=(None, None, False)))
-    facts = asyncio.run(mail_read.facts_for(store, "pathofexile2", asked(sources=[other]), FIRST))
-    assert "extra copy" in facts["known"][0] and "I baked another cake" in facts["known"][0]
+    plan = asyncio.run(mail_read.read(None, None, "pathofexile2", asked(sources=[other]), FIRST, []))
+    assert "posted this twice" in plan.draft and plan.draft.endswith("https://redd.it/cake2")
+    assert mail_read.extra_copy([CAKE, dict(other, excerpt="A long story about bread instead of cake. " * 4)]) is None
 
 
 def test_only_steps_in_when_there_is_nothing_useful_to_send():

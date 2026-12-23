@@ -116,6 +116,17 @@ async def happened(store, setup, item):
     return found
 
 
+def extra_copy(items):
+    """The removed post and its twin that's still up, when someone posted the same thing twice."""
+    posts = [x for x in items if x["id"].startswith("t3_") and not x.get("differentAuthor") and len(x.get("excerpt") or "") > 80]
+    for down in posts:
+        for up in posts:
+            if (down.get("status") in ("removed", "filtered", "spam") and up.get("status") == "approved"
+                    and SequenceMatcher(None, down["excerpt"][:3000], up["excerpt"][:3000], autojunk=False).ratio() > .8):
+                return down, up
+    return None
+
+
 async def facts_for(store, setup, thread, plan):
     items = []
     for item in [*thread.get("context", [])[:3], *thread.get("sources", [])[:2]]:
@@ -129,16 +140,9 @@ async def facts_for(store, setup, thread, plan):
         items.append(dict(kind="post", status="removed", written_by="them", linked_by_them=False, text=own["title"], body=own["text"][:5000],
                           rule=own.get("rule"), **await happened(store, setup, dict(id=own["id"]))))
     known = []
-    texts = [(x["status"], x["body"], x["text"]) for x in items]
     for item in items:
         if item["status"] in ("removed", "filtered", "spam"):
-            twin = next((title for status, body, title in texts if item["kind"] == "post" and status == "approved"
-                         and len(body) > 80 and len(item["body"]) > 80
-                         and SequenceMatcher(None, body[:3000], item["body"][:3000], autojunk=False).ratio() > .8), None)
-            if twin:
-                known.append(f"They posted the same thing twice. “{item['text'][:90]}” is down and stays down only because it’s the "
-                             f"extra copy. The other one, “{twin[:90]}”, is still up. They did nothing wrong.")
-            elif not any(" removed it" in line and " Reddit " not in line for line in item["log"]):
+            if not any(" removed it" in line and " Reddit " not in line for line in item["log"]):
                 known.append(f"“{item['text'][:90]}” is down now, and no reason was kept. Tell the moderator that.")
     window = next((review_window(m) for m in reversed(thread["messages"]) if m["mod"]), None)
     ban = {k: v for k, v in (thread.get("appealInfo") or {}).items() if k in ("banned", "permanent", "until", "date")}
@@ -175,6 +179,10 @@ def build(thread, plan, answer):
 
 
 async def read(session, store, setup, thread, plan, rules):
+    if (pair := extra_copy([*thread.get("context", []), *thread.get("sources", [])])) and not thread.get("appealInfo"):
+        return Plan(f"They posted this twice. “{pair[0]['label'][:90]}” is down as the extra copy and the other one is up. They did nothing wrong.",
+                    "Sorry for the confusion! You’d posted this twice, so we took down the extra copy. You didn’t do anything wrong, "
+                    "and your other post is still up. " + item_url(pair[1]), close=True)
     listed = "\n".join(f"Rule {n}. {r.get('short_name')}: {' '.join((r.get('description') or '').split())[:420]}"
                        for n, r in enumerate(rules[:18], 1))
     response = await request(session, "chat/completions", dict(
