@@ -48,6 +48,23 @@ def test_approval_is_only_for_an_unreported_hold():
     assert d.settle(answer, lead, facts(), held=False) is lead
 
 
+def test_a_popular_post_can_be_approved_despite_reports():
+    answer = d.parse(plan(click="approve", rule="none", why="A clip of an ascendancy fight."), "pathofexile2")
+    lead = dict(action="review", rule=None, why="Check the media.")
+    assert d.settle(answer, lead, facts(["clickbait"]), held=False, score=1004) is answer
+    assert d.settle(answer, lead, facts(["clickbait"]), held=False, score=20) is lead
+    assert d.settle(answer, dict(lead, rule="2a"), facts(["scam"]), held=False, score=1004)["rule"] == "2a"
+    joke = d.parse(plan(rule="5", why="A quick joke."), "pathofexile2")
+    kept = d.settle(joke, dict(lead, rule="5"), facts(["low effort"]), held=False, score=1092)
+    assert (kept["recommendation"], kept["rule"]) == ("approve", None) and "1,092 points" in kept["why"]
+    assert d.settle(joke, lead, facts(["low effort"]), held=False, score=20) is lead
+    insult = d.parse(plan(rule="3b", why="It calls the studio liars."), "pathofexile2")
+    rude = facts(["rude"], {"rude": "3b"})
+    assert d.settle(insult, lead, rude, held=False, score=1092) is lead
+    assert d.settle(insult, dict(lead, rule="3b"), rude, held=False, score=1092) is insult
+    assert d.settle(insult, lead, rude, held=False, score=12) is insult
+
+
 def test_only_reddit_pictures_are_read_and_each_one_once():
     raw = dict(url="https://i.redd.it/statue.png", body="https://preview.redd.it/statue.png?width=9 https://evil.example/a.png")
     assert d.media(raw) == ["https://preview.redd.it/statue.png?width=9"]
@@ -88,6 +105,8 @@ def test_the_first_outage_post_is_kept_and_later_ones_point_at_it():
     # A thread people already use wins over an earlier quiet one.
     assert run_outage([dict(id="t3_first", created=now - 300), dict(id="t3_busy", comments=25)])["topic"] == "busy"
     assert run_outage([dict(id="t3_old", created=now - 5 * 3600)])["recommendation"] == "approve"
+    assert run_outage([dict(id="t3_active", created=now - 9 * 3600, comments=36)])["topic"] == "active"
+    assert run_outage([dict(id="t3_yesterday", created=now - 20 * 3600, comments=36)])["recommendation"] == "approve"
     waiting = dict(fullname="t3_card", title="Servers down", snippet="", created_utc=now - 30, num_comments=0)
     assert "also held" in run_outage([], [("https://discord.com/channels/1/2/3", waiting)])["why"]
 

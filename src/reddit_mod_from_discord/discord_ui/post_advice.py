@@ -1482,7 +1482,7 @@ async def enrich(p,runtime,store,get_setups=tuple,*,retry=False,rechecking_autho
             if (runtime.setup_id in (FIRST_GAME, SECOND_GAME) and not accusation_report(facts) and not disputed(p)
                     and not (result and (result.get("recommendation") or result["action"]!="review"))):
                 try:
-                    result=settle(await decide(key,facts,raw),result,facts,held=bool(p.held_by))
+                    result=settle(await decide(key,facts,raw),result,facts,held=bool(p.held_by),score=int(raw.get("score") or 0))
                 except Exception as exc:
                     log.info("Direct answer unavailable (%s)",type(exc).__name__)
             if result and (key_hint:=result.get("rule")) in RULES:

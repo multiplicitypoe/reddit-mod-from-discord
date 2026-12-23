@@ -7,6 +7,7 @@ import re
 
 log = logging.getLogger(__name__)
 WINDOW = 3 * 3600
+BUSY_WINDOW = 12 * 3600  # an active thread keeps the topic for the rest of the day
 TRACTION = 10  # comments that let a later thread stand in for the first
 
 PLACE = r"(?:servers?|realms?|gateways?|log ?in|patch server)"
@@ -49,7 +50,8 @@ async def advice(p, reddit, store):
             found[other["fullname"]] = dict(id=other["fullname"], title=other.get("title") or "", card=link,
                 body=other.get("snippet") or "", created=other["created_utc"], comments=other.get("num_comments") or 0)
     same = [x for x in found.values() if x["id"] == p.fullname or
-            (abs(x["created"] - p.created_utc) <= WINDOW and about_outage(x["title"], x["body"]))]
+            (about_outage(x["title"], x["body"]) and (abs(x["created"] - p.created_utc) <= WINDOW or (
+                x.get("up") and x["comments"] >= TRACTION and 0 <= p.created_utc - x["created"] <= BUSY_WINDOW)))]
     main = pick(same)
     if main["id"] == p.fullname:
         others = "" if len(same) == 1 else f" {len(same) - 1} more came after it."

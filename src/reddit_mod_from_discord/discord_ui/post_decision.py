@@ -111,13 +111,24 @@ def parse(plan, community):
     return result
 
 
-def settle(answer, first, facts, *, held):
+POPULAR = 100  # points that make a reported post worth keeping when nothing breaks a rule
+
+
+def settle(answer, first, facts, *, held, score=0):
     """Suggest the click only where a second sign agrees. Alone, a removal was right about half the time."""
     if not answer:
         return first
+    liked = not held and score >= POPULAR and (first or {}).get("rule") in (None, "5")
+    if liked and answer["rule"] in (None, "5"):
+        if answer["rule"] == "5":
+            why = f"It’s a light post, but readers like it ({score:,} points) and nothing else in it breaks a rule. I’d keep it."
+            return dict(action="review", recommendation="approve", rule=None, direct=True, why=why)
+        return answer
     if answer["recommendation"] == "approve":
         return answer if held and not facts["reports"] else first
     rule = answer["rule"]
+    if not held and score >= POPULAR and rule != (first or {}).get("rule"):
+        return first  # a liked post needs both reads to agree before we suggest removing it
     reported = {k for k in facts["report_rules"].values() if k != "5"}
     if any("Short question" in label for label in facts.get("triggers", ())):
         reported.add("8a")
