@@ -36,6 +36,7 @@ Keep a question that needs more:
 - a question about playing Ruthless, a Path of Exile 1 mode with too few players to be seen in the thread,
 - something only the developers could answer, such as when old cosmetics will work in the new game,
 - a joke or meme phrased as a question,
+- a request to see something that few players own, such as an old cosmetic,
 - one that asks many players for opinions or experiences, or opens a discussion.
 
 Feedback. Criticism of the game stays, even harsh or badly argued. Insults and contempt aimed at people or

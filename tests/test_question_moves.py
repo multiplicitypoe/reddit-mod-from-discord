@@ -1,0 +1,78 @@
+import asyncio
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from reddit_mod_from_discord.discord_ui import question_moves
+from reddit_mod_from_discord.models import ReportViewPayload
+from reddit_mod_from_discord.removal_reasons import RemovalReason, RemovalReasonSet
+
+ADVICE = dict(action="review", recommendation="remove", rule="8a", direct=True, variant="short_help", why="A bow question.")
+LINK = "https://www.reddit.com/r/PathOfExile2/search?q=Questions+Thread+author%3AAutoModerator&sort=new"
+
+
+def post(**changes):
+    values = dict(
+        fullname="t3_bow", kind="submission", subreddit="PathOfExile2", author="archer", permalink="https://www.reddit.com/bow",
+        link_url=None, media_url=None, thumbnail_url=None, title="Which end of the bow does the arrow go in?",
+        snippet="Asking for a friend.", num_reports=0, created_utc=1.0, num_comments=0, locked=False, reports_ignored=False,
+        removed=True, approved=False, user_reports=[], mod_reports=[], removed_by_category="automod_filtered", score=1, advice=dict(ADVICE), setup_id="pathofexile2")
+    return ReportViewPayload(**(values | changes))
+
+
+def setup(**calls):
+    settings = SimpleNamespace(devvit_removal_messages=True)
+    rules = RemovalReasonSet("toolbox_wiki", "Hi", "Bye", [
+        RemovalReason("8a", "Questions", f"Try the [Questions Thread]({LINK}).", True, False)])
+    reddit = SimpleNamespace(settings=settings, fetch_removal_reasons=AsyncMock(return_value=rules),
+                             send_removal_message=AsyncMock(**calls))
+    store = SimpleNamespace(claim_notice=AsyncMock(return_value=True), mark_handled=AsyncMock())
+    question_moves._failed.clear()
+    return SimpleNamespace(reddit=reddit, settings=settings, setup_id="pathofexile2"), store
+
+
+def test_moves_an_obvious_question_without_a_card():
+    runtime, store = setup()
+    assert asyncio.run(question_moves.move(post(), runtime, store))
+    sent = runtime.reddit.send_removal_message.await_args.kwargs
+    assert "#question-t3_bow)" in sent["message_body"]
+    store.mark_handled.assert_awaited_once_with("t3_bow", "pathofexile2")
+
+
+def test_doesnt_move_it_twice_while_reddit_still_shows_it_as_held():
+    runtime, store = setup()
+    store.claim_notice.return_value = False
+    assert asyncio.run(question_moves.move(post(), runtime, store))
+    runtime.reddit.send_removal_message.assert_not_awaited()
+
+
+def test_a_failed_move_gets_a_card():
+    runtime, store = setup(side_effect=RuntimeError("Reddit is down"))
+    assert not asyncio.run(question_moves.move(post(), runtime, store))
+    assert not asyncio.run(question_moves.move(post(), runtime, store))
+    runtime.reddit.send_removal_message.assert_awaited_once()
+
+
+@pytest.mark.parametrize("changes", [
+    dict(setup_id="pathofexile"),
+    dict(removed_by_category=None, removed=False),
+    dict(advice=dict(ADVICE, recommendation="approve", rule=None)),
+    dict(advice=dict(ADVICE, direct=None)),
+    dict(advice=dict(ADVICE, rule="4")),
+    dict(advice=None),
+    dict(snippet="My build, in depth. " * 40),
+    dict(num_reports=2),
+    dict(user_reports=["1: spam"]),
+    dict(num_comments=8),
+    dict(score=40),
+    dict(approved=True),
+])
+def test_leaves_anything_less_clear_for_a_moderator(changes):
+    runtime, store = setup()
+    assert not asyncio.run(question_moves.move(post(**changes), runtime, store))
+    runtime.reddit.send_removal_message.assert_not_awaited()

@@ -1027,8 +1027,8 @@ def _truncate_select_label(text: str, max_len: int = 100) -> str:
     return text[: max(0, max_len - 3)] + "..."
 
 
-def reason_form(view,ref,reason_set,reason,*,suggested=False):
-    p=view.payload
+def notice_reason(p,reddit,reason_set,reason,*,suggested=False):
+    """The removal reason with the text that fits this post."""
     if (suggested and p.kind=="submission" and p.subreddit.casefold()=="pathofexile"
             and reason.key=="4" and (p.advice or {}).get("redirect")):
         from dataclasses import replace
@@ -1077,7 +1077,7 @@ def reason_form(view,ref,reason_set,reason,*,suggested=False):
                 "so people can help you price it."))
         elif (destination and p.subreddit.casefold() in (FIRST_GAME, SECOND_GAME)
               and reason_set.source == "toolbox_wiki" and re.fullmatch(r"t3_[a-z0-9]+", p.fullname)
-              and getattr(getattr(view.reddit, "settings", None), "devvit_removal_messages", False)):
+              and getattr(getattr(reddit, "settings", None), "devvit_removal_messages", False)):
             # The copier verifies the post-specific link on the removing app's public notice.
             link = f"[Questions Thread]({destination[1]}#question-{p.fullname})"
             if variant == "short_help":
@@ -1093,6 +1093,12 @@ def reason_form(view,ref,reason_set,reason,*,suggested=False):
             reason = replace(reason, text=(
                 "Hey! Could you ask this in the [Questions Thread]("+destination[1]+") instead? "
                 "We keep quick help questions there under Rule 8a."))
+    return reason
+
+
+def reason_form(view,ref,reason_set,reason,*,suggested=False):
+    p=view.payload
+    reason=notice_reason(p,view.reddit,reason_set,reason,suggested=suggested)
     body=render_removal_message(reason_set,reason,kind=p.kind,subreddit_name=p.subreddit,
                                 title=p.title or p.fullname,url=p.permalink)
     if p.kind=="submission":
