@@ -15,6 +15,7 @@ from .post_rules import ACCOUNT_SCOPE, clean, current_rules, focus, panels, part
 from .mail_advice import BAD, MASK, MODEL, ModelUnavailable, request
 from .queue_guidance import busy, hold_warning, RULES, disputed, reasons, matches_notice
 from .outage import advice as outage_advice
+from . import post_media
 from .post_decision import TEXT_ONLY, decide, settle
 from .stream_promo import is_channel_ad
 
@@ -1180,6 +1181,33 @@ async def original_post(raw, setups, client=None):
     return None
 
 
+async def repeated_rule(p, store):
+    """The rule a moderator just removed this person's same post under, if they posted it again."""
+    if not hasattr(store, "removed_post") or len(p.snippet or "") < 40:
+        return None
+    earlier = await store.removed_post(p.setup_id, p.author, p.created_utc + 86400, days=2)
+    if earlier and earlier["fullname"] != p.fullname and earlier.get("snippet") == p.snippet:
+        return (earlier.get("advice") or {}).get("rule")
+    return None
+
+
+async def with_original_media(raw, setups):
+    """A crosspost only links to the original. Look at the original's pictures or video."""
+    parent = raw.get("parent_id")
+    if not parent or post_media.video(raw) or post_media.pictures(raw):
+        return raw
+    for setup in setups:
+        try:
+            async with asyncio.timeout(4):
+                item = await setup.reddit.review_state(parent)
+            if item.get("name") == parent and not item.get("nsfw"):
+                return dict(raw, url=item.get("url"), gallery_urls=item.get("gallery_urls"),
+                            body="\n\n".join(filter(None, (raw.get("body"), item.get("body")))))
+        except Exception:
+            continue  # each setup can only read its own subreddit
+    return raw
+
+
 def eligible(p, runtime):
     return (p.kind=="submission" and not p.handled and not (disputed(p) and busy(p)) and not hold_warning(p)
             and not p.reports_ignored and bool(os.getenv("MAIL_ADVICE_KEY"))
@@ -1218,6 +1246,8 @@ def missing_review(p, runtime):
     old_tone_media = (p.advice and not p.advice.get("checked_tone")
                       and p.advice.get("why")==TEXT_ONLY
                       and any("possible flaming" in t.lower() for t in p.advice.get("triggers",[])))
+    old_gap = (p.advice and not p.advice.get("checked_media") and not p.advice.get("recommendation")
+               and post_media.GAP.search(p.advice.get("why") or "") and (p.held_by or p.num_reports > 0))
     retry = p.advice and p.advice.get("retry_at", float("inf")) <= time.time()
     deferred = p.advice and p.advice.get("deferred_day", float("inf")) < int(time.time() // 86400)
     prior_media=(p.advice and p.advice.get("action")=="review" and not p.advice.get("checked_evidence")
@@ -1234,7 +1264,7 @@ def missing_review(p, runtime):
     short_hold=(p.advice and p.advice.get("action")=="approve" and p.held_by
                 and runtime.setup_id in (FIRST_GAME,SECOND_GAME) and not p.advice.get("checked_help")
                 and not p.link_url and len(p.title or "")+len(p.snippet or "")<=500)
-    return bool((retry or deferred or old_inline or old_visual_help or prior_media or prior_native or old_visual or short_hold or unassessed or new_trigger or old_missing_count or old_price_review or old_tone_review or old_tone_media or old_text_media) and (not p.approved or p.num_reports>0) and (not p.removed or p.held_by)
+    return bool((old_gap or retry or deferred or old_inline or old_visual_help or prior_media or prior_native or old_visual or short_hold or unassessed or new_trigger or old_missing_count or old_price_review or old_tone_review or old_tone_media or old_text_media) and (not p.approved or p.num_reports>0) and (not p.removed or p.held_by)
                 and eligible(p,runtime))
 
 
@@ -1349,7 +1379,7 @@ async def enrich(p,runtime,store,get_setups=tuple,*,retry=False,rechecking_autho
             p.advice["retry_at"] = time.time() + 60
     stage = "Reddit didn’t return the post."
     try:
-        async with asyncio.timeout(22):
+        async with asyncio.timeout(70):  # stills from a video take a few seconds
             raw=await runtime.reddit.review_state(p.fullname)
             fresh=runtime.reddit.review_item(raw)
             if (fresh.author!=p.author or fresh.author=="[deleted]" or fresh.title!=p.title or fresh.snippet!=p.snippet
@@ -1442,6 +1472,7 @@ async def enrich(p,runtime,store,get_setups=tuple,*,retry=False,rechecking_autho
                     facts["references"]=True
                     facts["unseen_media"]=True
                     native=inline_images(raw,references=True)
+            facts["repeat_of"]=await repeated_rule(p,store)
             digest=hashlib.sha256(json.dumps([runtime.setup_id,p.fullname,facts,images,native,
                 raw.get("parent_id"),raw.get("removed_by_category"),raw.get("url"),raw.get("author")],
                 sort_keys=True).encode()).digest()
@@ -1482,7 +1513,7 @@ async def enrich(p,runtime,store,get_setups=tuple,*,retry=False,rechecking_autho
             if (runtime.setup_id in (FIRST_GAME, SECOND_GAME) and not accusation_report(facts) and not disputed(p)
                     and not (result and (result.get("recommendation") or result["action"]!="review"))):
                 try:
-                    result=settle(await decide(key,facts,raw),result,facts,held=bool(p.held_by),score=int(raw.get("score") or 0))
+                    result=settle(await decide(key,facts,await with_original_media(raw,get_setups())),result,facts,held=bool(p.held_by),score=int(raw.get("score") or 0))
                 except Exception as exc:
                     log.info("Direct answer unavailable (%s)",type(exc).__name__)
             if result and (key_hint:=result.get("rule")) in RULES:
@@ -1516,6 +1547,7 @@ async def enrich(p,runtime,store,get_setups=tuple,*,retry=False,rechecking_autho
                 p.advice["action"]="review"
                 if not p.advice.get("claim_cleared"):
                     p.advice.pop("recommendation",None)
+            p.advice["checked_media"]=True
             p.advice["checked_count"]=True
             p.advice["checked_help"]=True
             p.advice["checked_visual_help"]=True

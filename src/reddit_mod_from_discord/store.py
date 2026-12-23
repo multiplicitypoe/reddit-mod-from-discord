@@ -107,6 +107,12 @@ class BotStore:
         await conn.commit()
         return claimed
 
+    async def release_notice(self, setup: str, fullname: str) -> None:
+        """Undo a claim whose notice was never sent."""
+        conn = self._require_conn()
+        await conn.execute("DELETE FROM removal_notices WHERE setup=? AND fullname=?", (setup, fullname))
+        await conn.commit()
+
     async def reserve_topic_scan(self, setup_id: str, window: int, now: int) -> bool:
         """Pay at most once per window. Skip a setup that already received today's alert."""
         conn=self._require_conn()

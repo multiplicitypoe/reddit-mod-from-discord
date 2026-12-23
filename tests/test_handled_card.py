@@ -176,7 +176,7 @@ def test_poll_preserves_holds_and_retries_failed_edits():
             removed=True, removed_by_category=category, num_reports=count
         )
         await bot._refresh_unhandled_alerts(
-            None, runtime, skip_fullnames={"t3_abc"} if skip else set()
+            SimpleNamespace(owner_id=7), runtime, skip_fullnames={"t3_abc"} if skip else set()
         )
         if not skip:
             assert bot.store.list_modlog_entries.await_args.kwargs["after"] == reopened

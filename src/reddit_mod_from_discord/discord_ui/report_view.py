@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 
 import discord
 
-from . import dispute
+from . import dispute, post_media
 from .card_edits import EDITS, through_press
 from .queue_guidance import hold_warning, review_guidance, suggests_removal, suggests_approval, rule_hint, matching_reason, disputed, reasons
 from reddit_mod_from_discord.discord_ui.reddit_card import render_reddit_card
@@ -1080,7 +1080,11 @@ def notice_reason(p,reddit,reason_set,reason,*,suggested=False):
               and getattr(getattr(reddit, "settings", None), "devvit_removal_messages", False)):
             # The copier verifies the post-specific link on the removing app's public notice.
             link = f"[Questions Thread]({destination[1]}#question-{p.fullname})"
-            if variant == "short_help":
+            if variant == "short_help" and post_media.video(dict(url=p.link_url, body=p.snippet)):
+                # The copier can't bring a video along.
+                text = (f"Hey! We keep quick questions in the [Questions Thread]({destination[1]}) under Rule 8a. "
+                        "Could you ask there instead? You can link your video in the comment.")
+            elif variant == "short_help":
                 text = (f"Hey! We keep quick questions in the {link} under Rule 8a. "
                         "We’ll try to copy yours there and let you know here when someone answers. "
                         "If you don’t see it there in 15 minutes, feel free to ask there yourself.")

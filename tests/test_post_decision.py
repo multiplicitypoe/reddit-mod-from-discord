@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import os
 import sys
 import time
@@ -8,7 +9,7 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from reddit_mod_from_discord.discord_ui import outage, post_advice, post_decision as d  # noqa: E402
+from reddit_mod_from_discord.discord_ui import outage, post_advice, post_media, post_decision as d  # noqa: E402
 from reddit_mod_from_discord.discord_ui.mail_advice import ModelUnavailable  # noqa: E402
 
 
@@ -21,8 +22,9 @@ def facts(reports=(), rules=None):
 
 
 def test_an_unsure_or_unsupported_answer_suggests_nothing():
-    for changed in (dict(click="unsure"), dict(confidence=80), dict(why=" "), dict(rule="2a"), dict(rule="none")):
-        assert d.parse(plan(**changed), "pathofexile2") is None
+    assert d.parse(plan(why=" "), "pathofexile2") is None
+    for changed in (dict(click="unsure"), dict(confidence=80), dict(rule="2a"), dict(rule="none")):
+        assert "recommendation" not in d.parse(plan(**changed), "pathofexile2")
     assert d.parse(plan(), "pathofexile2")["variant"] == "short_help"
 
 
@@ -68,7 +70,7 @@ def test_a_popular_post_can_be_approved_despite_reports():
 
 def test_only_reddit_pictures_are_read_and_each_one_once():
     raw = dict(url="https://i.redd.it/statue.png", body="https://preview.redd.it/statue.png?width=9 https://evil.example/a.png")
-    assert d.media(raw) == ["https://preview.redd.it/statue.png?width=9"]
+    assert post_media.pictures(raw) == ["https://preview.redd.it/statue.png?width=9"]
 
 
 @pytest.mark.parametrize("title,body,expected", [
@@ -155,4 +157,73 @@ def test_a_connection_post_caught_by_the_network_filter_gets_the_suggestion():
     assert d.settle(answer, first, seen, held=True) is answer
     # Without a second sign it's only a reason, but one from a read that saw the picture.
     assert d.settle(answer, first, dict(seen, triggers=[]), held=True)["why"] == answer["why"]
-    assert d.settle(dict(answer, pictures=False), first, dict(seen, triggers=[]), held=True) is first
+
+
+def test_a_card_never_says_it_only_read_the_text_after_seeing_the_pictures():
+    seen = dict(action="review", rule=None, why="The clip shows the game freezing for a second.", pictures=True)
+    for why in (d.TEXT_ONLY, "The text alone looks thin. Does the image or clip show something useful?",
+                "The title mentions bosses, but the image is unavailable.", "The body and unseen media leave this unclear."):
+        first = dict(action="review", rule="5", why=why)
+        for answer in (dict(seen, unsure=True), dict(seen, recommendation="approve"), dict(seen, rule="4", recommendation="remove")):
+            assert d.settle(answer, first, facts(["spam"]), held=False)["why"] == seen["why"]
+    real = dict(action="review", rule="3b", why="It calls the studio liars.")
+    assert d.settle(dict(seen, unsure=True), real, facts(), held=True) is real
+
+
+@pytest.mark.parametrize("url,expected", [
+    ("https://v.redd.it/falhad3n019i1", ("reddit", "falhad3n019i1")),
+    ("https://youtu.be/JM41npWj8E8?t=9", ("youtube", "JM41npWj8E8")),
+    ("https://www.youtube.com/watch?app=desktop&v=JM41npWj8E8", ("youtube", "JM41npWj8E8")),
+    ("https://evil.example/v.redd.it", None),
+    ("https://i.redd.it/statue.png", None),
+])
+def test_finds_the_video_of_a_post(url, expected):
+    assert post_media.video(dict(url=url)) == expected
+    assert post_media.video(dict(url=None, body=f"Look: {url} it stutters")) == expected
+
+
+def test_a_reddit_video_becomes_stills_from_start_to_end(monkeypatch):
+    playlist = ('<MPD mediaPresentationDuration="PT1M40S"><BaseURL>CMAF_360.mp4</BaseURL><BaseURL>CMAF_720.mp4</BaseURL>'
+                '<BaseURL>CMAF_1080.mp4</BaseURL><BaseURL>CMAF_AUDIO_128.mp4</BaseURL></MPD>')
+    asked = []
+
+    async def still(url, at):
+        asked.append((url, round(at)))
+        return f"data:{round(at)}"
+
+    @contextlib.asynccontextmanager
+    async def get(url):
+        yield Obj(raise_for_status=lambda: None, text=lambda: value(playlist))
+
+    monkeypatch.setattr(post_media, "_still", still)
+    images = asyncio.run(post_media._reddit_stills(Obj(get=get), "abc"))
+    assert images == ["data:8", "data:35", "data:62", "data:90"]
+    assert {url for url, _ in asked} == {"https://v.redd.it/abc/CMAF_720.mp4"}
+
+
+def test_the_same_post_again_counts_as_a_second_sign():
+    text = "The bow stutters for a second whenever I shoot. Any ideas?"
+    p = Obj(setup_id="test", author="archer", fullname="t3_again", snippet=text, created_utc=1.0)
+    first = dict(fullname="t3_first", snippet=text, advice=dict(rule="8a"))
+    store = Obj(removed_post=lambda *_, **__: value(first))
+    assert asyncio.run(post_advice.repeated_rule(p, store)) == "8a"
+    answer = dict(action="review", recommendation="remove", rule="8a", why="Their own stutter.", pictures=True)
+    lead = dict(action="review", rule=None, why=d.TEXT_ONLY)
+    assert "recommendation" not in d.settle(answer, lead, facts(), held=True)
+    assert d.settle(answer, lead, dict(facts(), repeat_of="8a"), held=True) is answer
+    first["snippet"] = "Something else"
+    assert asyncio.run(post_advice.repeated_rule(p, store)) is None
+
+
+async def value(x):
+    return x
+
+
+def test_an_open_card_that_missed_its_media_is_read_once_more(monkeypatch):
+    monkeypatch.setattr(post_advice, "eligible", lambda *_: True)
+    p = Obj(advice=dict(action="review", rule=None, why=d.TEXT_ONLY, checked_help=True, checked_references=2, triggers=[]), approved=False,
+            num_reports=0, removed=False, held_by="Reddit's filter", action_log=[], title="Eclipse bug?", snippet="It stutters.",
+            link_url="https://v.redd.it/abc", user_reports=[], mod_reports=[])
+    assert post_advice.missing_review(p, Obj(setup_id="test"))
+    p.advice["checked_media"] = True
+    assert not post_advice.missing_review(p, Obj(setup_id="test"))

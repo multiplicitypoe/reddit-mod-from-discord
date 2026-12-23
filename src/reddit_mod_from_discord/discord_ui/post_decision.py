@@ -1,6 +1,7 @@
 """One direct answer for a post the rule checks left open. Advice for a card only, never an action."""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -8,6 +9,7 @@ from urllib.parse import quote
 
 import aiohttp
 
+from . import post_media
 from .mail_advice import MODEL, request
 from .post_rules import clean
 
@@ -36,6 +38,7 @@ Keep a question that needs more:
 - a question about playing Ruthless, a Path of Exile 1 mode with too few players to be seen in the thread,
 - something only the developers could answer, such as when old cosmetics will work in the new game,
 - a joke or meme phrased as a question,
+- whether a community tool is safe or allowed,
 - a request to see something that few players own, such as an old cosmetic,
 - one that asks many players for opinions or experiences, or opens a discussion.
 
@@ -49,9 +52,12 @@ says how AI was used and what the author did themselves stays.
 Tools. Remove under Rule 11 when a post reads as an advert for a tool without explaining how it was made or
 how it differs from the existing ones, even if the author writes as an ordinary user.
 
-Media. A picture or video has to show the game. linked_video_title names an outside video. A video of
-something else breaks Rule 4 even with a caption about the game. A screenshot of the game's own art, statues
-included, isn't explicit content.
+Media. You see the pictures of a post. For a video you see video_stills, a few frames from start to end, so you
+can't hear it or see what happens in between. Rule 4 is for a post that has nothing to do with the game, or that
+only covers the other game. A picture doesn't have to be a screenshot: memes, fan art, a tattoo, a chart of player
+numbers or a photo of someone from the studio are fine when the title or picture ties them to the game. A joke or
+meme about the game isn't low effort just because it's short, so 5 is for posts with nothing in them. A screenshot
+of the game's own art, statues included, isn't explicit content.
 
 Give why in one or two short plain sentences about the deciding fact. Don't mention filters, usernames or
 your confidence."""
@@ -86,24 +92,17 @@ async def video_title(url):
     return None
 
 
-def media(raw):
-    """Pictures Reddit hosts, from a gallery, a direct image or the text."""
-    urls = [*(raw.get("gallery_urls") or []), raw.get("url"),
-            *re.findall(r"https://(?:i|preview)\.redd\.it/[^\s)\]]+", raw.get("body") or "")]
-    found = [u.replace("&amp;", "&") for u in urls if isinstance(u, str) and re.fullmatch(
-        r"https://(?:i|preview)\.redd\.it/[a-zA-Z0-9_-]+\.(?:png|jpe?g|webp)(?:\?[^\s#]+)?", u)]
-    return list({u.partition("?")[0].rsplit("/", 1)[1]: u for u in found}.values())[:3]
-
-
 def parse(plan, community):
     click, rule = plan["click"], plan["rule"]
-    if click == "unsure" or plan["confidence"] < MIN_CONFIDENCE or not plan["why"].strip():
+    if not plan["why"].strip():
         return None
+    if click == "unsure" or plan["confidence"] < MIN_CONFIDENCE:
+        return dict(action="review", rule=None, why=clean(plan["why"], 260), unsure=True)
     result = dict(action="review", recommendation=click, direct=True, why=clean(plan["why"], 260))
     if click == "approve":
         return dict(result, rule=None)
     if rule not in SUGGESTED:
-        return None
+        return dict(action="review", rule=None, why=result["why"], unsure=True)
     result["rule"] = rule
     if rule == "8a":
         result["variant"] = "short_help"
@@ -120,6 +119,15 @@ def settle(answer, first, facts, *, held, score=0):
     """Suggest the click only where a second sign agrees. Alone, a removal was right about half the time."""
     if not answer:
         return first
+    # The first read can't open videos and some pictures, and only said so.
+    gap = not (first or {}).get("why") or (first["why"] == TEXT_ONLY or bool(answer.get("pictures") and post_media.GAP.search(first["why"])))
+    def reason():
+        """What it saw, without a suggested click, unless the first read already gave a real reason."""
+        seen = dict(pictures=True) if answer.get("pictures") else {}
+        return dict(action="review", rule=answer["rule"], why=answer["why"], **seen) if gap else first
+
+    if answer.get("unsure"):
+        return reason()
     liked = not held and score >= POPULAR and (first or {}).get("rule") in (None, "5")
     if liked and answer["rule"] in (None, "5"):
         if answer["rule"] == "5":
@@ -127,36 +135,35 @@ def settle(answer, first, facts, *, held, score=0):
             return dict(action="review", recommendation="approve", rule=None, direct=True, why=why)
         return answer
     if answer["recommendation"] == "approve":
-        return answer if held and not facts["reports"] else first
+        return answer if held and not facts["reports"] else reason()
     rule = answer["rule"]
     if not held and score >= POPULAR and rule != (first or {}).get("rule"):
-        return first  # a liked post needs both reads to agree before we suggest removing it
+        return reason()  # a liked post needs both reads to agree before we suggest removing it
     reported = {k for k in facts["report_rules"].values() if k != "5"}
     if any("Short question" in label or "Network issues" in label for label in facts.get("triggers", ())):
         reported.add("8a")
-    if rule in reported or rule == (first or {}).get("rule") or (rule == "4" and answer.get("video")):
+    if facts.get("repeat_of"):
+        reported.add(facts["repeat_of"])
+    if rule in reported or rule == (first or {}).get("rule"):
         return answer
-    if first and first.get("why") and not (answer.get("pictures") and first["why"] == TEXT_ONLY):
-        return first
-    return dict(action="review", rule=rule, why=answer["why"])
+    return reason()
 
 
 async def decide(key, facts, raw):
     community = facts["community"]
-    title = await video_title(raw.get("url"))
+    title, (images, stills) = await asyncio.gather(video_title(raw.get("url")), post_media.load(raw))
     async with aiohttp.ClientSession(headers={"Authorization": "Bearer " + key},
-                                     timeout=aiohttp.ClientTimeout(total=14)) as session:
-        images = media(raw)
+                                     timeout=aiohttp.ClientTimeout(total=20)) as session:
         data = dict(
             title=facts["title"], body=facts["body"][:9000], flair=facts["flair"],
             link=raw.get("url") if not raw.get("is_self") else None, linked_video_title=title,
-            is_video=bool(raw.get("is_video")), original=facts.get("original"),
+            is_video=bool(post_media.video(raw)), original=facts.get("original"),
             reports=facts["reports"], comments=facts["replies"], author_comments=facts.get("author_replies"),
             rules=dict(public=facts["rules"]["public"], details=facts["rules"]["removal_reasons"]),
         )
 
         async def ask(images):
-            body = dict(data, media_unseen=bool(data["link"] and not images and not title))
+            body = dict(data, video_stills=len(images) if stills else 0, media_unseen=bool(data["link"] and not images))
             content = [dict(type="text", text=json.dumps(body, ensure_ascii=False))]
             content += [dict(type="image_url", image_url=dict(url=u, detail="high")) for u in images]
             return await request(session, "chat/completions", dict(
@@ -170,7 +177,8 @@ async def decide(key, facts, raw):
         except Exception:
             if not images:
                 raise
-            images = []
+            # OpenAI couldn't fetch one of them, so send the files instead of the links
+            images = await post_media.download(images)
             response = await ask(images)
     choice = response["choices"][0]
     if choice["finish_reason"] != "stop" or choice["message"].get("refusal"):
@@ -178,4 +186,4 @@ async def decide(key, facts, raw):
     result = parse(json.loads(choice["message"]["content"]), community)
     if not result:
         return None
-    return dict(result, **({"video": True} if title else {}), **({"pictures": True} if images else {}))
+    return dict(result, pictures=True) if images else result

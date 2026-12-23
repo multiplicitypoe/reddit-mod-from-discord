@@ -891,7 +891,7 @@ class RedditModBot(discord.Client):
                         and not requested and not payload.num_reports
                         and not await still_pending(runtime.reddit, payload)):
                     continue
-                if not requested and await question_moves.move(payload, runtime, self.store):
+                if not requested and await question_moves.move(payload, runtime, self.store, actor=guild.owner_id):
                     continue
                 view = ReportView(
                     payload=payload,
@@ -1071,7 +1071,7 @@ class RedditModBot(discord.Client):
                     payload = ReportViewPayload.from_dict(record.payload)
                     payload.removed_by_category = state.get("removed_by_category")
                     payload.num_reports = max(0, int(state.get("num_reports") or 0))
-                    if await question_moves.move(payload, runtime, self.store, has_card=True):
+                    if await question_moves.move(payload, runtime, self.store, actor=guild.owner_id, has_card=True):
                         continue
                 saved = await self._edit_alert_message(
                     guild, runtime, fullname=fullname, channel_id=channel_id,
