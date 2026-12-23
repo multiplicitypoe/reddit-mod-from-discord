@@ -1249,7 +1249,7 @@ def missing_review(p, runtime):
     old_gap = (p.advice and not p.advice.get("checked_media") and not p.advice.get("recommendation")
                and post_media.GAP.search(p.advice.get("why") or "") and (p.held_by or p.num_reports > 0))
     retry = p.advice and p.advice.get("retry_at", float("inf")) <= time.time()
-    deferred = p.advice and p.advice.get("deferred_day", float("inf")) < int(time.time() // 86400)
+    deferred = p.advice and "deferred_day" in p.advice  # from before a used up limit was retried within the day
     prior_media=(p.advice and p.advice.get("action")=="review" and not p.advice.get("checked_evidence")
                  and not p.advice.get("why") and p.num_reports>0 and bool(p.link_url))
     prior_native=(p.advice and p.advice.get("action")=="review" and p.link_url
@@ -1337,6 +1337,11 @@ async def sync_related(p,store):
     return True
 
 
+# Far above a busy day (about 80 on both subs), so only a runaway loop gets here.
+POSTS_PER_DAY = 200
+CONTEXT_PER_DAY = 60
+
+
 async def reserve_review(store, setup, kind, limit):
     # Pool only corresponding passes on the two enabled game communities.
     # BotStore keeps a reserve for each and enforces both limits atomically.
@@ -1359,7 +1364,7 @@ async def more_context(selected,catalog,runtime,store,p,raw):
     expanded=catalog if len(json.dumps(catalog))<26000 else selected["rules"]
     if not images and replies==selected["replies"] and expanded==selected["rules"]:
         return
-    if not await reserve_review(store, runtime.setup_id, "context", 12):
+    if not await reserve_review(store, runtime.setup_id, "context", CONTEXT_PER_DAY):
         return
     return dict(selected,rules=expanded,replies=replies,
                 unseen_media=selected["unseen_media"] and not images),images
@@ -1482,8 +1487,9 @@ async def enrich(p,runtime,store,get_setups=tuple,*,retry=False,rechecking_autho
                 if old and old[0]>time.monotonic():
                     p.advice=old[1].copy()
                     return
-            if not await reserve_review(store, runtime.setup_id, "post", 40):
-                p.advice["deferred_day"] = int(time.time() // 86400)
+            if not await reserve_review(store, runtime.setup_id, "post", POSTS_PER_DAY):
+                p.advice.update(why="No suggestion yet. Today’s limit on post reviews is used up.", retry_at=time.time() + 1800)
+                log.warning("Out of post reviews for %s today", runtime.setup_id)
                 return
             async def more(selected):
                 return await more_context(selected,rules,runtime,store,p,raw)
