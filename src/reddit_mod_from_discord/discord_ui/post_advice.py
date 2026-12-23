@@ -12,7 +12,7 @@ import time
 import aiohttp
 
 from .post_rules import ACCOUNT_SCOPE, clean, current_rules, focus, panels, participation, report_rules, reports_for, triggers, verification_input
-from .mail_advice import BAD, MASK, MODEL, request
+from .mail_advice import BAD, MASK, MODEL, ModelUnavailable, request
 from .queue_guidance import busy, hold_warning, RULES, disputed, reasons, matches_notice
 from .outage import advice as outage_advice
 from .post_decision import decide, settle
@@ -1501,7 +1501,11 @@ async def enrich(p,runtime,store,get_setups=tuple,*,retry=False,rechecking_autho
                 p.advice=result
                 log.info("Post review %s action=%s rule=%s",runtime.setup_id,result["action"],result["rule"])
     except Exception as exc:
-        if stage or isinstance(exc, (TimeoutError, aiohttp.ClientError, ConnectionError)):
+        if isinstance(exc, ModelUnavailable):
+            # An outage or an empty balance can last hours. Keep trying until it's back.
+            p.advice = dict(action="review", rule=None, checked=True, retry_at=time.time() + 900,
+                            why="Suggestions are paused because OpenAI isn’t answering.")
+        elif stage or isinstance(exc, (TimeoutError, aiohttp.ClientError, ConnectionError)):
             unavailable(stage or "The review was interrupted before a recommendation was ready.")
         log.warning("Post review unavailable (%s)",type(exc).__name__)
     finally:

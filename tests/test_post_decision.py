@@ -9,6 +9,7 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from reddit_mod_from_discord.discord_ui import outage, post_advice, post_decision as d  # noqa: E402
+from reddit_mod_from_discord.discord_ui.mail_advice import ModelUnavailable  # noqa: E402
 
 
 def plan(**kw):
@@ -125,3 +126,23 @@ def test_every_question_check_leaves_deeper_questions_up():
     for card in (True, False):
         assert deep in post_advice.checks_for(dict(facts, card_review=card))["short_help"]
     assert deep in post_advice.CARD_POLICY and deep in post_advice.PROMPT
+
+
+def test_an_empty_openai_balance_keeps_the_card_waiting(monkeypatch):
+    async def refused(*_, **__):
+        raise ModelUnavailable("OpenAI answered 429")
+    monkeypatch.setattr(post_advice, "current_rules", refused)
+    monkeypatch.setattr(post_advice, "eligible", lambda *_: True)
+    monkeypatch.setattr(post_advice, "sync_related", none)
+    p = Obj(advice=None, approved=False, num_reports=0, removed=True, held_by="automod", action_log=[], title="Is this gem good?",
+            snippet="", link_url=None, reports_ignored=False, removed_by_category=None, author="Quartz", fullname="t3_mine",
+            subreddit="PathOfExile2", user_reports=[], mod_reports=[], kind="submission")
+    raw = dict(name="t3_mine")
+    runtime = Obj(setup_id="test", reddit=Obj(review_state=lambda _: none(raw), review_item=lambda _: p))
+    for again in (False, True):  # it keeps trying, however long the outage lasts
+        asyncio.run(post_advice.enrich(p, runtime, None, retry=again))
+        assert "recommendation" not in p.advice and p.advice["retry_at"] > time.time() + 600
+
+
+async def none(value=None, *_):
+    return value if isinstance(value, dict) else None

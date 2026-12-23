@@ -244,11 +244,15 @@ def evidence(thread, rules, *, post_text=None):
                        for n,r in enumerate(rules[:18],1)])
 
 
+class ModelUnavailable(ValueError):
+    """OpenAI refused the request, such as when the account is out of credits."""
+
+
 async def request(session, method, payload):
     async with session.post("https://api.openai.com/v1/"+method,json=payload,
                             allow_redirects=False) as resp:
         if resp.status!=200:
-            raise ValueError("model unavailable")
+            raise ModelUnavailable(f"OpenAI answered {resp.status}")
         answer=await resp.json()
         usage=answer.get("usage",{})
         logger.info("Inbox %s request=%s input=%s output=%s",method,resp.headers.get("x-request-id"),
