@@ -61,6 +61,12 @@ def test_a_move_names_a_moderator_that_the_app_accepts():
     assert acting_discord_user.get() is None
 
 
+def test_a_long_post_about_their_own_lag_still_moves():
+    runtime, store = setup()
+    lag = post(snippet="It lags when I shoot. " * 40, advice=dict(ADVICE, triggers=["AutoModerator · [Warning] Network issues"]))
+    assert asyncio.run(question_moves.move(lag, runtime, store, actor=7))
+
+
 def test_a_video_question_isnt_promised_a_copy():
     runtime, store = setup()
     clip = post(link_url="https://v.redd.it/quiver", snippet="The bow stutters when I shoot.")
@@ -88,7 +94,7 @@ def test_a_failed_move_gets_a_card():
     dict(setup_id="pathofexile"),
     dict(removed_by_category=None, removed=False),
     dict(advice=dict(ADVICE, recommendation="approve", rule=None)),
-    dict(advice=dict(ADVICE, direct=None)),
+    dict(advice=dict(ADVICE, variant="valuation")),
     dict(advice=dict(ADVICE, rule="4")),
     dict(advice=None),
     dict(snippet="My build, in depth. " * 40),

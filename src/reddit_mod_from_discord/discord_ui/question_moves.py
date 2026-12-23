@@ -15,18 +15,19 @@ from .queue_guidance import disputed, reasons
 from .report_view import notice_reason
 
 log = logging.getLogger(__name__)
-MAX_CHARS = 600  # a longer question often has a detailed build that a moderator may keep
+MAX_CHARS = 750  # a longer question often has a detailed build that a moderator may keep
 MAX_COMMENTS = 2  # AutoModerator's own comment counts
 _failed: set[str] = set()  # these get a card, so that somebody checks them
 
 
 def obvious(p) -> bool:
     advice = p.advice or {}
+    own_connection = any("Network issues" in t for t in advice.get("triggers", ()))
     return bool(
         p.setup_id == SECOND_GAME and p.kind == "submission" and p.held_by
-        and advice.get("direct") and advice.get("recommendation") == "remove" and advice.get("rule") == "8a"
+        and advice.get("recommendation") == "remove" and advice.get("rule") == "8a" and advice.get("variant") == "short_help"
         and not (p.approved or p.handled or p.locked or disputed(p) or reasons(p)) and p.num_reports <= 0
-        and len(p.title or "") + len(p.snippet or "") <= MAX_CHARS
+        and (len(p.title or "") + len(p.snippet or "") <= MAX_CHARS or own_connection)
         and (p.num_comments or 0) <= MAX_COMMENTS and (p.score or 0) <= 5
     )
 
