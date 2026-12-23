@@ -146,3 +146,13 @@ def test_an_empty_openai_balance_keeps_the_card_waiting(monkeypatch):
 
 async def none(value=None, *_):
     return value if isinstance(value, dict) else None
+
+
+def test_a_connection_post_caught_by_the_network_filter_gets_the_suggestion():
+    answer = dict(action="review", recommendation="remove", rule="8a", why="They want help with their own lag.", pictures=True)
+    first = dict(action="review", rule=None, why=d.TEXT_ONLY)
+    seen = dict(reports=[], report_rules={}, triggers=["[Warning] Network issues: Latency"])
+    assert d.settle(answer, first, seen, held=True) is answer
+    # Without a second sign it's only a reason, but one from a read that saw the picture.
+    assert d.settle(answer, first, dict(seen, triggers=[]), held=True)["why"] == answer["why"]
+    assert d.settle(dict(answer, pictures=False), first, dict(seen, triggers=[]), held=True) is first

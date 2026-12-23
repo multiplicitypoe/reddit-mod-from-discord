@@ -967,6 +967,22 @@ async def held_post_plan(runtime, store, thread, plan=None, *, live=False):
                 f"I’d decide it [in the queue]({link}) first, then reply here with the outcome.")
 
 
+async def answer_directly(runtime, thread):
+    """A question, a bug report or a request to post doesn't need an item to act on."""
+    from .mail_direct import applies, direct_answer
+    key=os.getenv("MAIL_ADVICE_KEY")
+    if not key or runtime.setup_id not in os.getenv("MAIL_ADVICE_SETUPS","").split(",") or not applies(thread):
+        return None
+    try:
+        rules=(await runtime.reddit._call("rules"))["rules"]
+        async with aiohttp.ClientSession(headers={"Authorization":"Bearer "+key},
+                                         timeout=aiohttp.ClientTimeout(total=12)) as session:
+            return await direct_answer(session,thread,rules)
+    except Exception as exc:
+        logger.warning("Direct answer unavailable (%s)",type(exc).__name__)
+        return None
+
+
 async def recommend(runtime, store, thread, *, live=False):
     # Form prompts can quote abuse and discuss bans. Keep applications out of
     # the moderation classifier, including follow-ups and replay.
@@ -979,6 +995,8 @@ async def recommend(runtime, store, thread, *, live=False):
                     f"they linked in [their original request]({original}). Reply once there.",
                     archive_first=True)
     plan=await _suggest(runtime,store,thread,live=live)
+    if not (plan.draft or plan.post or plan.archive_first):
+        plan=await answer_directly(runtime,thread) or plan
     if not (plan.keep_removed or plan.archive_first or plan.post):
         if held := await held_post_plan(runtime, store, thread, plan, live=live):
             return held

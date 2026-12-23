@@ -111,6 +111,7 @@ def parse(plan, community):
     return result
 
 
+TEXT_ONLY = "Check the media before deciding. I could only read the text."
 POPULAR = 100  # points that make a reported post worth keeping when nothing breaks a rule
 
 
@@ -130,11 +131,11 @@ def settle(answer, first, facts, *, held, score=0):
     if not held and score >= POPULAR and rule != (first or {}).get("rule"):
         return first  # a liked post needs both reads to agree before we suggest removing it
     reported = {k for k in facts["report_rules"].values() if k != "5"}
-    if any("Short question" in label for label in facts.get("triggers", ())):
+    if any("Short question" in label or "Network issues" in label for label in facts.get("triggers", ())):
         reported.add("8a")
     if rule in reported or rule == (first or {}).get("rule") or (rule == "4" and answer.get("video")):
         return answer
-    if first and first.get("why"):
+    if first and first.get("why") and not (answer.get("pictures") and first["why"] == TEXT_ONLY):
         return first
     return dict(action="review", rule=rule, why=answer["why"])
 
@@ -168,9 +169,12 @@ async def decide(key, facts, raw):
         except Exception:
             if not images:
                 raise
-            response = await ask([])
+            images = []
+            response = await ask(images)
     choice = response["choices"][0]
     if choice["finish_reason"] != "stop" or choice["message"].get("refusal"):
         return None
     result = parse(json.loads(choice["message"]["content"]), community)
-    return dict(result, video=True) if result and title else result
+    if not result:
+        return None
+    return dict(result, **({"video": True} if title else {}), **({"pictures": True} if images else {}))

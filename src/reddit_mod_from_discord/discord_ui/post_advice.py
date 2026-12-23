@@ -15,7 +15,7 @@ from .post_rules import ACCOUNT_SCOPE, clean, current_rules, focus, panels, part
 from .mail_advice import BAD, MASK, MODEL, ModelUnavailable, request
 from .queue_guidance import busy, hold_warning, RULES, disputed, reasons, matches_notice
 from .outage import advice as outage_advice
-from .post_decision import decide, settle
+from .post_decision import TEXT_ONLY, decide, settle
 from .stream_promo import is_channel_ad
 
 log = logging.getLogger(__name__)
@@ -290,7 +290,7 @@ def choose(facts, plan, answers):
                   "A single gameplay question belongs in the Questions Thread. A detailed bug report can stay."),
             "10":"Look for the crafting steps in the image and the author’s comments before removing.",
             "11":"Check for a tool release or AI creation before applying Rule 11. A report alone doesn’t establish either.",
-        }.get(plan["rule"],"Check the media before deciding. I could only read the text.")
+        }.get(plan["rule"],TEXT_ONLY)
         if plan["action"]=="review" and scores["supported"]>=.85:
             caution=plan["why"]
     elif facts["incomplete"]:
@@ -1213,10 +1213,10 @@ def missing_review(p, runtime):
     old_text_media = (p.held_by and not p.link_url and not p.num_reports and p.advice
                       and not p.advice.get("recommendation") and not p.advice.get("quote")
                       and p.advice.get("checked_references") != 2
-                      and (p.advice.get("why")=="Check the media before deciding. I could only read the text."
+                      and (p.advice.get("why")==TEXT_ONLY
                            or (p.advice.get("text_checked") and p.advice.get("rule")=="3b")))
     old_tone_media = (p.advice and not p.advice.get("checked_tone")
-                      and p.advice.get("why")=="Check the media before deciding. I could only read the text."
+                      and p.advice.get("why")==TEXT_ONLY
                       and any("possible flaming" in t.lower() for t in p.advice.get("triggers",[])))
     retry = p.advice and p.advice.get("retry_at", float("inf")) <= time.time()
     deferred = p.advice and p.advice.get("deferred_day", float("inf")) < int(time.time() // 86400)
