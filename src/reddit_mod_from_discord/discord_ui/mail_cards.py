@@ -14,7 +14,7 @@ import discord
 from .. import mail_metrics
 from ..acting import acting_discord_user
 from . import mail_topics as topics, mail_sources, mail_history
-from .mail_plan import same_versions, Plan, eligible_item, plan_for, moderator_application
+from .mail_plan import same_versions, Plan, eligible_item, plain_thanks, plan_for, moderator_application
 from .mail_advice import recommend, question_plan, question_link
 from .mail_tools import TEMPLATES, quick_replies, repeat_card, repeat_key
 from .mail import PRIVATE_SIGNAL, saved_text, Reply, add_history, conversation_pages, full_thread, plain, resolve
@@ -1340,6 +1340,7 @@ class MailCards:
                 hasattr(runtime.reddit, "inbox")) or channel.permissions_for(guild.default_role).view_channel:
             logger.warning("Mail cards need a private channel and linked moderators")
             return False
+        closing = None
         async with self.lock:
             old = await self.bot.store.mail_card(runtime.setup_id, cid)
             if not old or (old["event"] != event and source > old["source"]):
@@ -1356,8 +1357,10 @@ class MailCards:
                 if not content:
                     return False
                 data, view, revision, draft, decision = content
+                thanked=(old and old["answered"] and not incoming.get("duplicate_of") and incoming.get("thread")
+                         and await self.close_thanks(runtime,guild,cid,event,incoming["thread"]))
                 if isinstance(channel,discord.TextChannel) and not incoming.get("duplicate_of") and "thread" in incoming:
-                    card=await topics.render(self.bot.store,runtime.setup_id,cid,channel,incoming["thread"],data,view,bump=bool(old and not recent),mirror=topics.mirroring(self.bot))
+                    card=await topics.render(self.bot.store,runtime.setup_id,cid,channel,incoming["thread"],data,view,bump=bool(old and not recent and not thanked),mirror=topics.mirroring(self.bot))
                 elif card:
                     try:
                         await card.edit(embeds=[data], view=view, allowed_mentions=discord.AllowedMentions.none())
@@ -1382,7 +1385,28 @@ class MailCards:
                                              allowed_mentions=discord.AllowedMentions.none())
                     except discord.HTTPException:
                         logger.warning("Could not link previous inbox card")
+                if thanked:
+                    closing=incoming["thread"]
+        if closing:
+            await self.answered(runtime,guild,cid,event,"Closed",thread=dict(closing,archived=True))
         return True
+
+    async def close_thanks(self,runtime,guild,cid,event,thread):
+        """Archive a conversation that ended with a plain thank you, so nobody has to press Close."""
+        if (not plain_thanks(thread) or thread.get("lastMemberId")!=event or not thread.get("canReply")
+                or thread.get("archived")):
+            return False
+        token=acting_discord_user.set(acting_discord_user.get() or guild.owner_id)
+        try:
+            result=await runtime.reddit.resolve_mail(cid,thread["revision"],close=True,body=None,post=None)
+            if result.get("closed"):
+                logger.info("Closed a modmail that ended with thanks (%s)",cid)
+            return bool(result.get("closed"))
+        except Exception as exc:
+            logger.warning("Could not close a finished modmail (%s)",type(exc).__name__)
+            return False
+        finally:
+            acting_discord_user.reset(token)
 
     async def answered(self, runtime, guild, cid, previous_event, label="Replied", *, thread=None, body=None):
         if not guild or not previous_event:

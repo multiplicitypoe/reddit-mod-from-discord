@@ -408,6 +408,28 @@ def unban_ack(thread):
     return bool(re.match(r"(?i)^(?:(?:okay|ok|awesome|great|hey)[!,. ]+)?(?:thank(?:s| you)|cheers|(?:i )?appreciate (?:it|that))\b",text))
 
 
+THANKS=re.compile(r"(?i)\b(?:thanks?|thank you|thx|thnx|ty|tysm|tyvm|tyty|cheers|appreciate(?:d| it| that| you| the)|much appreciated|gracias|obrigad[oa]|danke|merci)\b")
+OPEN_ISSUE=re.compile(
+    r"(?i)[?？]|https?://|\b(?:but|except|however|why|what|when|how|could|would|can|unable|again|another|also|request|"
+    r"review|appeal|please|pls|issue|help|problem|disagree|mistake|wrong|remove\w*|delet\w*|ban(?:ned|s)?|unban\w*|"
+    r"cannot|can['’]?t|won['’]?t|didn['’]?t|still|need|want|nothing|no thanks|sarcas\w*|joke|useless|pathetic|power|censor\w*)\b")
+
+
+def plain_thanks(thread):
+    """The member only thanked us for our last reply. Nothing is left to answer."""
+    if thread.get("privateUpdate"):
+        return False
+    messages=thread.get("messages") or []
+    index=next((i for i in reversed(range(len(messages))) if messages[i]["mod"]),-1)
+    later=messages[index+1:]
+    # A question from us makes even a polite answer worth reading.
+    if index<0 or not 0<len(later)<=3 or re.search(r"[?？]",re.sub(r"https?://\S+","",messages[index]["text"])):
+        return False
+    text=" ".join(m["text"].strip() for m in later)
+    rest=re.sub(r"(?i)\b(?:for|with) (?:(?:the|your|all|all the|all your|clarifying|explaining) )?(?:quick )?(?:help|review|reviewing)\b","",text)
+    return 0<len(text)<=200 and bool(THANKS.search(text)) and not OPEN_ISSUE.search(rest)
+
+
 def clear_outcome(thread):
     if not thread.get("canReply"):
         return None
