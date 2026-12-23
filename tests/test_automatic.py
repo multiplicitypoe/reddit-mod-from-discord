@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from reddit_mod_from_discord.acting import acting_discord_user
 from reddit_mod_from_discord.devvit_client import DevvitRedditService
-from reddit_mod_from_discord.discord_ui import question_moves
+from reddit_mod_from_discord.discord_ui import automatic
 from reddit_mod_from_discord.models import ReportViewPayload
 from reddit_mod_from_discord.removal_reasons import RemovalReason, RemovalReasonSet
 
@@ -30,17 +30,19 @@ def post(**changes):
 def setup(**calls):
     settings = SimpleNamespace(devvit_removal_messages=True)
     rules = RemovalReasonSet("toolbox_wiki", "Hi", "Bye", [
-        RemovalReason("8a", "Questions", f"Try the [Questions Thread]({LINK}).", True, False)])
+        RemovalReason("8a", "Price check and short questions go in sticky", f"Try the [Questions Thread]({LINK}).", True, False),
+        RemovalReason("4", "Content must feature Path of Exile", "It has to be about the game.", True, False),
+        RemovalReason("1d", "Path of Exile account issues", "GGG support can help.", True, False)])
     reddit = SimpleNamespace(settings=settings, review_state=AsyncMock(return_value=dict(removed_by_category="automod_filtered")), fetch_removal_reasons=AsyncMock(return_value=rules),
-                             send_removal_message=AsyncMock(**calls))
+                             approve_item=AsyncMock(), send_removal_message=AsyncMock(**calls))
     store = SimpleNamespace(claim_notice=AsyncMock(return_value=True), mark_handled=AsyncMock(), release_notice=AsyncMock())
-    question_moves._failed.clear()
+    automatic._failed.clear()
     return SimpleNamespace(reddit=reddit, settings=settings, setup_id="pathofexile2"), store
 
 
 def test_moves_an_obvious_question_without_a_card():
     runtime, store = setup()
-    assert asyncio.run(question_moves.move(post(), runtime, store, actor=7))
+    assert asyncio.run(automatic.handle(post(), runtime, store, actor=7))
     sent = runtime.reddit.send_removal_message.await_args.kwargs
     assert "#question-t3_bow)" in sent["message_body"]
     store.mark_handled.assert_awaited_once_with("t3_bow", "pathofexile2")
@@ -54,7 +56,7 @@ def test_a_move_names_a_moderator_that_the_app_accepts():
     service.fetch_removal_reasons = runtime.reddit.fetch_removal_reasons
     service._call_once = AsyncMock(return_value={})
     runtime.reddit = service
-    assert asyncio.run(question_moves.move(post(), runtime, store, actor=7))
+    assert asyncio.run(automatic.handle(post(), runtime, store, actor=7))
     calls = [call.args for call in service._call_once.await_args_list]
     assert [op for op, _ in calls] == ["remove", "reply"]
     assert all(args["actingMod"] == "quiver_mod" for _, args in calls)
@@ -64,13 +66,13 @@ def test_a_move_names_a_moderator_that_the_app_accepts():
 def test_a_long_post_about_their_own_lag_still_moves():
     runtime, store = setup()
     lag = post(snippet="It lags when I shoot. " * 40, advice=dict(ADVICE, triggers=["AutoModerator · [Warning] Network issues"]))
-    assert asyncio.run(question_moves.move(lag, runtime, store, actor=7))
+    assert asyncio.run(automatic.handle(lag, runtime, store, actor=7))
 
 
 def test_a_video_question_isnt_promised_a_copy():
     runtime, store = setup()
     clip = post(link_url="https://v.redd.it/quiver", snippet="The bow stutters when I shoot.")
-    assert asyncio.run(question_moves.move(clip, runtime, store, actor=7))
+    assert asyncio.run(automatic.handle(clip, runtime, store, actor=7))
     body = runtime.reddit.send_removal_message.await_args.kwargs["message_body"]
     assert "link your video" in body and "copy yours" not in body
 
@@ -78,14 +80,14 @@ def test_a_video_question_isnt_promised_a_copy():
 def test_doesnt_move_it_twice_while_reddit_still_shows_it_as_held():
     runtime, store = setup()
     store.claim_notice.return_value = False
-    assert asyncio.run(question_moves.move(post(), runtime, store, actor=7))
+    assert asyncio.run(automatic.handle(post(), runtime, store, actor=7))
     runtime.reddit.send_removal_message.assert_not_awaited()
 
 
 def test_a_failed_move_gets_a_card():
     runtime, store = setup(side_effect=RuntimeError("Reddit is down"))
-    assert not asyncio.run(question_moves.move(post(), runtime, store, actor=7))
-    assert not asyncio.run(question_moves.move(post(), runtime, store, actor=7))
+    assert not asyncio.run(automatic.handle(post(), runtime, store, actor=7))
+    assert not asyncio.run(automatic.handle(post(), runtime, store, actor=7))
     runtime.reddit.send_removal_message.assert_awaited_once()
     store.release_notice.assert_awaited_once_with("pathofexile2", "t3_bow")
 
@@ -106,5 +108,48 @@ def test_a_failed_move_gets_a_card():
 ])
 def test_leaves_anything_less_clear_for_a_moderator(changes):
     runtime, store = setup()
-    assert not asyncio.run(question_moves.move(post(**changes), runtime, store, actor=7))
+    assert not asyncio.run(automatic.handle(post(**changes), runtime, store, actor=7))
     runtime.reddit.send_removal_message.assert_not_awaited()
+
+
+FINE = dict(action="review", recommendation="approve", rule=None, direct=True, agreed=True, why="A screenshot of a bow.")
+
+
+def test_approves_a_held_post_when_both_reads_find_nothing():
+    runtime, store = setup()
+    assert asyncio.run(automatic.handle(post(title="My bow has a name now", advice=FINE), runtime, store, actor=7))
+    runtime.reddit.approve_item.assert_awaited_once_with("t3_bow")
+    runtime.reddit.send_removal_message.assert_not_awaited()
+    store.mark_handled.assert_awaited_once()
+
+
+def test_leaves_a_post_that_somebody_decided_meanwhile():
+    runtime, store = setup()
+    runtime.reddit.review_state.return_value = dict(removed_by_category="moderator")
+    assert not asyncio.run(automatic.handle(post(advice=FINE), runtime, store, actor=7))
+    runtime.reddit.approve_item.assert_not_awaited()
+
+
+@pytest.mark.parametrize("changes", [
+    dict(advice=dict(FINE, agreed=False)),
+    dict(advice=dict(FINE, triggers=["AutoModerator · [Blocklist] Clickbait"])),
+    dict(title="Can you do something about the EU servers?", advice=FINE),
+    dict(title="A mod that shows the whole map", advice=FINE),
+    dict(num_reports=1, user_reports=["This is spam"], advice=FINE),
+    dict(removed_by_category=None, action_log=[], advice=FINE),
+    dict(advice=dict(ADVICE, rule="4", variant=None)),
+    dict(advice=dict(ADVICE, rule="1d", variant=None)),
+    dict(advice=dict(ADVICE, rule="3b", variant=None, agreed=True)),
+])
+def test_everything_else_gets_a_card(changes):
+    assert automatic.action(post(**changes)) is None
+
+
+@pytest.mark.parametrize("advice", [
+    dict(ADVICE, rule="4", variant=None, agreed=True),
+    dict(ADVICE, rule="1d", variant=None, triggers=["AutoModerator · [Blocklist] Text (Ban/Account issues)"]),
+])
+def test_removes_a_post_when_two_signs_agree(advice):
+    runtime, store = setup()
+    assert asyncio.run(automatic.handle(post(snippet="Not about bows at all.", advice=advice), runtime, store, actor=7))
+    assert "question" not in runtime.reddit.send_removal_message.await_args.kwargs["message_body"].casefold()

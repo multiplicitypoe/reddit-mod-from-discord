@@ -983,6 +983,22 @@ async def answer_directly(runtime, thread):
         return None
 
 
+async def read_whole(runtime, store, thread, plan):
+    """A fuller read for the conversations where the quick checks have nothing useful to send."""
+    from .mail_read import applies, read
+    key=os.getenv("MAIL_ADVICE_KEY")
+    if not key or runtime.setup_id not in os.getenv("MAIL_ADVICE_SETUPS","").split(",") or not applies(thread,plan):
+        return None
+    try:
+        rules=(await runtime.reddit._call("rules"))["rules"]
+        async with aiohttp.ClientSession(headers={"Authorization":"Bearer "+key},
+                                         timeout=aiohttp.ClientTimeout(total=45)) as session:
+            return await read(session,store,runtime.setup_id,thread,plan,rules)
+    except Exception as exc:
+        logger.warning("Full read unavailable (%s)",type(exc).__name__)
+        return None
+
+
 async def recommend(runtime, store, thread, *, live=False):
     # Form prompts can quote abuse and discuss bans. Keep applications out of
     # the moderation classifier, including follow-ups and replay.
@@ -1001,11 +1017,14 @@ async def recommend(runtime, store, thread, *, live=False):
         if held := await held_post_plan(runtime, store, thread, plan, live=live):
             return held
     from .mail_history import audit
-    if (why:=audit(thread)) and not restricted(thread) and not plan.archive_first:
+    audited=(why:=audit(thread)) and not restricted(thread) and not plan.archive_first
+    if audited:
         if not re.search(r"(?i)overturned|revers|twice|double.count",plan.why):
             plan=replace(plan,why=why)
-        return Plan(plan.why)
-    return addressed(thread, with_options(thread,plan))
+        plan=Plan(plan.why)
+    if whole := await read_whole(runtime, store, thread, plan):
+        return addressed(thread, whole)
+    return plan if audited else addressed(thread, with_options(thread,plan))
 
 
 # Apply the same distinction to an original ban appeal and a return review.

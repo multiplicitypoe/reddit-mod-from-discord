@@ -1516,8 +1516,14 @@ async def enrich(p,runtime,store,get_setups=tuple,*,retry=False,rechecking_autho
                     and re.search(r"(?i)\bruthless\b",f"{facts['title']} {facts['body']} {facts['flair']}")):
                 # Too few people play the mode to send its questions to the thread. Let the direct read tell it from the gem.
                 result.pop("recommendation",None)
-            if (runtime.setup_id in (FIRST_GAME, SECOND_GAME) and not accusation_report(facts) and not disputed(p)
-                    and not (result and (result.get("recommendation") or result["action"]!="review"))):
+            if runtime.setup_id in (FIRST_GAME, SECOND_GAME) and p.held_by and result and result.get("rule")=="4" and result.get("recommendation")=="remove":
+                try:
+                    second=await decide(key,facts,await with_original_media(raw,get_setups()))
+                    result["agreed"]=bool(second and second.get("recommendation")=="remove" and second["rule"]=="4")
+                except Exception as exc:
+                    log.info("Second read unavailable (%s)",type(exc).__name__)
+            if (runtime.setup_id in (FIRST_GAME, SECOND_GAME) and not disputed(p)
+                    and not (result and (result.get("recommendation") or result["action"]!="review" or result.get("variant")))):
                 try:
                     result=settle(await decide(key,facts,await with_original_media(raw,get_setups())),result,facts,held=bool(p.held_by),score=int(raw.get("score") or 0))
                 except Exception as exc:

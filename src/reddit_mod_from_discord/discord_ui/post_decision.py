@@ -45,6 +45,10 @@ Keep a question that needs more:
 Feedback. Criticism of the game stays, even harsh or badly argued. Insults and contempt aimed at people or
 the company don't, such as calling it a horrible company, and neither does bait written to annoy players.
 
+Accusations. Rule 2a is for calling out a specific player, creator or seller for something bad, such as cheating or
+scamming. It needs screenshots or video showing them do it. Complaints about the developers, a type of player or a
+practice in general aren't accusations.
+
 AI. Writing style proves nothing on its own, so don't guess. If most of the reader comments call the post AI
 written, treat it as AI. Rule 11 removes AI posts unless the author explains how they made it. A post that
 says how AI was used and what the author did themselves stays.
@@ -126,6 +130,7 @@ def settle(answer, first, facts, *, held, score=0):
         seen = dict(pictures=True) if answer.get("pictures") else {}
         return dict(action="review", rule=answer["rule"], why=answer["why"], **seen) if gap else first
 
+    first_rule = (first or {}).get("rule")
     if answer.get("unsure"):
         return reason()
     liked = not held and score >= POPULAR and (first or {}).get("rule") in (None, "5")
@@ -135,7 +140,9 @@ def settle(answer, first, facts, *, held, score=0):
             return dict(action="review", recommendation="approve", rule=None, direct=True, why=why)
         return answer
     if answer["recommendation"] == "approve":
-        return answer if held and not facts["reports"] else reason()
+        if held:
+            return reason() if facts["reports"] else dict(answer, agreed=not first_rule)
+        return answer if facts["reports"] and not first_rule else reason()  # reported, and both reads find nothing wrong
     rule = answer["rule"]
     if not held and score >= POPULAR and rule != (first or {}).get("rule"):
         return reason()  # a liked post needs both reads to agree before we suggest removing it
@@ -144,7 +151,7 @@ def settle(answer, first, facts, *, held, score=0):
         reported.add("8a")
     if facts.get("repeat_of"):
         reported.add(facts["repeat_of"])
-    if rule in reported or rule == (first or {}).get("rule"):
+    if rule in reported or re.match(r"\d+", rule)[0] in reported or rule == first_rule:
         return answer
     return reason()
 

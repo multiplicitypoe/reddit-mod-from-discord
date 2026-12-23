@@ -1,0 +1,103 @@
+"""Handles held posts with one clear answer, so that nobody has to press a button for them.
+
+These are the suggestions that moderators agreed with nearly every time: basic questions, fine posts that a filter held,
+more posts about the same outage, posts for the other game and account problems. Everything else gets a card.
+"""
+from __future__ import annotations
+
+import logging
+import re
+
+from reddit_mod_from_discord.acting import acting_discord_user
+from reddit_mod_from_discord.removal_reasons import render_removal_message
+
+from . import post_media
+from .post_advice import FIRST_GAME, SECOND_GAME
+from .queue_guidance import disputed, hold_warning, matching_reason, reasons
+from .report_view import notice_reason
+
+log = logging.getLogger(__name__)
+MAX_CHARS = 750  # a longer question often has a detailed build that a moderator may keep
+MAX_COMMENTS = 2  # AutoModerator's own comment counts
+_failed: set[str] = set()  # these get a card, so that somebody checks them
+
+
+# A moderator wants to see these, whatever the review says.
+CHECK = re.compile(r"(?i)\b(?:evasion|clickbait|title|moderation feedback|referral|accusation|flaming)\b")
+SERVERS = re.compile(r"(?i)\b(?:servers?|realms?|gateways?|log ?in|queues?|disconnect\w*|outage|ddos)\b")
+SELLING = re.compile(r"(?i)\b(?:mods?|cheats?|hacks?|macros?|bots?|scripts?|rmt|real money|discord\.gg|patreon|giveaway|carry|carries)\b")
+
+
+def action(p) -> str | None:
+    """"approve", the rule to remove it under, or None when it needs a card."""
+    advice = p.advice or {}
+    text = f"{p.title or ''} {p.snippet or ''}"
+    if (p.kind != "submission" or p.setup_id not in (FIRST_GAME, SECOND_GAME) or not p.held_by or hold_warning(p)
+            or p.approved or p.handled or p.locked or disputed(p) or reasons(p) or p.num_reports > 0
+            or (p.num_comments or 0) > MAX_COMMENTS or (p.score or 0) > 5 or advice.get("manual_notice")):
+        return None
+    rule, variant, triggers = advice.get("rule"), advice.get("variant"), " ".join(advice.get("triggers", ()))
+    if advice.get("recommendation") == "approve":
+        clear = advice.get("agreed") and not (CHECK.search(triggers) or SERVERS.search(text) or SELLING.search(text))
+        return "approve" if clear else None
+    if advice.get("recommendation") != "remove":
+        return None
+    if rule == "8a" and variant == "short_help" and p.setup_id == SECOND_GAME:
+        return rule if len(text) <= MAX_CHARS or "Network issues" in triggers else None
+    if rule == "7" and variant == "outage" and advice.get("topic"):
+        return rule
+    if rule == "4" and advice.get("agreed") or rule == "1d" and "Account issues" in triggers:
+        return rule
+    return None
+
+
+async def still_held(p, runtime) -> bool:
+    try:
+        return (await runtime.reddit.review_state(p.fullname)).get("removed_by_category") == p.removed_by_category
+    except Exception:
+        return False
+
+
+async def handle(p, runtime, store, *, actor, has_card=False) -> bool:
+    """True once the post is dealt with. Otherwise it needs a card as usual."""
+    what = action(p)
+    if not what or p.fullname in _failed or not runtime.settings.devvit_removal_messages:
+        return False
+    # The app only acts for a moderator, so this counts as the server owner's, like the other automatic actions.
+    token = acting_discord_user.set(actor)
+    claimed = False
+    try:
+        if what == "approve":
+            if not await still_held(p, runtime):
+                return False
+            await runtime.reddit.approve_item(p.fullname)
+            if not has_card:
+                await store.mark_handled(p.fullname, runtime.setup_id)
+            log.info("Approved held post %s", p.fullname)
+            return True
+        rules = await runtime.reddit.fetch_removal_reasons(p.subreddit, kind=p.kind)
+        rule = matching_reason(rules, p.kind, what, p.advice)
+        if rule is None:
+            return False
+        rule = notice_reason(p, runtime.reddit, rules, rule, suggested=True)
+        if what == "8a" and f"#question-{p.fullname})" not in rule.text and not post_media.video(dict(url=p.link_url, body=p.snippet)):
+            return False  # without this link, the question wouldn't be copied
+        body = render_removal_message(rules, rule, kind=p.kind, subreddit_name=p.subreddit,
+                                      title=p.title, url=p.permalink)
+        if not await store.claim_notice(p.setup_id, p.fullname):
+            return not has_card  # Reddit can show a post as held for minutes after we removed it
+        claimed = True
+        await runtime.reddit.send_removal_message(fullname=p.fullname, message_body=body, message_title="",
+                                                  mod_note="", public_as_subreddit=True)
+    except Exception:
+        _failed.add(p.fullname)
+        log.exception("Could not handle %s automatically (%s)", p.fullname, what)
+        if claimed and await still_held(p, runtime):
+            await store.release_notice(p.setup_id, p.fullname)  # so that the card's button can send it
+        return False
+    finally:
+        acting_discord_user.reset(token)
+    if not has_card:
+        await store.mark_handled(p.fullname, runtime.setup_id)
+    log.info("Moved %s to the Questions Thread" if what == "8a" else "Removed held post %s under Rule " + what, p.fullname)
+    return True

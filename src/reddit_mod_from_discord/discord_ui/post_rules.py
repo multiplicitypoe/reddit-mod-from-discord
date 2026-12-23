@@ -75,12 +75,18 @@ def reports_for(p):
     return sorted({clean(r, 280) for r in reasons(p)})
 
 
+def label_key(text):
+    """Reports carry a count, and some still use a rule's earlier spelling."""
+    text = re.sub(r"\s+x\d+$", "", text.casefold().strip()).replace("do not offer, trade", "do not trade")
+    return re.sub(r"[^a-z0-9]+", "", text)
+
+
 def report_rules(reports, rules):
-    """Map exact public labels only. A custom report stays an allegation."""
+    """Map the public labels only. A custom report stays an allegation."""
     if not isinstance(rules, dict):
         return {}
     return {label: number for number, rule in rules.get("public", {}).items()
-            for label in reports if label.casefold() == rule["title"].casefold()}
+            for label in reports if label_key(label) == label_key(rule["title"])}
 
 
 ACCOUNT_SCOPE = (

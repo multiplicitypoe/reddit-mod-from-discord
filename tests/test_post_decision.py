@@ -45,19 +45,20 @@ def test_a_removal_needs_a_second_sign():
     assert "recommendation" not in d.settle(low, None, facts(["low effort"], {"low effort": "5"}), held=False)
 
 
-def test_approval_is_only_for_an_unreported_hold():
+def test_a_held_post_with_reports_needs_a_moderator():
     answer = d.parse(plan(click="approve", rule="none", why="A screenshot of a statue."), "pathofexile2")
     lead = dict(action="review", rule=None, why="Check the media.")
-    assert d.settle(answer, lead, facts(), held=True) is answer
+    assert d.settle(answer, lead, facts(), held=True) == dict(answer, agreed=True)
     assert d.settle(answer, lead, facts(["spam"]), held=True) is lead
     assert d.settle(answer, lead, facts(), held=False) is lead
 
 
-def test_a_popular_post_can_be_approved_despite_reports():
+def test_a_report_settles_when_both_reads_find_nothing():
     answer = d.parse(plan(click="approve", rule="none", why="A clip of an ascendancy fight."), "pathofexile2")
     lead = dict(action="review", rule=None, why="Check the media.")
     assert d.settle(answer, lead, facts(["clickbait"]), held=False, score=1004) is answer
-    assert d.settle(answer, lead, facts(["clickbait"]), held=False, score=20) is lead
+    assert d.settle(answer, lead, facts(["clickbait"]), held=False, score=20) is answer
+    assert d.settle(answer, dict(lead, rule="5"), facts(["clickbait"]), held=False, score=20)["rule"] == "5"
     assert d.settle(answer, dict(lead, rule="2a"), facts(["scam"]), held=False, score=1004)["rule"] == "2a"
     joke = d.parse(plan(rule="5", why="A quick joke."), "pathofexile2")
     kept = d.settle(joke, dict(lead, rule="5"), facts(["low effort"]), held=False, score=1092)
