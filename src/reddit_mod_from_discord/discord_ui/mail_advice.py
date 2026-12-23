@@ -197,7 +197,7 @@ def evidence(thread, rules, *, post_text=None):
         rules=[*rules,dict(short_name="Network support",description=(
             "Standalone personal network troubleshooting posts go to GGG support. "
             "Players can ask each other in the pinned Questions Thread. Don't restore a personal troubleshooting post."))]
-    if review or (prior and prior.close) or (not thread.get("sources") and len(items)==1 and not items[0]["different_author"]
+    if thread.get("own_post") or review or (prior and prior.close) or (not thread.get("sources") and len(items)==1 and not items[0]["different_author"]
             and items[0]["status"]=="removed" and items[0]["filter"]):
         allowed.append("uphold")
     # Preserve the original request and most recent team decision even when the
@@ -216,7 +216,13 @@ def evidence(thread, rules, *, post_text=None):
                 break
             keep.add(i)
         messages=[messages[i] for i in sorted(keep)]
-    return dict(community=thread.get("community",""),today=datetime.now(timezone.utc).date().isoformat(),allowed=allowed,first_reply=first_reply(thread),direct_request=direct_request(thread),
+    extra = {}
+    if own := thread.get("own_post"):
+        extra["their_removed_post"] = {k: clean(v, 3500) if isinstance(v, str) else v for k, v in own.items() if k != "id" and v is not None}
+    if other := thread.get("compared"):
+        extra["compared_post"] = dict({k: clean(v, 900) for k, v in other.items() if k != "id"},
+                                      same_rule_today=bool((own or {}).get("rule")))
+    return dict(**extra,community=thread.get("community",""),today=datetime.now(timezone.utc).date().isoformat(),allowed=allowed,first_reply=first_reply(thread),direct_request=direct_request(thread),
                 subject=clean(thread["subject"],200),items=items,
                 disputed_post=next((i+1 for i,x in enumerate(thread.get("context",[])) if x is focus and x.get("cited_by_mod")),None),
                 shared_sections=[clean(x) for x in shared_sections(thread)],
@@ -362,6 +368,15 @@ a question or seeking review, use answer and an optional brief acknowledgment.""
         prompt += """
 Reddit confirmed an attachment. The image field describes what was seen. Use it to assess the
 post. Don't ask for the attachment, call it missing, or ask anyone to identify what it shows."""
+    if facts.get("their_removed_post"):
+        prompt += """
+their_removed_post is the post they mean, found from our removal of it. Never ask which post it is.
+Judge whether the rule in its notice fits its text. If it does, tell the member in plain words what the
+rule covers, why it applies to theirs, and where that issue should go. compared_post is one they hold up
+as treated differently. The reply gives its month and year, nothing about how old that is. When same_rule_today
+is true, add that a post like it would be removed today too. Don't call it a different case, guess why it
+stayed up, mention its status or claim anyone reviewed it. This settles the comparison, so don't leave it for a mod.
+Be kind about their situation in a few words."""
     if facts.get("copy_verified"):
         prompt += """
 The team already copied this question into the Questions Thread. A local link is available.
@@ -847,6 +862,8 @@ def choose(thread, proposal, checks, *, copied=None):
     if action=="review" and checks["grounded"]>=.7 and (not reply or checks["reply"]<.7):
         return Plan(why)
     if checks["grounded"] < .7 or (reply and checks["reply"] < .7):
+        if thread.get("own_post"):
+            return own_post_plan(thread)
         if target:
             return inspect_removal(thread)
         if approval_check is not None and linked_approval(thread):
@@ -1278,6 +1295,12 @@ def asked_before_redirect(thread,item):
             and not re.search(r"(?i)\b(?:ban(?:ned)?|harassment|spam|rule|appeal|also|another|comments?|disagree|instead|repost|unfair|dispute)\b",text))
 
 
+def own_post_plan(thread):
+    own = thread["own_post"]
+    rule = f" under Rule {own['rule']}" if own.get("rule") else ""
+    return Plan(f"They mean the post linked below. We removed it{rule}{', ' + own['when'] if own.get('when') else ''}. I’d explain that removal.")
+
+
 async def _suggest(runtime, store, thread, *, live):
     if known:=clear_outcome(thread):
         return known
@@ -1344,4 +1367,6 @@ async def _suggest(runtime, store, thread, *, live):
             return result
     except Exception as exc:
         logger.warning("Inbox suggestion unavailable (%s)",type(exc).__name__)
+        if thread.get("own_post"):
+            return own_post_plan(thread)
         return plan_for(thread)

@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import re
+from datetime import datetime, timezone
 
-from .mail import add_history
+from .mail import _NOTICE, _minutes, add_history
 from .mail_history import gather_history
 from .mail_plan import moderator_application, restricted, review_focus
 
@@ -27,6 +28,60 @@ def references(thread, community):
             if ref not in known:
                 known.add(ref)
                 yield ref, message["mod"]
+
+
+REMOVED = re.compile(r"(?i)\b(?:remov\w*|delet\w*|taken? down|took (?:it|my \w+) down|filter\w*|hid(?:den|e)|censor\w*)\b")
+
+
+def linked_elsewhere(thread, community):
+    """A post they compare theirs with, on a community we also run."""
+    for message in reversed(thread.get("messages", [])):
+        if not message["mod"]:
+            for match in LINK.finditer(message["text"]):
+                if match["sub"] and match["post"] and not match["comment"] and match["sub"].casefold() != community.casefold():
+                    return match["sub"].casefold(), "t3_" + match["post"].lower()
+            return None
+
+
+async def background(runtime, store, thread, partners=lambda: ()):
+    """Which removal they mean, when they didn't link it. Reading only, it never adds something to act on."""
+    community = runtime.settings.reddit_subreddit
+    last = next((m for m in reversed(thread.get("messages", [])) if not m["mod"]), None)
+    if (not last or not thread.get("canReply") or thread.get("appealInfo") or restricted(thread) or moderator_application(thread)
+            or thread.get("context") or any(not x.get("differentAuthor") for x in thread.get("sources", []))):
+        return
+    text = LINK.sub("", (thread.get("subject") or "") + " " + last["text"])
+    if not (re.search(r"(?i)\b(?:my|mine|the|own) ?(?:own )?(?:post|thread)?\b", text) and re.search(r"(?i)\b(?:posts?|thread|mine)\b", text)
+            and REMOVED.search(text)):
+        return
+    try:
+        wrote = datetime.fromisoformat(last["date"].replace("Z", "+00:00"))
+        async with asyncio.timeout(8):
+            post = await store.removed_post(runtime.setup_id, thread["member"], wrote.timestamp())
+            if not post:
+                return
+            state = await runtime.reddit.review_state(post["fullname"])
+            if state.get("author", "").casefold() != thread["member"].casefold() or not state.get("removed"):
+                return
+    except Exception:
+        return
+    notice = next((m for line in reversed(post["action_log"]) if (m := _NOTICE.fullmatch(line))), None)
+    own = dict(id=post["fullname"], title=state.get("title") or post["title"], text=(state.get("body") or post["snippet"])[:3500],
+               score=post.get("score"), comments=post.get("num_comments"), rule=notice and notice[2], why=(post.get("advice") or {}).get("why"))
+    if notice:
+        gap = wrote - datetime.strptime(notice[1], "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc)
+        own["when"] = f"{_minutes(round(gap.total_seconds() / 60))} before they wrote"
+    thread["own_post"] = own
+    if other := linked_elsewhere(thread, community):
+        partner = next((r for r in partners() if r.settings.reddit_subreddit.casefold() == other[0]), None)
+        try:
+            async with asyncio.timeout(6):
+                item = await partner.reddit.review_state(other[1])
+            made = datetime.fromtimestamp(float(item["created_utc"]), timezone.utc)
+            thread["compared"] = dict(id=other[1], title=item.get("title"), community=other[0], posted=made.strftime("%B %Y"),
+                                      status="removed" if item.get("removed") else "up", text=(item.get("body") or "")[:900])
+        except Exception:
+            return
 
 
 async def gather(runtime, store, thread, related=()):

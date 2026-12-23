@@ -479,6 +479,18 @@ class BotStore:
             return [(f"https://discord.com/channels/{r['guild_id']}/{r['channel_id']}/{r['message_id']}",
                      json.loads(r["payload_json"])) for r in await cursor.fetchall()]
 
+    async def removed_post(self, setup_id, author, before, days=3):
+        """The latest post by this member that a moderator removed shortly before they wrote."""
+        async with self._require_conn().execute(
+            """SELECT payload_json FROM alert_views WHERE json_extract(payload_json,'$.setup_id')=?
+               AND json_extract(payload_json,'$.author')=? COLLATE NOCASE AND json_extract(payload_json,'$.kind')='submission'
+               AND json_extract(payload_json,'$.handled')=1 AND json_extract(payload_json,'$.removed')=1
+               AND created_at BETWEEN ? AND ? ORDER BY json_extract(payload_json,'$.created_utc') DESC LIMIT 1""",
+            (setup_id, author, before - days * 86400, before),
+        ) as cursor:
+            row = await cursor.fetchone()
+            return json.loads(row["payload_json"]) if row else None
+
     async def note_post_action(self, setup_id, fullname, person, action):
         """Credit a moderator on the post's card for something done elsewhere in Discord."""
         _, message_id, _ = await self.get_alert_message(fullname, setup_id)

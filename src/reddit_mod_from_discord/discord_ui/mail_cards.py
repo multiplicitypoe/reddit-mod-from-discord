@@ -131,6 +131,13 @@ def inbox_embed(sub, thread, created, plan=None):
         recent = ["{} {}".format("Banned" if x["action"]=="banuser" else "Unbanned",x["date"])
                   for x in account.get("history",[])[:4]]
         data.add_field(name="Appeal context",value=" · ".join(details)+("\nRecent log • "+" · ".join(recent) if recent else ""),inline=False)
+    if own := thread.get("own_post"):
+        rule = f" under Rule {own['rule']}" if own.get("rule") else ""
+        data.add_field(name="Their removed post",value=f"[{excerpt(own['title'],115)}](https://redd.it/{own['id'][3:]})\nRemoved{rule}"
+                       + (f", {own['when']}" if own.get("when") else ""),inline=False)
+    if other := thread.get("compared"):
+        data.add_field(name="They compare it with",value=f"[{excerpt(other['title'],115)}](https://redd.it/{other['id'][3:]})\n"
+                       f"r/{other['community']} · {other['posted']} · {other['status']}",inline=False)
     for ref in ([] if "prior" in thread or resolved_appeal else thread.get("sources", [])):
         comment = ref["id"].startswith("t1_")
         url = "https://www.reddit.com"+ref["path"] if comment else "https://redd.it/"+ref["id"][3:]
@@ -1076,6 +1083,7 @@ class MailCards:
                             related.append(other)
                 thread["community"]=cfg.reddit_subreddit
                 await mail_sources.gather(runtime,self.bot.store,thread,related)
+                await mail_sources.background(runtime,self.bot.store,thread,lambda:self.bot._get_runtimes_for_guild(guild.id))
             plan = plan_for(thread,just_approved=approved) if approved else await recommend(runtime,self.bot.store,thread,live=True)
         finally:
             acting_discord_user.reset(token)
