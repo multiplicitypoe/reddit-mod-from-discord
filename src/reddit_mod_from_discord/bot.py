@@ -6,6 +6,7 @@ import os
 import re
 from datetime import datetime, timezone
 import time
+from pathlib import Path
 from dataclasses import dataclass, field
 
 import discord
@@ -26,7 +27,7 @@ from reddit_mod_from_discord.discord_ui.mail import mail_command
 from reddit_mod_from_discord.discord_ui.mail_topics import Inbox
 from reddit_mod_from_discord.discord_ui.mail_cards import Decision, MailCards, MARKER as MAIL_MARKER
 from reddit_mod_from_discord.discord_ui.condense import PreviewButton, PublishDraftButton, condense_command
-from reddit_mod_from_discord.discord_ui.report_view import _spawn, ReportView, deleted_post, report_title, build_report_message, expired_menu, MessageRef, show_reasons
+from reddit_mod_from_discord.discord_ui.report_view import _spawn, ReportView, deleted_post, report_title, build_report_message, expired_menu, MessageRef, notice_form, restore_notice, show_reasons
 from reddit_mod_from_discord.logging_filters import install_discord_reconnect_log_compaction
 from reddit_mod_from_discord.models import ReportViewPayload, ReportedItem
 from reddit_mod_from_discord.permissions import is_allowed_moderator
@@ -152,6 +153,14 @@ class RedditModBot(discord.Client):
         self._startup_done = False
         self._last_view_prune = 0.0
 
+    async def setup_hook(self) -> None:
+        # Before connecting, so a button pressed during a restart always finds its card.
+        await self.store.connect()
+        self._ensure_runtimes()
+        self.add_view(self.mail_cards.view(register=True))
+        self.add_view(Inbox())
+        await self._restore_views()
+
     async def on_ready(self) -> None:
         if self._startup_done:
             logger.info("Reconnected as %s", self.user)
@@ -160,13 +169,8 @@ class RedditModBot(discord.Client):
 
         logger.info("Logged in as %s", self.user)
 
-        await self.store.connect()
         await self._register_commands()
-        self._ensure_runtimes()
         await self._validate_guild_settings()
-        self.add_view(self.mail_cards.view(register=True))
-        self.add_view(Inbox())
-        await self._restore_views()
 
         if self.settings.demo_mode:
             for runtime in self._runtimes.values():
@@ -185,32 +189,58 @@ class RedditModBot(discord.Client):
             runtime.warm_task = asyncio.create_task(self._warm_removal_reasons_loop(runtime))
 
     async def on_interaction(self, interaction: discord.Interaction) -> None:
+        try:
+            # Updates wait until nobody has pressed anything for a few minutes.
+            Path(self.settings.db_path).with_name("last-press").touch()
+        except (AttributeError, OSError):
+            pass
         card = expired_menu(interaction)
         if not card:
             return
-        await interaction.response.defer(thinking=True, ephemeral=True)
-        unavailable = "That menu expired. Check the original card before trying again."
+        notice = notice_form(interaction)
+        # A form's answer goes to the card itself, so anything to say about it is sent separately.
+        await interaction.response.defer(**({} if notice else dict(thinking=True, ephemeral=True)))
+
+        async def say(content):
+            if notice:
+                await interaction.followup.send(content, ephemeral=True)
+            else:
+                await interaction.edit_original_response(content=content)
+
+        unavailable = ("Nothing was sent. Press the button on the card again." if notice else
+                       "That menu expired. Check the original card before trying again.")
         try:
             row = await self.store.get_view(card)
             if not row or row.guild_id != interaction.guild_id or row.channel_id != interaction.channel_id:
-                await interaction.edit_original_response(content=unavailable)
+                await say(unavailable)
                 return
             payload = ReportViewPayload.from_dict(row.payload)
             runtime = self._runtimes.get(payload.setup_id or str(row.guild_id))
             member = interaction.user if isinstance(interaction.user, discord.Member) else None
             if (not runtime or runtime.guild_id != row.guild_id or runtime.settings.discord_mod_channel_id != row.channel_id
                     or not is_allowed_moderator(member, runtime.allowed_role_ids)):
-                await interaction.edit_original_response(content=unavailable)
+                await say(unavailable)
                 return
             if payload.handled:
-                await interaction.edit_original_response(content="This card was already handled. Nothing else was sent.")
+                await say("This card was already handled. Nothing else was sent.")
                 return
             view = ReportView(payload, self.store, runtime.reddit, runtime.allowed_role_ids,
                               demo_mode=self.settings.demo_mode)
-            await show_reasons(interaction, view, MessageRef(card,row.channel_id,row.guild_id), recovered=True)
-        except Exception:
-            logger.warning("Could not reopen a removal reason menu")
-            await interaction.edit_original_response(content=unavailable)
+            ref = MessageRef(card,row.channel_id,row.guild_id)
+            if not notice:
+                await show_reasons(interaction, view, ref, recovered=True)
+                return
+            form = await restore_notice(interaction, view, ref, *notice)
+        except Exception as exc:
+            logger.warning("Could not reopen a removal reason menu (%s)", type(exc).__name__)
+            await say(unavailable)
+            return
+        if not form:
+            await say(unavailable)
+            return
+        logger.info("Sending a notice form that was open during a restart")
+        # Reports its own problems. A failure here can follow a sent notice, so never say nothing was sent.
+        await form.on_submit(interaction)
 
     async def on_message(self, message: discord.Message) -> None:
         """Turn an alert posted by the Devvit app into this bot's own card."""

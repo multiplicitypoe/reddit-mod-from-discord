@@ -742,8 +742,8 @@ class BanModal(discord.ui.Modal, title="Ban User"):
 _open_menus = weakref.WeakValueDictionary()
 
 
-def _menu_id(view, ref: MessageRef) -> str:
-    key = f"reasons:{ref.message_id}:{uuid.uuid4().hex}"
+def _menu_id(view, ref: MessageRef, form: str = "") -> str:
+    key = f"reasons:{ref.message_id}:{uuid.uuid4().hex}" + (f":{form}" if form else "")
     _open_menus[key] = view
     return key
 
@@ -752,7 +752,7 @@ def expired_menu(interaction: discord.Interaction) -> int | None:
     if not interaction.data or interaction.response.is_done():
         return None
     key = interaction.data.get("custom_id")
-    match = re.fullmatch(r"reasons:([0-9]{1,20}):[0-9a-f]{32}", key or "")
+    match = re.fullmatch(r"reasons:([0-9]{1,20}):[0-9a-f]{32}(?::[a-z]+-[0-9a-z]{0,4})?", key or "")
     if not match:
         return None
     view = _open_menus.get(key)
@@ -761,18 +761,49 @@ def expired_menu(interaction: discord.Interaction) -> int | None:
     return int(match[1])
 
 
+def notice_form(interaction):
+    """(form, rule) when a removal notice form is being submitted."""
+    match = re.search(r":(notice|full|addnotice|addfull)-([0-9a-z]{0,4})$", (interaction.data or {}).get("custom_id") or "")
+    return match.groups() if match and interaction.type is discord.InteractionType.modal_submit else None
+
+
+async def restore_notice(interaction, view, ref, form, key) -> "RemovalMessageModal | None":
+    """Rebuild a notice form that was open while the bot restarted, with what the moderator typed."""
+    if view.payload.kind != "submission" or form.startswith("add") != notice_only(view.payload):
+        return None
+    template = None
+    if form.endswith("notice"):
+        reasons = await view.reddit.fetch_removal_reasons(view.payload.subreddit, kind="submission")
+        reason = next((x for x in reasons.applicable_reasons("submission") if x.key == key), None)
+        if not reason or reasons.source != "toolbox_wiki":
+            return None
+        template = (reasons, reason)
+    modal = RemovalMessageModal(view, ref, template=template)
+    known = {x.custom_id for x in modal.children}
+    rows = interaction.data.get("components") or []
+    sent = {x.get("custom_id") for row in rows for x in row.get("components", [])}
+    if not sent or not sent <= known:
+        return None
+    modal._refresh(interaction, rows)
+    return modal
+
+
 class RemovalMessageModal(discord.ui.Modal, title="Removal Message"):
+    # Fixed names, so a form opened before a restart can still be read after it.
     title_text = discord.ui.TextInput(
+        custom_id="notice_title",
         label="Short title (max 50 chars)",
         required=False,
         max_length=50,
     )
     mod_note = discord.ui.TextInput(
+        custom_id="notice_note",
         label="Mod note on removal",
         required=False,
         max_length=250,
     )
     body = discord.ui.TextInput(
+        custom_id="notice_body",
         label="Removal message body",
         style=discord.TextStyle.paragraph,
         required=True,
@@ -788,7 +819,8 @@ class RemovalMessageModal(discord.ui.Modal, title="Removal Message"):
         default_body: str | None = None,
         template=None,
     ) -> None:
-        super().__init__(custom_id=_menu_id(self, message_ref))
+        form = ("add" if notice_only(view.payload) else "") + ("notice" if template else "full")
+        super().__init__(custom_id=_menu_id(self, message_ref, f"{form}-{template[1].key if template else ''}"))
         self._view = view
         self._message_ref = message_ref
         self.template=template
@@ -813,7 +845,8 @@ class RemovalMessageModal(discord.ui.Modal, title="Removal Message"):
     async def on_submit(self, interaction: discord.Interaction) -> None:
         if not await self._view.ensure_mod_from_modal(interaction):
             return
-        await interaction.response.defer()
+        if not interaction.response.is_done():
+            await interaction.response.defer()
         payload=self._view.payload
         body=str(self.body.value or "").strip()
         if not body:

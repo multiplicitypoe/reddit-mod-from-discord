@@ -292,7 +292,7 @@ def test_reason_menu_reopens_after_restart_without_replaying_selection():
         user.roles=[Obj(id=1)]
         response=Obj(defer=AsyncMock(),is_done=lambda:False)
         for control in [picker.select, picker.next_button, modal]:
-            i=Obj(data={"custom_id":control.custom_id},response=response,user=user,guild_id=789,channel_id=456,
+            i=Obj(type=discord.InteractionType.component,data={"custom_id":control.custom_id},response=response,user=user,guild_id=789,channel_id=456,
                   edit_original_response=AsyncMock())
             assert expired_menu(i) is None
             _open_menus.pop(control.custom_id)
@@ -368,7 +368,7 @@ def test_notice_receipt_stale_card_and_duplicate_submit(tmp_path,monkeypatch):
                 if category=="timeout":
                     service.send_removal_message.side_effect=TimeoutError()
                 async def submit():
-                    i=Obj(guild_id=55,channel_id=42,response=AsyncMock(),followup=AsyncMock(),edit_original_response=AsyncMock(),user="mod")
+                    i=Obj(guild_id=55,channel_id=42,response=AsyncMock(is_done=lambda: False),followup=AsyncMock(),edit_original_response=AsyncMock(is_done=lambda: False),user="mod")
                     modal=RemovalMessageModal(view,MessageRef(idx,42,55))
                     modal.body._value="Please read the rules"
                     await modal.on_submit(i)
