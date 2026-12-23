@@ -1,11 +1,13 @@
 import asyncio
 import contextlib
+import io
 import os
 import sys
 import time
 from types import SimpleNamespace as Obj
 
 import pytest
+from PIL import Image
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
@@ -213,6 +215,15 @@ def test_the_same_post_again_counts_as_a_second_sign():
     assert d.settle(answer, lead, dict(facts(), repeat_of="8a"), held=True) is answer
     first["snippet"] = "Something else"
     assert asyncio.run(post_advice.repeated_rule(p, store)) is None
+
+
+def test_a_gif_becomes_a_few_stills():
+    frames = [Image.new("RGB", (40, 30), (shade, 0, 0)) for shade in range(0, 200, 20)]
+    out = io.BytesIO()
+    frames[0].save(out, "GIF", save_all=True, append_images=frames[1:])
+    stills = post_media._frames(out.getvalue())
+    assert len(stills) == 4 and all(s.startswith("data:image/jpeg;base64,") for s in stills)
+    assert post_media.video(dict(url="https://i.redd.it/abc.gif")) == ("gif", "abc")
 
 
 async def value(x):

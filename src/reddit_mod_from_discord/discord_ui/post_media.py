@@ -3,14 +3,17 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import logging
 import re
 
 import aiohttp
+from PIL import Image
 
 log = logging.getLogger(__name__)
 MAX_PICTURES = 4
 MAX_BYTES = 12_000_000
+AS_BROWSER = {"User-Agent": "Mozilla/5.0", "Accept": "image/*"}  # otherwise Reddit can answer with a web page
 STILLS = (0.08, 0.35, 0.62, 0.9)  # how far into the video each one is
 HOSTED = re.compile(r"https://(?:(?:i|preview)\.redd\.it/[\w-]+\.(?:png|jpe?g|webp)(?:\?[^\s#]+)?|i\.imgur\.com/\w+\.(?:png|jpe?g)|i\.ibb\.co/\w+/[\w.-]+\.(?:png|jpe?g|webp))", re.I)
 INLINE = re.compile(r"!\[img\]\((\w+)")
@@ -85,7 +88,7 @@ async def download(urls):
         if url.startswith("data:"):
             return url
         try:
-            async with session.get(url, headers={"User-Agent": "Mozilla/5.0", "Accept": "image/*"}) as reply:
+            async with session.get(url, headers=AS_BROWSER) as reply:
                 kind = reply.content_type
                 if reply.status == 200 and kind in ("image/png", "image/jpeg", "image/webp"):
                     data = await reply.read()
@@ -99,9 +102,24 @@ async def download(urls):
         return [data for data in await asyncio.gather(*(fetch(session, url) for url in urls)) if data]
 
 
-async def _gif_stills(_session, key):
-    stills = await asyncio.gather(*(_still(f"https://i.redd.it/{key}.gif", at) for at in (0, 1, 2, 4)))
-    return [s for s in stills if s]
+def _frames(data):
+    picture = Image.open(io.BytesIO(data))
+    count = getattr(picture, "n_frames", 1)
+    stills = []
+    for index in sorted({int(count * part) for part in STILLS}):
+        picture.seek(index)
+        frame = picture.convert("RGB")
+        frame.thumbnail((960, 960))
+        out = io.BytesIO()
+        frame.save(out, "JPEG", quality=85)
+        stills.append("data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode())
+    return stills
+
+
+async def _gif_stills(session, key):
+    async with session.get(f"https://i.redd.it/{key}.gif", headers=AS_BROWSER) as reply:
+        reply.raise_for_status()
+        return await asyncio.to_thread(_frames, await reply.read())
 
 
 async def load(raw):
