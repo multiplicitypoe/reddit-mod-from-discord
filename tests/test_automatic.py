@@ -153,3 +153,26 @@ def test_removes_a_post_when_two_signs_agree(advice):
     runtime, store = setup()
     assert asyncio.run(automatic.handle(post(snippet="Not about bows at all.", advice=advice), runtime, store, actor=7))
     assert "question" not in runtime.reddit.send_removal_message.await_args.kwargs["message_body"].casefold()
+
+
+CLICKBAIT = dict(FINE, triggers=["AutoModerator · [Blocklist] Clickbait"])
+
+
+def test_a_confident_approval_overrules_automoderator_after_an_hour():
+    held = post(title="MY BOW NEVER GONNA GIVE ME UP", advice=CLICKBAIT)
+    for waited, done in ((3000, False), (3700, True)):
+        runtime, store = setup()
+        assert asyncio.run(automatic.handle(held, runtime, store, actor=7, has_card=True, waited=waited)) is done
+        assert runtime.reddit.approve_item.await_count == done
+
+
+@pytest.mark.parametrize("changes", [
+    dict(advice=dict(CLICKBAIT, agreed=False)),
+    dict(advice=CLICKBAIT, removed_by_category="reddit"),
+    dict(advice=CLICKBAIT, num_reports=1),
+    dict(advice=dict(FINE, triggers=["AutoModerator · [User] Possible ban evasion"])),
+    dict(advice=dict(FINE, triggers=["AutoModerator · [Blocklist] Possible referral post"])),
+    dict(advice=dict(FINE, triggers=["AutoModerator · [Blocklist] Possible moderation feedback"])),
+])
+def test_waiting_never_settles_the_rest(changes):
+    assert automatic.action(post(**(dict(title="My bow has a name now") | changes)), 90000) is None

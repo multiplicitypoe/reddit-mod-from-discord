@@ -22,14 +22,17 @@ MAX_COMMENTS = 2  # AutoModerator's own comment counts
 _failed: set[str] = set()  # these get a card, so that somebody checks them
 
 
-# A moderator wants to see these, whatever the review says.
+# A moderator gets the first look at these, whatever the review says.
 CHECK = re.compile(r"(?i)\b(?:evasion|clickbait|title|moderation feedback|referral|accusation|flaming)\b")
+# Nobody but a moderator decides these, however long they wait.
+MODS_ONLY = re.compile(r"(?i)\b(?:evasion|moderation feedback|referral)\b")
+WAIT_S = 3600  # how long a card waits before a confident approval overrules AutoModerator
 SERVERS = re.compile(r"(?i)\b(?:servers?|realms?|gateways?|log ?in|queues?|disconnect\w*|outage|ddos)\b")
 SELLING = re.compile(r"(?i)\b(?:mods?|cheats?|hacks?|macros?|bots?|scripts?|rmt|real money|discord\.gg|patreon|giveaway|carry|carries)\b")
 
 
-def action(p) -> str | None:
-    """"approve", the rule to remove it under, or None when it needs a card."""
+def action(p, waited: float = 0) -> str | None:
+    """"approve", the rule to remove it under, or None when it needs a card. Its card has been up for `waited` seconds."""
     advice = p.advice or {}
     text = f"{p.title or ''} {p.snippet or ''}"
     if (p.kind != "submission" or p.setup_id not in (FIRST_GAME, SECOND_GAME) or not p.held_by or hold_warning(p)
@@ -38,7 +41,8 @@ def action(p) -> str | None:
         return None
     rule, variant, triggers = advice.get("rule"), advice.get("variant"), " ".join(advice.get("triggers", ()))
     if advice.get("recommendation") == "approve":
-        clear = advice.get("agreed") and not (CHECK.search(triggers) or SERVERS.search(text) or SELLING.search(text))
+        check = MODS_ONLY if waited >= WAIT_S and p.removed_by_category == "automod_filtered" else CHECK
+        clear = advice.get("agreed") and not (check.search(triggers) or SERVERS.search(text) or SELLING.search(text))
         return "approve" if clear else None
     if advice.get("recommendation") != "remove":
         return None
@@ -58,9 +62,9 @@ async def still_held(p, runtime) -> bool:
         return False
 
 
-async def handle(p, runtime, store, *, actor, has_card=False) -> bool:
+async def handle(p, runtime, store, *, actor, has_card=False, waited: float = 0) -> bool:
     """True once the post is dealt with. Otherwise it needs a card as usual."""
-    what = action(p)
+    what = action(p, waited)
     if not what or p.fullname in _failed or not runtime.settings.devvit_removal_messages:
         return False
     # The app only acts for a moderator, so this counts as the server owner's, like the other automatic actions.
@@ -73,7 +77,7 @@ async def handle(p, runtime, store, *, actor, has_card=False) -> bool:
             await runtime.reddit.approve_item(p.fullname)
             if not has_card:
                 await store.mark_handled(p.fullname, runtime.setup_id)
-            log.info("Approved held post %s", p.fullname)
+            log.info("Approved held post %s%s", p.fullname, " after nobody answered its card" if waited >= WAIT_S else "")
             return True
         rules = await runtime.reddit.fetch_removal_reasons(p.subreddit, kind=p.kind)
         rule = matching_reason(rules, p.kind, what, p.advice)

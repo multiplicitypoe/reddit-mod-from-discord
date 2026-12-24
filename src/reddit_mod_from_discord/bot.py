@@ -1071,7 +1071,8 @@ class RedditModBot(discord.Client):
                     payload = ReportViewPayload.from_dict(record.payload)
                     payload.removed_by_category = state.get("removed_by_category")
                     payload.num_reports = max(0, int(state.get("num_reports") or 0))
-                    if await automatic.handle(payload, runtime, self.store, actor=guild.owner_id, has_card=True):
+                    waited = time.time() - discord.utils.snowflake_time(message_id).timestamp()
+                    if await automatic.handle(payload, runtime, self.store, actor=guild.owner_id, has_card=True, waited=waited):
                         continue
                 saved = await self._edit_alert_message(
                     guild, runtime, fullname=fullname, channel_id=channel_id,
