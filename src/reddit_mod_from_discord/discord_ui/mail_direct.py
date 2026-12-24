@@ -34,7 +34,8 @@ How the team answers ask_to_post:
   don't. Readers are skeptical of tools that look AI made or copy existing ones. Those come from Rule 11.
 - Paid plans and sign-ups are fine if the post says what's free and people can see what it's about without an
   account. Uploading the video or pictures to Reddit is the best way to do that. That's Rule 13.
-- Their own content: at most 2 posts a week, and take part in other discussions too. That's Rule 9.
+- Their own content: at most 2 posts a week, and take part in other discussions too. That's Rule 9. If they say they
+  haven't been active here yet, the honest answer is to join some discussions first and post it after that. Say it kindly.
 - It has to be about Path of Exile. Plain surveys, giveaways and looking for players are usually fine.
 - No to real-money trading, account sales, cheats, referral codes and calling out other people.
 - Academic research: the team has answered both ways, so leave reply empty.

@@ -124,7 +124,9 @@ def settle(answer, first, facts, *, held, score=0):
     if not answer:
         return first
     # The first read can't open videos and some pictures, and only said so.
-    gap = not (first or {}).get("why") or (first["why"] == TEXT_ONLY or bool(answer.get("pictures") and post_media.GAP.search(first["why"])))
+    # Describing the picture isn't a reason either.
+    described = (first or {}).get("image_reviewed") and not first.get("rule")
+    gap = not (first or {}).get("why") or described or (first["why"] == TEXT_ONLY or bool(answer.get("pictures") and post_media.GAP.search(first["why"])))
     def reason():
         """What it saw, without a suggested click, unless the first read already gave a real reason."""
         seen = dict(pictures=True) if answer.get("pictures") else {}

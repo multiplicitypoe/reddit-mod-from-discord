@@ -38,6 +38,9 @@ How the team decides:
 - A ban decision that was already explained stands until they_can_ask_again, unless they bring something new. If they
   ask sooner, be kind and brief, and give that date. Don't argue the old comments again.
 - A thread that our bot locked after several removals usually stays locked. If they ask to open it, answer that.
+- Reddit's own filters also hold posts. That says nothing about our rules, so check the post against them yourself.
+- "I don't know why it was removed" is never an answer, to them or to the moderator. Read the post, decide whether it
+  follows the rules, and answer with that: undo if it does, or name the rule and what to change if it doesn't.
 - Trust "known" over everything else. It was worked out from the records.
 - If they ask why something happened, answer the why first. If we were slow, silent or wrong, say sorry once.
 
@@ -68,6 +71,12 @@ CRITERIA = re.compile(
     r"|\b(?:lead|result|end) (?:to|in) (?:a |another )?ban\b|\bget(?:s|ting)? (?:you )?banned\b"
     r"|\b(?:mass[ -])?report(?:s|ed)\b|\b(?:our|the|an?) (?:bot|ai|automod\w*|filters?)\b")
 GENERIC = ("Hey! Is this the post you mean?", "Hey, is this the post you mean?")
+
+
+# Not knowing isn't an answer. The post either follows the rules or it doesn't.
+DEAD_END = re.compile(
+    r"(?i)\b(?:can(?:['’]t|not)|don['’]t|couldn['’]t|unable to) (?:tell|know|say|see|identify|find)\b[^.!?]{0,60}\b(?:why|what|which|reason|trigger\w*|caused?)\b"
+    r"|\bno (?:\w+ )?reason\b|\b(?:isn['’]t|wasn['’]t) (?:a|any) (?:\w+ )?reason\b")
 
 
 def applies(thread, plan):
@@ -142,8 +151,10 @@ async def facts_for(store, setup, thread, plan):
     known = []
     for item in items:
         if item["status"] in ("removed", "filtered", "spam"):
-            if not any(" removed it" in line and " Reddit " not in line for line in item["log"]):
-                known.append(f"“{item['text'][:90]}” is down now, and no reason was kept. Tell the moderator that.")
+            if item["log"] and " Reddit removed it" in item["log"][-1]:
+                known.append(f"Reddit’s own filter is holding “{item['text'][:90]}”. Nobody on the team has decided on it yet.")
+    if checked := thread.get("checked_post"):
+        known.append(f"We just checked it against our rules. It breaks Rule {checked['rule']}, so it stays down: {checked['why']}")
     window = next((review_window(m) for m in reversed(thread["messages"]) if m["mod"]), None)
     ban = {k: v for k, v in (thread.get("appealInfo") or {}).items() if k in ("banned", "permanent", "until", "date")}
     messages = thread["messages"]
@@ -166,7 +177,7 @@ def build(thread, plan, answer):
     if answer["outcome"] == "close":
         return Plan(why, archive_first=True)
     bad = (not reply or len(reply) > 800 or re.search(r"https?:|www\.|[<>@\[\]]", reply) or PRIVATE_SIGNAL.search(reply)
-           or DEFER.search(reply) or CRITERIA.search(reply))
+           or DEFER.search(reply) or CRITERIA.search(reply) or DEAD_END.search(reply))
     if bad:
         return Plan(why + link)
     if answer["outcome"] == "undo":

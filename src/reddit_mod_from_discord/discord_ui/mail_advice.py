@@ -983,6 +983,18 @@ async def answer_directly(runtime, thread):
         return None
 
 
+async def reddit_held(runtime, store, thread, *, live):
+    if not os.getenv("MAIL_ADVICE_KEY") or runtime.setup_id not in os.getenv("MAIL_ADVICE_SETUPS","").split(","):
+        return None
+    from .reddit_hold import answer
+    try:
+        async with asyncio.timeout(40):
+            return await answer(runtime,store,thread,live=live)
+    except Exception as exc:
+        logger.warning("Could not check a post that Reddit holds (%s)",type(exc).__name__)
+        return None
+
+
 async def read_whole(runtime, store, thread, plan):
     """A fuller read for the conversations where the quick checks have nothing useful to send."""
     from .mail_read import applies, read
@@ -1010,7 +1022,11 @@ async def recommend(runtime, store, thread, *, live=False):
         return Plan("I’d close this copy without replying. The whole continuation is in the post "
                     f"they linked in [their original request]({original}). Reply once there.",
                     archive_first=True)
+    if held := await reddit_held(runtime,store,thread,live=live):
+        return addressed(thread,held)
     plan=await _suggest(runtime,store,thread,live=live)
+    if thread.get("checked_post"):
+        plan=Plan(plan.why)  # the rules decided, so a set answer about filters no longer fits
     if not (plan.draft or plan.post or plan.archive_first):
         plan=await answer_directly(runtime,thread) or plan
     if not (plan.keep_removed or plan.archive_first or plan.post):

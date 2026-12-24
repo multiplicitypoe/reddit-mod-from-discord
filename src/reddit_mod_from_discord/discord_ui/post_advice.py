@@ -1375,6 +1375,7 @@ async def enrich(p,runtime,store,get_setups=tuple,*,retry=False,rechecking_autho
         return
     key=os.getenv("MAIL_ADVICE_KEY")
     labels=triggers(p.action_log)
+    earlier=p.advice or {}
     p.advice={"action":"review","rule":None,"why":"","checked":True}
     unknown_count=False
     filter_only=False
@@ -1552,6 +1553,12 @@ async def enrich(p,runtime,store,get_setups=tuple,*,retry=False,rechecking_autho
             unavailable(stage or "The review was interrupted before a recommendation was ready.")
         log.warning("Post review unavailable (%s)",type(exc).__name__)
     finally:
+        if p.advice and not (p.advice.get("why") or p.advice.get("rule") or p.advice.get("recommendation") or p.advice.get("retry_at")):
+            # The post or its reports changed while we were reading, so nothing was decided. Try again soon.
+            tries = earlier.get("tries", 0) + 1
+            p.advice["tries"] = tries
+            if tries <= 5:
+                p.advice["retry_at"] = time.time() + 120 * tries
         if p.advice:
             if creation_report(reasons(p)) or (p.advice.get("rule")=="11" and reasons(p)):
                 p.advice.update(creation_checked=True, author_rechecked=rechecking_author)
