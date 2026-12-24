@@ -119,7 +119,7 @@ def test_the_first_outage_post_is_kept_and_later_ones_point_at_it():
 
 def test_new_reports_reopen_the_review_of_an_approved_post(monkeypatch):
     monkeypatch.setattr(post_advice, "eligible", lambda *_: True)
-    p = Obj(advice=None, approved=True, num_reports=0, removed=False, held_by=None, action_log=[], title="t", snippet="", link_url=None)
+    p = Obj(kind="submission", handled=False, user_reports=[], mod_reports=[], score=0, num_comments=0, advice=None, approved=True, num_reports=0, removed=False, held_by=None, action_log=[], title="t", snippet="", link_url=None)
     assert not post_advice.missing_review(p, Obj(setup_id="pathofexile"))
     p.num_reports = 3
     assert post_advice.missing_review(p, Obj(setup_id="pathofexile"))
@@ -233,7 +233,7 @@ async def value(x):
 
 def test_an_open_card_that_missed_its_media_is_read_once_more(monkeypatch):
     monkeypatch.setattr(post_advice, "eligible", lambda *_: True)
-    p = Obj(advice=dict(action="review", rule=None, why=d.TEXT_ONLY, checked_help=True, checked_references=2, triggers=[]), approved=False,
+    p = Obj(kind="submission", handled=False, score=0, num_comments=0, advice=dict(action="review", rule=None, why=d.TEXT_ONLY, checked_help=True, checked_references=2, triggers=[]), approved=False,
             num_reports=0, removed=False, held_by="Reddit's filter", action_log=[], title="Eclipse bug?", snippet="It stutters.",
             link_url="https://v.redd.it/abc", user_reports=[], mod_reports=[])
     assert post_advice.missing_review(p, Obj(setup_id="test"))
