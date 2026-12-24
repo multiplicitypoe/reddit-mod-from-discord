@@ -1024,11 +1024,11 @@ async def recommend(runtime, store, thread, *, live=False):
                     archive_first=True)
     if held := await reddit_held(runtime,store,thread,live=live):
         return addressed(thread,held)
-    plan=await _suggest(runtime,store,thread,live=live)
+    plan=await answer_directly(runtime,thread)
+    if not (plan and plan.draft):
+        plan=await _suggest(runtime,store,thread,live=live)
     if thread.get("checked_post"):
         plan=Plan(plan.why)  # the rules decided, so a set answer about filters no longer fits
-    if not (plan.draft or plan.post or plan.archive_first):
-        plan=await answer_directly(runtime,thread) or plan
     if not (plan.keep_removed or plan.archive_first or plan.post):
         if held := await held_post_plan(runtime, store, thread, plan, live=live):
             return held
