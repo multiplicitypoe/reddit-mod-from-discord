@@ -158,17 +158,19 @@ def test_removes_a_post_when_two_signs_agree(advice):
 CLICKBAIT = dict(FINE, triggers=["AutoModerator · [Blocklist] Clickbait"])
 
 
-def test_a_confident_approval_overrules_automoderator_after_an_hour():
-    held = post(title="MY BOW NEVER GONNA GIVE ME UP", advice=CLICKBAIT)
+@pytest.mark.parametrize("category", ["automod_filtered", "reddit"])
+def test_a_confident_approval_overrules_a_filter_after_an_hour(category):
+    held = post(title="MY BOW NEVER GONNA GIVE ME UP", advice=CLICKBAIT, removed_by_category=category)
     for waited, done in ((3000, False), (3700, True)):
         runtime, store = setup()
+        runtime.reddit.review_state.return_value = dict(removed_by_category=category)
         assert asyncio.run(automatic.handle(held, runtime, store, actor=7, has_card=True, waited=waited)) is done
         assert runtime.reddit.approve_item.await_count == done
 
 
 @pytest.mark.parametrize("changes", [
     dict(advice=dict(CLICKBAIT, agreed=False)),
-    dict(advice=CLICKBAIT, removed_by_category="reddit"),
+    dict(advice=CLICKBAIT, removed_by_category="reddit", action_log=["2026-12-24 07:09 UTC - u/reddit: removelink [modlog] (Ban Evasion)"]),
     dict(advice=CLICKBAIT, num_reports=1),
     dict(advice=dict(FINE, triggers=["AutoModerator · [User] Possible ban evasion"])),
     dict(advice=dict(FINE, triggers=["AutoModerator · [Blocklist] Possible referral post"])),

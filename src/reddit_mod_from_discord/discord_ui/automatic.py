@@ -26,7 +26,7 @@ _failed: set[str] = set()  # these get a card, so that somebody checks them
 CHECK = re.compile(r"(?i)\b(?:evasion|clickbait|title|moderation feedback|referral|accusation|flaming)\b")
 # Nobody but a moderator decides these, however long they wait.
 MODS_ONLY = re.compile(r"(?i)\b(?:evasion|moderation feedback|referral)\b")
-WAIT_S = 3600  # how long a card waits before a confident approval overrules AutoModerator
+WAIT_S = 3600  # how long a card waits before a confident approval overrules AutoModerator or Reddit's filters
 SERVERS = re.compile(r"(?i)\b(?:servers?|realms?|gateways?|log ?in|queues?|disconnect\w*|outage|ddos)\b")
 SELLING = re.compile(r"(?i)\b(?:mods?|cheats?|hacks?|macros?|bots?|scripts?|rmt|real money|discord\.gg|patreon|giveaway|carry|carries)\b")
 
@@ -41,7 +41,7 @@ def action(p, waited: float = 0) -> str | None:
         return None
     rule, variant, triggers = advice.get("rule"), advice.get("variant"), " ".join(advice.get("triggers", ()))
     if advice.get("recommendation") == "approve":
-        check = MODS_ONLY if waited >= WAIT_S and p.removed_by_category == "automod_filtered" else CHECK
+        check = MODS_ONLY if waited >= WAIT_S else CHECK
         clear = advice.get("agreed") and not (check.search(triggers) or SERVERS.search(text) or SELLING.search(text))
         return "approve" if clear else None
     if advice.get("recommendation") != "remove":
