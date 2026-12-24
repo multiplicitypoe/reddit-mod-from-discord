@@ -1215,7 +1215,14 @@ def eligible(p, runtime):
             and 0<=time.time()-p.created_utc<=86400*14)
 
 
+def left_blank(p):
+    """A liked post reported as misinformation isn't reviewed, but its card still has to say something."""
+    return (p.kind=="submission" and not p.handled and not p.held_by and disputed(p) and busy(p) and not (p.advice or {}).get("why"))
+
+
 def missing_review(p, runtime):
+    if left_blank(p):
+        return True
     # A modlog entry can arrive after the card. Reassess new evidence once,
     # not on each poll or for another copy of the same report.
     new_trigger = p.advice and triggers(p.action_log)!=p.advice.get("triggers",[])
@@ -1372,6 +1379,10 @@ async def more_context(selected,catalog,runtime,store,p,raw):
 
 async def enrich(p,runtime,store,get_setups=tuple,*,retry=False,rechecking_author=False):
     if not eligible(p,runtime):
+        if left_blank(p):
+            p.advice=dict(action="review",rule=None,checked=True,why=(
+                f"Someone reported it as misinformation. It has {p.score or 0:,} points and {p.num_comments or 0:,} comments, "
+                "so I’d keep it up unless a claim in it is plainly false."))
         return
     key=os.getenv("MAIL_ADVICE_KEY")
     labels=triggers(p.action_log)

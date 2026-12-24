@@ -74,3 +74,13 @@ def test_uncited_tone_flag_still_gets_an_independent_read():
         call = reply()
         assert asyncio.run(m.reference_card(call, post(), [], cited)) == cited
         call.assert_not_awaited()
+
+
+def test_a_busy_post_reported_as_misinformation_never_gets_a_blank_card():
+    import asyncio
+    from types import SimpleNamespace
+    from reddit_mod_from_discord.discord_ui import post_advice
+    p = SimpleNamespace(kind="submission", handled=False, held_by=None, user_reports=["Misinformation or misleading content"], mod_reports=[],
+                        score=870, num_comments=114, advice=None, author="toad", action_log=[], reports_ignored=False, created_utc=0)
+    asyncio.run(post_advice.enrich(p, SimpleNamespace(setup_id="pathofexile2"), None))
+    assert "870 points" in p.advice["why"] and "recommendation" not in p.advice
