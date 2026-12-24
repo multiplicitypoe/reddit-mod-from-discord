@@ -169,8 +169,12 @@ export function accountRules(content:string, member:string) {
 // Separate from linked items. The sample can explain a pattern but must
 // never supply a target for an approve, unban or reply action.
 export function visibilitySample(sub:string,sender:string,request:string,user?:ConversationUserData) {
+  return accountQuestion(request) ? recentItems(sub,sender,user) : []
+}
+
+// Their own newest items here. People often write about a post without linking it.
+export function recentItems(sub:string,sender:string,user?:ConversationUserData) {
   if (!user?.name || user.name.toLowerCase()!==sender.toLowerCase()) return []
-  if (!accountQuestion(request)) return []
   const items=new Map<string,string>()
   for (const [listing,prefix] of [[user.recentComments,'t1_'],[user.recentPosts,'t3_']] as const) {
     for (const row of Object.values(listing??{})) {

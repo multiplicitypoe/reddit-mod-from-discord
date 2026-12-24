@@ -2,7 +2,7 @@ import {contributions,example,formAnswers,isApplication} from './application.ts'
 import {priorNotices,citedComments,noticeSummary,teamMessage} from './appealHistory.ts'
 import {createHash} from 'node:crypto'
 import type {PostLike,CommentLike,RedditLike} from './rpc.ts'
-import {accountQuestion,accountRules,postDigest, canRestore, canRestoreComment, mailContext, visibilitySample, type Lookup} from './mailContext.ts'
+import {accountQuestion,accountRules,postDigest, canRestore, canRestoreComment, mailContext, recentItems, visibilitySample, type Lookup} from './mailContext.ts'
 import type {ConversationData, ConversationUserData, RedditClient} from '@devvit/reddit'
 
 export const appealCommunities: readonly string[] = ['pathofexile','pathofexile2']
@@ -282,6 +282,7 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
       .map(m=>m.bodyMarkdown || m.body || '').join('\n')
     const sample=a.before===undefined && !t.isAuto
       ? visibilitySample(sub,sender,(t.subject??'')+'\n'+request,initialUser) : []
+    const recentOwn=a.before===undefined && !t.isAuto && !application ? recentItems(sub,sender,initialUser) : []
     let filters:string[]|undefined
     if (!application && a.before===undefined && !t.isAuto && reddit && accountQuestion((t.subject??'')+' '+request)) {
       try {
@@ -328,7 +329,7 @@ export async function mailAction(api: Mail, op: string, a: Record<string, unknow
       catch { /* A failed lookup must not block ordinary replies. */ }
     }
     return {id,subject:t.subject,member:sender,...(latest?.isInternal?{privateUpdate:true}:{}),
-      ...(filters ? {accountRules:filters} : {}), ...(Object.keys(examples).length ? {examples} : {}),...(sample.length?{visibilitySample:sample}:{}),...(key ? {banKey:key} : {}),...(notice ? {banNotice:notice} : {}),revision:current,canReply,messages,context,...status,...(start ? {before:start} : {}),
+      ...(filters ? {accountRules:filters} : {}), ...(Object.keys(examples).length ? {examples} : {}),...(sample.length?{visibilitySample:sample}:{}),...(recentOwn.length?{recent:recentOwn}:{}),...(key ? {banKey:key} : {}),...(notice ? {banNotice:notice} : {}),revision:current,canReply,messages,context,...status,...(start ? {before:start} : {}),
       ...(canArchive ? {canArchive:true} : {}),
       ...(canArchive && !initialUser?.muteStatus?.isMuted && t.isRepliable ? {canFollowup:true} : {}),lastMemberId:last?.id, archived:t.state==='Archived',
       single:all.length === 1 && t.state !== 'Appeals'}

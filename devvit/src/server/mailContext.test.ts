@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {mailContext,visibilitySample, type Lookup} from './mailContext.ts'
+import {mailContext,recentItems,visibilitySample, type Lookup} from './mailContext.ts'
 import type {CommentLike, PostLike} from './rpc.ts'
 
 const user = {name:'ExampleGuest',recentConvos:{},recentComments:{},recentPosts:{
@@ -85,6 +85,8 @@ test('earlier visibility requests get local activity, separate from approval tar
   assert.deepEqual(visibilitySample('examplesub','exampleguest',request,sender).map(x=>x.id),['t1_aaa','t3_xyz'])
   assert.deepEqual(visibilitySample('examplesub','wrong',request,sender),[])
   assert.deepEqual(visibilitySample('examplesub','exampleguest','Help with my settings',sender),[])
+  assert.deepEqual(recentItems('examplesub','exampleguest',sender).map(x=>x.id),['t1_aaa','t3_xyz'])
+  assert.deepEqual(recentItems('examplesub','wrong',sender),[])
 })
 
 test('visibility follow-ups distinguish unconditional account rules without returning names',async()=>{
