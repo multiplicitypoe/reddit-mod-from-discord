@@ -5,7 +5,7 @@ import asyncio
 import hashlib
 import re
 
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 from .mail_plan import restricted, review_window
 
@@ -58,6 +58,10 @@ async def gather_history(runtime, store, thread, related, load):
     ordered=sorted(candidates.values(),key=lambda pair:pair[1]["date"],reverse=True)
     cutoff=thread["messages"][0].get("date","")[:10]
     if cutoff and not thread.get("before") and thread["messages"][0]["mod"]:
+        # They often answer an old notice. The ban they're under now can be a later one.
+        newer=next((x for rt,x in ordered if rt is runtime and x["date"]>cutoff and not x.get("unban") and not x.get("reversed")),None)
+        if newer:
+            thread["activeNotice"]=active_notice(thread["appealInfo"],newer)
         ordered=[(rt,x) for rt,x in ordered if x["date"]<=cutoff]
     refs = {x:runtime for x in data.get("cited",[]) if x not in primary}
     for rt,x in ordered[:8]:
@@ -80,6 +84,21 @@ async def gather_history(runtime, store, thread, related, load):
         prior.append(earlier)
     thread["prior"]=prior
     await appeal_terms(runtime, thread)
+
+
+def active_notice(state, notice):
+    """The newer notice, if it's the one for the ban that's in force."""
+    if not notice.get("comments"):
+        return None
+    try:
+        if state.get("permanent"):
+            matches = notice["duration"]=="permanent"
+        else:
+            ends = date.fromisoformat(notice["date"])+timedelta(days=int(re.fullmatch(r"(\d+)d", notice["duration"])[1]))
+            matches = abs((datetime.fromisoformat(state["until"]).date()-ends).days)<=1
+    except (KeyError, TypeError, ValueError):
+        return None
+    return {k: notice[k] for k in ("id", "date", "duration", "comments")} if matches else None
 
 
 async def appeal_terms(runtime, thread):
@@ -209,7 +228,7 @@ def history_fields(data,thread):
 
 async def return_terms(runtime, thread):
     """An invitation to request review isn't an expiry or a promise to unban."""
-    from datetime import date, timezone
+    from datetime import timezone
     from .mail_plan import first_reply, ban_facts
     state = thread.get("appealInfo") or {}
     messages = thread.get("messages", [])

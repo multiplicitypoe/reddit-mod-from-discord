@@ -967,7 +967,7 @@ async def held_post_plan(runtime, store, thread, plan=None, *, live=False):
                 f"I’d decide it [in the queue]({link}) first, then reply here with the outcome.")
 
 
-async def answer_directly(runtime, thread):
+async def answer_directly(runtime, thread, posts=()):
     """A question, a bug report or a request to post doesn't need an item to act on."""
     from .mail_direct import applies, direct_answer
     key=os.getenv("MAIL_ADVICE_KEY")
@@ -977,7 +977,7 @@ async def answer_directly(runtime, thread):
         rules=(await runtime.reddit._call("rules"))["rules"]
         async with aiohttp.ClientSession(headers={"Authorization":"Bearer "+key},
                                          timeout=aiohttp.ClientTimeout(total=12)) as session:
-            return await direct_answer(session,thread,rules)
+            return await direct_answer(session,thread,rules,posts)
     except Exception as exc:
         logger.warning("Direct answer unavailable (%s)",type(exc).__name__)
         return None
@@ -995,11 +995,21 @@ async def reddit_held(runtime, store, thread, *, live):
         return None
 
 
+async def recent_posts(runtime, store, thread):
+    from .mail_recent import held_posts
+    try:
+        async with asyncio.timeout(20):
+            return await held_posts(runtime,store,thread)
+    except Exception as exc:
+        logger.warning("Could not look up their recent posts (%s)",type(exc).__name__)
+        return []
+
+
 async def read_whole(runtime, store, thread, plan):
     """A fuller read for the conversations where the quick checks have nothing useful to send."""
     from .mail_read import applies, read
     key=os.getenv("MAIL_ADVICE_KEY")
-    if not key or runtime.setup_id not in os.getenv("MAIL_ADVICE_SETUPS","").split(",") or not applies(thread,plan):
+    if not key or runtime.setup_id not in os.getenv("MAIL_ADVICE_SETUPS","").split(",") or not (thread.get("activeNotice") or applies(thread,plan)):
         return None
     try:
         rules=(await runtime.reddit._call("rules"))["rules"]
@@ -1024,7 +1034,13 @@ async def recommend(runtime, store, thread, *, live=False):
                     archive_first=True)
     if held := await reddit_held(runtime,store,thread,live=live):
         return addressed(thread,held)
-    plan=await answer_directly(runtime,thread)
+    if thread.get("activeNotice") and (current := await read_whole(runtime,store,thread,Plan("They’re under a newer ban than this conversation is about."))):
+        return addressed(thread,current)
+    from .mail_recent import linked
+    posts=await recent_posts(runtime,store,thread)
+    if posts and (settled := linked(thread,posts)):
+        return addressed(thread,settled)
+    plan=await answer_directly(runtime,thread,posts)
     if not (plan and plan.draft):
         plan=await _suggest(runtime,store,thread,live=live)
     if thread.get("checked_post"):

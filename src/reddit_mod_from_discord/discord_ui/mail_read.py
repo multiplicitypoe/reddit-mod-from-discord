@@ -37,6 +37,8 @@ How the team decides:
 - A post that breaks a rule can come back once the part that breaks it is gone. Quote only the few words to change.
 - A ban decision that was already explained stands until they_can_ask_again, unless they bring something new. If they
   ask sooner, be kind and brief, and give that date. Don't argue the old comments again.
+- ban.comments are the words a ban was given for. If they only criticize or swear about the game and insult nobody, the ban
+  was wrong, however often it happened: undo. If one of them insults a person, it was right.
 - A thread that our bot locked after several removals usually stays locked. If they ask to open it, answer that.
 - Reddit's own filters also hold posts. That says nothing about our rules, so check the post against them yourself.
 - "I don't know why it was removed" is never an answer, to them or to the moderator. Read the post, decide whether it
@@ -157,6 +159,11 @@ async def facts_for(store, setup, thread, plan):
         known.append(f"We just checked it against our rules. It breaks Rule {checked['rule']}, so it stays down: {checked['why']}")
     window = next((review_window(m) for m in reversed(thread["messages"]) if m["mod"]), None)
     ban = {k: v for k, v in (thread.get("appealInfo") or {}).items() if k in ("banned", "permanent", "until", "date")}
+    if active := thread.get("activeNotice"):
+        items = []  # the posts here belong to the older ban
+        ban.update(given_on=active["date"], length=active["duration"], comments=active["comments"])
+        known.append("This conversation started over an older ban that has run out. Their newest message is about the ban in ban, which was "
+                     "given later for the words in ban.comments. Judge only those.")
     messages = thread["messages"]
     kept = messages if len(messages) <= 9 else [messages[0], *messages[-8:]]
     return dict(
@@ -180,6 +187,11 @@ def build(thread, plan, answer):
            or DEFER.search(reply) or CRITERIA.search(reply) or DEAD_END.search(reply))
     if bad:
         return Plan(why + link)
+    if active := thread.get("activeNotice"):
+        why += f" [Ban notice](https://mod.reddit.com/mail/perma/{active['id']})"
+        if answer["outcome"] == "undo":
+            return Plan(why + " Use Unban + reply + close.", reply)
+        link = ""
     if answer["outcome"] == "undo":
         if post := eligible_item(thread):
             return Plan(why, "Hey! " + reply + " " + item_url(items[0]), post, manual=True)
