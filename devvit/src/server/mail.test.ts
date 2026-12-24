@@ -469,9 +469,10 @@ test('show the actual moderator on public replies within the mod inbox only',asy
 
 test('a notice pointer must resolve to an automatic notice for that member, including when archived',async()=>{
   const {thread,run}=harness()
-  Object.assign(thread,{isAuto:true,state:'Archived',messages:{one:{date:'2020-01-01',author:{isMod:true},body:'You have been banned from participating in ExampleSub for 5 days.'}}})
-  const result=await run('mailOpen',{noticeFor:'guest_example'}) as {notice:{duration:string}}
+  Object.assign(thread,{isAuto:true,state:'Archived',messages:{one:{date:'2020-01-01',author:{isMod:true},body:'You have been banned from participating in ExampleSub for 5 days.\n> These include comments like "Carol cheats at chess", and "nobody gave me a color".\n> Reasoned criticism is "welcome".'}}})
+  const result=await run('mailOpen',{noticeFor:'guest_example'}) as {notice:{duration:string;comments:string[]}}
   assert.equal(result.notice.duration,'5d')
+  assert.deepEqual(result.notice.comments,['Carol cheats at chess','nobody gave me a color'])
   await assert.rejects(run('mailOpen',{noticeFor:'other'}))
   await assert.rejects(run('mailOpen',{id:'def',noticeFor:'guest_example'}))
   await assert.rejects(run('mailOpen',{noticeFor:'guest_example',actingMod:''}))

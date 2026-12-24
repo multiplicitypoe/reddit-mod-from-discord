@@ -66,5 +66,8 @@ export function noticeSummary(t:Thread|undefined,sub:string,member:string,id:str
     .split(/(?<=[.!?])\s+/).some(s=>/^\s*(?:(?:hey|hi|ok|okay|thanks)[!,. ]+)?(?:we|i)(?:['’]ve| have)? (?:now |just |gone ahead and )?(?:unbanned you|lifted your ban)\b|^\s*you(?:['’]re| are| have been) (?:now )?unbanned\b/i.test(s)))
   const unban=confirmations.length>0
   const reversed=confirmations.some(text=>/\b(?:don['’]t deserve (?:a|this) ban|ban was (?:in error|a mistake))\b/i.test(text))
-  return {id,date:first.date.slice(0,10),duration,unban,reversed,...(target?{target}:{})}
+  // What the ban was for, as the notice itself quotes it.
+  const cited=text.split('These include comments like')[1]?.split('Reasoned criticism')[0]??''
+  const comments=[...cited.matchAll(/["“]([^"”\n]{4,600})["”]/g)].map(m=>m[1]!.trim()).slice(0,8)
+  return {id,date:first.date.slice(0,10),duration,unban,reversed,...(target?{target}:{}),...(comments.length?{comments}:{})}
 }
