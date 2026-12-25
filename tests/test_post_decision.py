@@ -5,6 +5,7 @@ import os
 import sys
 import time
 from types import SimpleNamespace as Obj
+from unittest.mock import AsyncMock
 
 import pytest
 from PIL import Image
@@ -51,6 +52,17 @@ def test_a_held_post_with_reports_needs_a_moderator():
     assert d.settle(answer, lead, facts(), held=True) == dict(answer, agreed=True)
     assert d.settle(answer, lead, facts(["spam"]), held=True) is lead
     assert d.settle(answer, lead, facts(), held=False) is lead
+
+
+def test_a_held_post_that_the_first_read_approves_gets_a_second_read():
+    fine = dict(action="review", recommendation="approve", rule=None, why="A question about how loot works.")
+    assert d.needs_second_read(fine, facts())
+    assert not d.needs_second_read(fine, facts(["spam"]))
+    assert not d.needs_second_read(fine, facts(), disputed=True)
+    assert not d.needs_second_read(dict(fine, recommendation="remove", rule="8a"), facts())
+    assert d.same_click(fine, d.parse(plan(click="approve", rule="none", why="Loot talk."), "pathofexile2"))
+    for second in (None, d.parse(plan(click="unsure"), "pathofexile2"), d.parse(plan(), "pathofexile2")):
+        assert not d.same_click(fine, second)
 
 
 def test_a_report_settles_when_both_reads_find_nothing():
@@ -239,3 +251,23 @@ def test_an_open_card_that_missed_its_media_is_read_once_more(monkeypatch):
     assert post_advice.missing_review(p, Obj(setup_id="test"))
     p.advice["checked_media"] = True
     assert not post_advice.missing_review(p, Obj(setup_id="test"))
+
+
+@pytest.mark.parametrize("click, agreed", [("approve", True), ("unsure", False)])
+def test_a_held_post_can_go_up_after_both_reads_approve_it(monkeypatch, click, agreed):
+    from reddit_mod_from_discord.discord_ui import automatic, post_advice as a
+    from test_automatic import post
+    monkeypatch.setenv("DISCUSSION_EVIDENCE_SETUPS", a.SECOND_GAME)
+    monkeypatch.setenv("MAIL_ADVICE_KEY", "sample")
+    p = post(title="How much loot does rarity add?", snippet="Has anyone tested it?", created_utc=time.time(), advice=None)
+    reddit = Obj(review_state=AsyncMock(return_value=dict(body=p.snippet, is_self=True, removed_by_category="automod_filtered")),
+                             review_item=lambda _: p)
+    for name, value in dict(outage_advice=None, reserve_review=True, repeated_rule=None, reply_context=[],
+                            current_rules=dict(removal_reasons=[dict(rule="3b", title="Harassment")], public={}),
+                            assess=dict(action="review", recommendation="approve", rule=None, why="A question about loot."),
+                            decide=d.parse(plan(click=click, rule="none", why="Loot talk."), a.SECOND_GAME)).items():
+        monkeypatch.setattr(a, name, AsyncMock(return_value=value))
+    monkeypatch.setattr(a, "with_original_media", AsyncMock(side_effect=lambda raw, setups: raw))
+    asyncio.run(a.enrich(p, Obj(setup_id=a.SECOND_GAME, reddit=reddit), Obj()))
+    assert p.advice["agreed"] is agreed
+    assert automatic.action(p, automatic.WAIT_S) == ("approve" if agreed else None)

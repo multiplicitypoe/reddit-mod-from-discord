@@ -115,6 +115,17 @@ def parse(plan, community):
     return result
 
 
+def needs_second_read(first, facts, *, disputed=False):
+    """Held posts that can be handled without a moderator, if a second read says the same."""
+    if first.get("recommendation") == "approve":
+        return not (first.get("rule") or facts["reports"] or disputed)
+    return first.get("recommendation") == "remove" and first.get("rule") == "4"
+
+
+def same_click(first, second):
+    return bool(second and second.get("recommendation") == first["recommendation"] and second.get("rule") == first.get("rule"))
+
+
 TEXT_ONLY = "Check the media before deciding. I could only read the text."
 POPULAR = 100  # points that make a reported post worth keeping when nothing breaks a rule
 

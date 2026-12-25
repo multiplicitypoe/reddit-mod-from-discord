@@ -16,7 +16,7 @@ from .mail_advice import BAD, MASK, MODEL, ModelUnavailable, request
 from .queue_guidance import busy, hold_warning, RULES, disputed, reasons, matches_notice
 from .outage import advice as outage_advice
 from . import post_media
-from .post_decision import TEXT_ONLY, decide, settle
+from .post_decision import TEXT_ONLY, decide, needs_second_read, same_click, settle
 from .stream_promo import is_channel_ad
 
 log = logging.getLogger(__name__)
@@ -1528,10 +1528,11 @@ async def enrich(p,runtime,store,get_setups=tuple,*,retry=False,rechecking_autho
                     and re.search(r"(?i)\bruthless\b",f"{facts['title']} {facts['body']} {facts['flair']}")):
                 # Too few people play the mode to send its questions to the thread. Let the direct read tell it from the gem.
                 result.pop("recommendation",None)
-            if runtime.setup_id in (FIRST_GAME, SECOND_GAME) and p.held_by and result and result.get("rule")=="4" and result.get("recommendation")=="remove":
+            if (runtime.setup_id in (FIRST_GAME, SECOND_GAME) and p.held_by and result
+                    and needs_second_read(result,facts,disputed=disputed(p))):
                 try:
                     second=await decide(key,facts,await with_original_media(raw,get_setups()))
-                    result["agreed"]=bool(second and second.get("recommendation")=="remove" and second["rule"]=="4")
+                    result["agreed"]=same_click(result,second)
                 except Exception as exc:
                     log.info("Second read unavailable (%s)",type(exc).__name__)
             if (runtime.setup_id in (FIRST_GAME, SECOND_GAME) and not disputed(p)
