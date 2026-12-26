@@ -1545,6 +1545,10 @@ async def enrich(p,runtime,store,get_setups=tuple,*,retry=False,rechecking_autho
                     result=settle(await decide(key,facts,await with_original_media(raw,get_setups())),result,facts,held=bool(p.held_by),score=int(raw.get("score") or 0))
                 except Exception as exc:
                     log.info("Direct answer unavailable (%s)",type(exc).__name__)
+            if (result and result.get("rule")=="1d" and not result.get("recommendation") and p.held_by
+                    and any("Account issues" in t for t in facts.get("triggers",[]))):
+                # AutoModerator's account filter already said the same.
+                result=dict(result,recommendation="remove")
             if result and (key_hint:=result.get("rule")) in RULES:
                 matches=[r for r in rules["removal_reasons"] if r["rule"]==key_hint
                          and matches_notice(r["title"],key_hint,result)]

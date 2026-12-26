@@ -282,7 +282,9 @@ def test_a_held_post_can_go_up_after_both_reads_approve_it(monkeypatch, click, a
     assert automatic.action(p, automatic.WAIT_S) == "approve"
 
 
-def test_a_certain_account_removal_reaches_the_automatic_step(monkeypatch):
+@pytest.mark.parametrize("first, second, filtered, removed", [
+    ("remove", "1d", False, True), ("review", "unsure", True, True), ("review", "unsure", False, False)])
+def test_an_account_post_two_checks_agree_on_reaches_the_automatic_step(monkeypatch, first, second, filtered, removed):
     from reddit_mod_from_discord.discord_ui import automatic, post_advice as a
     from test_automatic import post
     monkeypatch.setenv("DISCUSSION_EVIDENCE_SETUPS", a.SECOND_GAME)
@@ -292,9 +294,11 @@ def test_a_certain_account_removal_reaches_the_automatic_step(monkeypatch):
                  review_item=lambda _: p)
     for name, value in dict(outage_advice=None, reserve_review=True, repeated_rule=None, reply_context=[],
                             current_rules=dict(removal_reasons=[dict(rule="1d", title="Path of Exile account issues")], public={}),
-                            assess=dict(action="remove", rule="1d", why="Their own account."),
-                            decide=d.parse(plan(rule="1d", why="Their own account."), a.SECOND_GAME)).items():
+                            assess=dict(action=first, rule="1d", why="Their own account."),
+                            decide=d.parse(plan(**(dict(rule="1d") if second == "1d" else dict(click="unsure", rule="none")),
+                                                why="Their own account."), a.SECOND_GAME)).items():
         monkeypatch.setattr(a, name, AsyncMock(return_value=value))
     monkeypatch.setattr(a, "with_original_media", AsyncMock(side_effect=lambda raw, setups: raw))
+    monkeypatch.setattr(a, "triggers", lambda _: ["AutoModerator · [Blocklist] Text (Ban/Account issues)"] if filtered else [])
     asyncio.run(a.enrich(p, Obj(setup_id=a.SECOND_GAME, reddit=reddit), Obj()))
-    assert automatic.action(p) == "1d"
+    assert automatic.action(p) == ("1d" if removed else None)
