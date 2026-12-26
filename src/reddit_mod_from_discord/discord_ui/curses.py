@@ -34,7 +34,7 @@ TARGETS = dict(
         "name or by what they made, moderators, a named streamer, creator or player, a kind of player, or the readers "
         '("you", "you all"). It counts next to praise or inside a fair complaint.'),
     game="The game or something in it: a boss or character such as Izaro, an item, a mechanic, a league, a patch, the servers, luck.",
-    self="The author themselves, as in fuck me or go fuck myself.",
+    self='The author themselves, as in fuck me or I\'ll go fuck myself. Never for "go fuck yourself", which is said to somebody else.',
     outsider="A celebrity, politician or company with no part in Path of Exile, or cheaters, scammers and bots in general.",
     joke="Friendly joking, such as congratulating someone on a lucky drop.",
     quoted="Something another person said, or a phrase the author objects to.",
