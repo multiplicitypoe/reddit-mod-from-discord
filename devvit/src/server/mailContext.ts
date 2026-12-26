@@ -19,6 +19,16 @@ export function fromLink(link: string, sub: string): string | undefined {
   return m[3] ? 't1_' + m[3].toLowerCase() : 't3_' + m[2]!.toLowerCase()
 }
 
+// A share link hides which post it opens, and a link to another site says nothing about the post.
+// Neither should stop us from suggesting their newest one. Any other Reddit link names something we couldn't match.
+function saysNothing(link: string, sub: string): boolean {
+  let url: URL
+  try { url = new URL(link) } catch { return false }
+  if (/^(?:(?:old|new|www|np|m)\.)?reddit\.com$/.test(url.hostname))
+    return url.pathname.toLowerCase().startsWith(`/r/${sub.toLowerCase()}/s/`)
+  return !/redd/i.test(url.hostname)
+}
+
 export async function mailContext(
   lookup: Lookup, sub: string, sender: string, subject: string, message: string, user?: ConversationUserData, reddit?: RedditLike,
 ): Promise<Item[]> {
@@ -30,7 +40,7 @@ export async function mailContext(
       // A subject like "my post got locked" names the topic, whatever words the message goes on to use.
       (!/\bpost\b.*\b(?:un)?lock(?:ed|ing)?\b/i.test(subject) || /\bban(?:ned|s)?\b/i.test(text)))) return []
   if (/\b(?:appeal|report(?:s|ed)?)\b/i.test(text) &&
-      !/\b(?:removed?|removal|filtered|hidden|disappeared|wrongly reported|falsely reported)\b/i.test(text)) return []
+      !/\b(?:removed?|removal|filtered|hidden|disappeared|wrongly reported|falsely reported|my post (?:was|got|is|has been|keeps getting) (?:mass )?reported)\b/i.test(text)) return []
   const ids = new Set<string>()
   for (const link of links) {
     const id = fromLink(link.replace(/[.,!]+$/, ''), sub)
@@ -38,7 +48,8 @@ export async function mailContext(
   }
   const linked = ids.size > 0
   // Keep a guess labelled as such. Unknown links must never be substituted.
-  if (!links.length && user?.name?.toLowerCase() === sender.toLowerCase()) {
+  const guess = links.every(link => saysNothing(link, sub))
+  if (guess && user?.name?.toLowerCase() === sender.toLowerCase()) {
     const comments = /\bcomments?\b/i.test(text)
     const posts = /\bposts?\b/i.test(text)
     const newest = (items: {date?:string|undefined;permalink?:string|undefined}[], prefix:string) =>
@@ -50,7 +61,7 @@ export async function mailContext(
     if (posts && !comments) linksByKind.pop()
     for (let i=0;i<3;i++) for (const group of linksByKind) if (group[i]) ids.add(group[i]!)
   }
-  if (lock && !links.length && reddit?.getPostsByUser) {
+  if (lock && guess && reddit?.getPostsByUser) {
     try {
       const recent=await reddit.getPostsByUser({username:sender,sort:'new',limit:25,pageSize:25}).get(25)
       for (const p of recent) {

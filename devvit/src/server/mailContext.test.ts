@@ -26,6 +26,13 @@ test('no link following, other community, private dispute or unreadable item', a
   }
   assert.deepEqual(await check('https://redd.it/abc', async()=>{throw Error('missing')}),[])
 })
+test('a share link or a link to another site still finds their newest post',async()=>{
+  for(const text of ['My post was removed https://www.reddit.com/r/ExampleSub/s/AbC123','My tool post was removed: https://example.com/tool',
+      'My post was reported and I did nothing wrong'])
+    assert.deepEqual((await check(text)).map(x=>[x.id,x.linked]),[['t3_xyz',false]])
+  for(const text of ['My post https://www.reddit.com/r/another/s/AbC123','My post https://redd.it.evil.invalid/abc','I reported a post'])
+    assert.deepEqual(await check(text),[])
+})
 test('limit reads and keep multi-link requests ambiguous',async()=>{
   const links='https://redd.it/a https://redd.it/b https://redd.it/c'
   assert.equal((await check(links)).length,2)

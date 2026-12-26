@@ -1117,6 +1117,7 @@ def with_policy(facts):
             "Substantive comparisons are welcome. Verify against the author's words.")
     elif facts["community"]==SECOND_GAME:
         data["community_scope"]=("This is the sequel subreddit. Path of Exile 2 gameplay belongs here. "
+                                 "The sequel has left early access, so 1.0 means its release version, not the first game. "
                                  "Rule 8 limits referral codes and invites to the referrals megathread.")
     if isinstance(facts.get("rules"),dict) and has_account_rule(facts):
         data["account_policy"]=MUTE_POLICY
