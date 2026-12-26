@@ -78,7 +78,8 @@ a negative comparison and ordinary swearing about the game. Those alone aren't v
 Swearing aimed at the developers or the company, not at the game or themselves, is a direct insult under 3b.
 A fair complaint behind it doesn't excuse it.
 Rule 1d applies when """ + CRITERIA["account"] + """
-Include individual support, IP restrictions and refunds. Don't infer guilt. Exclude outages.
+Include individual support, IP restrictions, refunds and their own order that went wrong, such as a supporter
+pack that never arrived. Don't infer guilt. Exclude outages.
 """ + CRITERIA["accountDiscussion"] + """
 Distinguish a wider service discussion from """ + CRITERIA["connection"] + """
 Rule 1 covers requests to hack or modify the game, including requests for tools to
@@ -308,7 +309,8 @@ def choose(facts, plan, answers):
         if plan["action"]=="approve" and scores.get("account",0)>=.65:
             return dict(action="review",rule="1d",why="Is this an individual account problem for GGG, or a wider issue affecting players?")
         if plan["rule"]=="1d" and plan["action"]=="remove" and scores.get("account",0)<.85:
-            return dict(action="review",rule=None,why="Individual account issues go to GGG. Wider banwave discussions are allowed.")
+            # Keep the rule so the second read can agree with it. A moderator still decides.
+            return dict(action="review",rule="1d",doubt=True,why="Individual account issues go to GGG. Wider banwave discussions are allowed.")
         if scores["covered"]<.80:
             scores["decisive"]=0
     if (plan["action"]=="remove" and not facts["incomplete"] and scores["supported"]>=.85
@@ -519,7 +521,7 @@ def reconcile(first,second):
     # The wider read is for the Discord card only. A conflict never authorizes a shortcut.
     if not second or not second.get("why"):
         return first
-    if first and first.get("rule") and second.get("rule") and first["rule"]!=second["rule"]:
+    if first and first.get("rule") and not first.get("doubt") and second.get("rule") and first["rule"]!=second["rule"]:
         return dict(action="review",rule=None,why="The checks point to different rules. "+first["why"]+" "+second["why"])
     if (second["action"]=="review" and not second.get("recommendation") and first
             and (first.get("quote") or first.get("recommendation"))):
@@ -1069,6 +1071,24 @@ async def game_scope(call, facts):
     return dict(action="review",recommendation="remove",rule="4",redirect=True,why=why,image_reviewed=bool(image))
 
 
+async def account_sign(key, facts, answer, first):
+    """The first read can take an order or refund for something else. Ask about 1d by itself before dropping it."""
+    if (not answer or answer.get("recommendation") != "remove" or answer.get("rule") != "1d"
+            or (first or {}).get("rule") or facts.get("incomplete")):
+        return first
+    async with aiohttp.ClientSession(headers={"Authorization": "Bearer " + key},
+                                     timeout=aiohttp.ClientTimeout(total=8)) as session:
+        async def call(method, **payload):
+            return await request(session, method, dict(model=MODEL, **payload))
+        try:
+            scores = await check_decision_from_post(call, {k: facts[k] for k in ("title", "body")}, {"exclusive": ACCOUNT_SCOPE})
+        except Exception:
+            return first
+    if not scores or scores["exclusive"] < .85:
+        return first
+    return dict(first or {}, action="review", rule="1d", doubt=True)
+
+
 async def scope_review(call, facts, plan, fallback):
     """Check individual account disputes independently of the report labels."""
     if (not any(plan["quote"] in facts[k] for k in ("title","body"))
@@ -1084,7 +1104,8 @@ async def scope_review(call, facts, plan, fallback):
     if not scores or min(scores.values())<.90:
         return fallback
     return dict(action="review",rule=plan["rule"],recommendation="remove",
-                why="This is about their individual game account. I’d send them to GGG support.")
+                **(dict(doubt=True) if fallback.get("doubt") else {}),
+                why="This is about their own account or purchase. I’d send them to GGG support.")
 
 
 async def check_decision_from_post(call,data,questions,*,image=None):
@@ -1556,10 +1577,11 @@ async def enrich(p,runtime,store,get_setups=tuple,*,retry=False,rechecking_autho
             if (runtime.setup_id in (FIRST_GAME, SECOND_GAME) and not disputed(p)
                     and not (result and (result.get("recommendation") or result["action"]!="review" or result.get("variant")))):
                 try:
-                    result=settle(await decide(key,facts,await with_original_media(raw,get_setups())),result,facts,held=bool(p.held_by),score=int(raw.get("score") or 0))
+                    answer=await decide(key,facts,await with_original_media(raw,get_setups()))
+                    result=settle(answer,await account_sign(key,facts,answer,result),facts,held=bool(p.held_by),score=int(raw.get("score") or 0))
                 except Exception as exc:
                     log.info("Direct answer unavailable (%s)",type(exc).__name__)
-            if (result and result.get("rule")=="1d" and not result.get("recommendation") and p.held_by
+            if (result and result.get("rule")=="1d" and not result.get("recommendation") and not result.get("doubt") and p.held_by
                     and any("Account issues" in t for t in facts.get("triggers",[]))):
                 # AutoModerator's account filter already said the same.
                 result=dict(result,recommendation="remove")

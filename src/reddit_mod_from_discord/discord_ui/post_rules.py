@@ -91,7 +91,8 @@ def report_rules(reports, rules):
 
 ACCOUNT_SCOPE = (
     "Independently of the proposal, is this primarily about the author's individual game account "
-    "lockout, suspension, refund or support dispute under Rule 1d? A personal case remains one "
+    "lockout, suspension, refund or support dispute under Rule 1d? Their own order from the developers counts, "
+    "such as a supporter pack or merchandise that never arrived. A personal case remains one "
     "even if it also criticizes pricing or warns other players. Exclude broad policy discussions "
     "where the personal example is incidental, banwaves, outages and subreddit bans.")
 

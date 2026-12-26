@@ -54,6 +54,27 @@ def test_two_reads_can_settle_an_account_problem():
     assert d.needs_second_read(dict(lead, recommendation="remove"), facts())
 
 
+def test_an_unsure_account_check_still_gets_a_suggestion_but_never_acts():
+    answer = d.parse(plan(rule="1d", why="Their package never arrived."), "pathofexile2")
+    unsure = dict(action="review", rule="1d", doubt=True, why="Is this personal?")
+    result = d.settle(answer, unsure, facts(), held=True)
+    assert result["recommendation"] == "remove" and result["rule"] == "1d" and result["doubt"] and not result.get("agreed")
+    keep = d.parse(plan(click="approve", rule="none", why="A ban wave."), "pathofexile2")
+    assert d.settle(keep, unsure, facts(), held=True)["recommendation"] == "approve"
+
+
+@pytest.mark.parametrize("score, click, first, suggested", [
+    (.95, "remove", None, True), (.4, "remove", None, False), (.95, "approve", None, False), (.95, "remove", "8a", False)])
+def test_a_missed_account_post_needs_its_own_check(monkeypatch, score, click, first, suggested):
+    from reddit_mod_from_discord.discord_ui import post_advice as a
+    monkeypatch.setattr(a, "check_decision_from_post", AsyncMock(return_value=dict(exclusive=score)))
+    answer = d.parse(plan(click=click, rule="1d" if click == "remove" else "none", why="Their order."), "pathofexile2")
+    lead = dict(action="review", rule=first, why="Check it.")
+    result = asyncio.run(a.account_sign("sample", dict(title="My order", body="", incomplete=False), answer, lead))
+    assert bool(result.get("doubt")) is suggested
+    assert suggested or result is lead
+
+
 def test_a_held_post_with_reports_needs_a_moderator():
     answer = d.parse(plan(click="approve", rule="none", why="A screenshot of a statue."), "pathofexile2")
     lead = dict(action="review", rule=None, why="Check the media.")

@@ -140,6 +140,8 @@ def test_leaves_a_post_that_somebody_decided_meanwhile():
     dict(advice=dict(ADVICE, rule="4", variant=None)),
     dict(advice=dict(ADVICE, rule="4", variant=None, agreed=True)),
     dict(advice=dict(ADVICE, rule="1d", variant=None)),
+    dict(advice=dict(ADVICE, rule="1d", variant=None, agreed=True, doubt=True,
+                     triggers=["AutoModerator · [Blocklist] Text (Ban/Account issues)"])),
     dict(advice=dict(ADVICE, rule="3b", variant=None, agreed=True)),
 ])
 def test_everything_else_gets_a_card(changes):

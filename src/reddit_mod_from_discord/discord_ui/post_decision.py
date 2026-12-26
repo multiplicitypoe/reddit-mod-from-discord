@@ -49,7 +49,8 @@ Swearing about the game, their luck or themselves is fine. Swearing aimed at the
 abuse. Remove it under 3b even when the complaint behind it is fair, and one line of it in the title is enough.
 
 Accounts. Rule 1d is for a post about the author's own game account: a ban, mute, trade restriction, lock, login,
-refund or support ticket that only the developers can sort out. It stays 1d when they also criticize the company or ask
+refund, order or support ticket that only the developers can sort out. That includes a supporter pack or merchandise
+that never arrived. It stays 1d when they also criticize the company or ask
 if it happened to others. How bans or support work in general, a ban wave, an outage, or a ban from somewhere else,
 such as a stream or a subreddit, isn't 1d.
 
@@ -151,10 +152,11 @@ def settle(answer, first, facts, *, held, score=0):
         seen = dict(pictures=True) if answer.get("pictures") else {}
         return dict(action="review", rule=answer["rule"], why=answer["why"], **seen) if gap else first
 
-    first_rule = (first or {}).get("rule")
+    doubt = (first or {}).get("doubt")  # it leaned towards 1d but wasn't sure
+    first_rule = None if doubt else (first or {}).get("rule")
     if answer.get("unsure"):
         return reason()
-    liked = not held and score >= POPULAR and (first or {}).get("rule") in (None, "5")
+    liked = not held and score >= POPULAR and first_rule in (None, "5")
     if liked and answer["rule"] in (None, "5"):
         if answer["rule"] == "5":
             why = f"It’s a light post, but readers like it ({score:,} points) and nothing else in it breaks a rule. I’d keep it."
@@ -170,6 +172,8 @@ def settle(answer, first, facts, *, held, score=0):
     reported = {k for k in facts["report_rules"].values() if k != "5"}
     if any("Short question" in label or "Network issues" in label for label in facts.get("triggers", ())):
         reported.add("8a")
+    if rule == "1d" and doubt:
+        return dict(answer, doubt=True)
     if rule == "1d" and first_rule == "1d":
         return dict(answer, agreed=True)
     if facts.get("repeat_of"):

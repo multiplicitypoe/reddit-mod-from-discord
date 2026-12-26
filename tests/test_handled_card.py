@@ -1095,7 +1095,8 @@ def test_account_review_distinguishes_individual_help_from_general_discussion():
     assert decide(approve,.01)["action"]=="approve"
     assert decide(approve,.99)["action"]=="review"
     assert decide(approve,.01,.1)["action"]=="review"
-    assert decide(remove,.01)["rule"] is None
+    unsure=decide(remove,.01)
+    assert unsure["rule"]=="1d" and unsure["doubt"] and unsure["action"]=="review" and not unsure.get("recommendation")
     assert decide(remove,.99,.1)["action"]=="review"
     assert decide(remove,.99)["action"]=="remove"
 

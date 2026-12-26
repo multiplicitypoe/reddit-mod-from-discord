@@ -78,7 +78,7 @@ def action(p, waited: float = 0) -> str | None:
         return rule
     if rule == "4" and p.setup_id == FIRST_GAME and advice.get("agreed"):
         return rule
-    if rule == "1d" and (advice.get("agreed") or "Account issues" in triggers):
+    if rule == "1d" and not advice.get("doubt") and (advice.get("agreed") or "Account issues" in triggers):
         return rule
     return None
 
