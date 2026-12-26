@@ -243,3 +243,16 @@ def test_a_post_held_for_flaming_never_goes_up_by_itself():
     held = post(advice=dict(action="review", recommendation="approve", rule=None, agreed=True,
                             triggers=["AutoModerator · [Blocklist] Possible flaming"]))
     assert automatic.action(held, automatic.WAIT_S * 9) is None
+
+
+@pytest.mark.parametrize("changes, removed", [
+    (dict(), True), (dict(num_reports=3, user_reports=["rude"], score=90, num_comments=60), True),
+    (dict(removed=False, removed_by_category=None, score=90, num_comments=60), True), (dict(approved=True), False)])
+def test_cursing_at_someone_is_removed_however_popular(changes, removed):
+    runtime, store = setup()
+    rules = runtime.reddit.fetch_removal_reasons.return_value
+    rules.reasons.append(RemovalReason("3b", "Be kind (inflammatory)", "Please rephrase it.", True, False))
+    runtime.reddit.review_state.return_value = dict(score=90, num_comments=60)
+    rude = post(**changes, advice=dict(action="review", recommendation="remove", rule="3b", variant="inflammatory", cursing=True, why="Rude."))
+    assert asyncio.run(automatic.handle(rude, runtime, store, actor=7)) is removed
+    assert runtime.reddit.send_removal_message.await_count == removed

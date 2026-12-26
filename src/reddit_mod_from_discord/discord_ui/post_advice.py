@@ -15,7 +15,7 @@ from .post_rules import ACCOUNT_SCOPE, clean, current_rules, focus, panels, part
 from .mail_advice import BAD, MASK, MODEL, ModelUnavailable, request
 from .queue_guidance import busy, hold_warning, RULES, disputed, reasons, matches_notice
 from .outage import advice as outage_advice
-from . import post_media
+from . import curses, post_media
 from .post_decision import TEXT_ONLY, decide, needs_second_read, same_click, settle
 from .stream_promo import is_channel_ad
 
@@ -118,11 +118,6 @@ TONE_CHECK = ("Does the author personally ridicule a design choice as a joke or 
               "in the title OR body? Either alone is enough for Rule 3b on posts even with detailed feedback. "
               "Also answer yes if the author swears at the developers or the company themselves. "
               "Exclude non-endorsed quotations, genuine questions, literal jokes, profanity about the game alone and civil disappointment.")
-
-# Swearing at the studio itself. Swearing about the game, a boss or bad luck doesn't match.
-ABUSE = re.compile(
-    r"(?i)(?<![\w\"'“‘*])f+u+c+k+\s+(?:(?:you|u|off)\b[\s,.!]*)?(?:all\s+)?(?:the\s+|you\s+)?"
-    r"(?:ggg|grinding gear(?: games)?|dev(?:eloper)?s)\b(?!\s*['’]s?\b)")
 
 
 # The short removal notice omits a case explicitly covered in the rules wiki.
@@ -1421,11 +1416,17 @@ async def enrich(p,runtime,store,get_setups=tuple,*,retry=False,rechecking_autho
                     "The title asks for follows without saying what happens in the clip. "
                     "That breaks the title requirement regardless of the video."))
                 return
-            if (runtime.setup_id in (FIRST_GAME, SECOND_GAME) and not fresh.approved
-                    and (abuse:=ABUSE.search(f"{fresh.title}\n{raw.get('body') or ''}"))):
-                p.advice=dict(action="review",recommendation="remove",rule="3b",variant="inflammatory",
-                    quote=abuse[0],why="It swears at GGG directly. They can post the complaint again without the abuse.")
-                return
+            if runtime.setup_id in (FIRST_GAME, SECOND_GAME) and not fresh.approved:
+                try:
+                    # The text of a crosspost is somebody else's.
+                    cursing=await curses.at_person(key,fresh.title,"" if raw.get("parent_id") else raw.get("body") or "")
+                except Exception as exc:
+                    log.info("Curse check unavailable (%s)",type(exc).__name__)
+                    cursing=False
+                if cursing:
+                    p.advice=dict(action="review",recommendation="remove",rule="3b",variant="inflammatory",cursing=True,
+                        why="It curses at someone in the community. They can post the complaint again without that.")
+                    return
             # AutoMod hides the breakdown when a post hits the report limit.
             # A cached label can route the review, never establish a violation.
             cleared=bool(p.held_by and fresh.num_reports<0 and not reasons(fresh))

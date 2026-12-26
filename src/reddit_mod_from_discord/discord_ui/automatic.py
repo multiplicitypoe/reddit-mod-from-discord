@@ -1,8 +1,9 @@
 """Handles held posts with one clear answer, so that nobody has to press a button for them.
 
 These are the suggestions that moderators agreed with nearly every time: basic questions, fine posts that a filter held,
-more posts about the same outage, posts for the other game and problems with the author's own account. Everything else
-gets a card, and an hour later the card of a fine post or a post for the other game settles itself.
+more posts about the same outage, posts for the other game, problems with the author's own account and posts that tell
+someone in the community to fuck off. Everything else gets a card, and an hour later the card of a fine post or a post
+for the other game settles itself.
 """
 from __future__ import annotations
 
@@ -54,6 +55,8 @@ def action(p, waited: float = 0) -> str | None:
     if (p.kind != "submission" or p.setup_id not in (FIRST_GAME, SECOND_GAME) or hold_warning(p)
             or p.approved or p.handled or p.locked or disputed(p) or advice.get("manual_notice")):
         return None
+    if advice.get("cursing") and advice.get("recommendation") == "remove":
+        return "3b"  # reports, votes and replies don't change this one
     if wrong_game(p, waited):
         return "4"
     if (not p.held_by or reasons(p) or p.num_reports > 0
@@ -108,7 +111,7 @@ async def handle(p, runtime, store, *, actor, has_card=False, waited: float = 0)
         if not p.held_by:
             state = await runtime.reddit.review_state(p.fullname)
             if (state.get("removed") or state.get("removed_by_category") or state.get("approved") or state.get("locked")
-                    or not quiet(state.get("score"), state.get("num_comments"))):
+                    or (what != "3b" and not quiet(state.get("score"), state.get("num_comments")))):
                 return False
         rules = await runtime.reddit.fetch_removal_reasons(p.subreddit, kind=p.kind)
         rule = matching_reason(rules, p.kind, what, p.advice)
