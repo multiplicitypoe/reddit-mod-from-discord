@@ -302,3 +302,28 @@ def test_an_account_post_two_checks_agree_on_reaches_the_automatic_step(monkeypa
     monkeypatch.setattr(a, "triggers", lambda _: ["AutoModerator · [Blocklist] Text (Ban/Account issues)"] if filtered else [])
     asyncio.run(a.enrich(p, Obj(setup_id=a.SECOND_GAME, reddit=reddit), Obj()))
     assert automatic.action(p) == ("1d" if removed else None)
+
+
+@pytest.mark.parametrize("title, body, caught", [
+    ("FUCK YOU GGG!!! FUCK YOUR SERVERS!!!", "Fourth time I lost the trial.", True),
+    ("Don't portal out of the trial", "Fuck you devs for not telling me.", True),
+    ("Fuck this boss", "Fuck Izaro and fuck my luck. GGG, please look at the arena.", False),
+    ("Tired of the anger here", "Every thread is \"fuck GGG\" and it helps nobody.", False)])
+def test_swearing_at_the_studio_is_never_suggested_for_approval(monkeypatch, title, body, caught):
+    from reddit_mod_from_discord.discord_ui import automatic, post_advice as a
+    from test_automatic import post
+    monkeypatch.setenv("DISCUSSION_EVIDENCE_SETUPS", a.SECOND_GAME)
+    monkeypatch.setenv("MAIL_ADVICE_KEY", "sample")
+    p = post(title=title, snippet=body, created_utc=time.time(), advice=None)
+    reddit = Obj(review_state=AsyncMock(return_value=dict(body=body, is_self=True, removed_by_category="automod_filtered")),
+                 review_item=lambda _: p)
+    for name, value in dict(outage_advice=None, reserve_review=True, repeated_rule=None, reply_context=[],
+                            current_rules=dict(removal_reasons=[dict(rule="3b", title="Be Kind Rule")], public={}),
+                            assess=dict(action="review", recommendation="approve", rule=None, why="Feedback."),
+                            decide=d.parse(plan(click="approve", rule="none", why="Feedback."), a.SECOND_GAME)).items():
+        monkeypatch.setattr(a, name, AsyncMock(return_value=value))
+    monkeypatch.setattr(a, "with_original_media", AsyncMock(side_effect=lambda raw, setups: raw))
+    asyncio.run(a.enrich(p, Obj(setup_id=a.SECOND_GAME, reddit=reddit), Obj()))
+    assert (p.advice["recommendation"], p.advice["rule"]) == (("remove", "3b") if caught else ("approve", None))
+    if caught:
+        assert automatic.action(p, automatic.WAIT_S * 9) is None

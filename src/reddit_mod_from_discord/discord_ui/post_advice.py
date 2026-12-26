@@ -74,7 +74,9 @@ and body individually. One instance suffices, even in otherwise useful, detailed
 Dismissing a change as a joke (even "what a joke of a change") or sneering that nobody even tested it qualifies on its
 own. A rhetorical jab framed as a question still counts. Distinguish sincere questions
 about testing, attributed speech the author isn't endorsing, actual jokes, disappointment,
-a negative comparison and ordinary swearing. Those alone aren't violations.
+a negative comparison and ordinary swearing about the game. Those alone aren't violations.
+Swearing aimed at the developers or the company, not at the game or themselves, is a direct insult under 3b.
+A fair complaint behind it doesn't excuse it.
 Rule 1d applies when """ + CRITERIA["account"] + """
 Include individual support, IP restrictions and refunds. Don't infer guilt. Exclude outages.
 """ + CRITERIA["accountDiscussion"] + """
@@ -114,7 +116,13 @@ GAME_CHECK="Game reference: waystones for maps, the Trial of the Sekhemas, uncut
 
 TONE_CHECK = ("Does the author personally ridicule a design choice as a joke or mock whether anyone tested it, "
               "in the title OR body? Either alone is enough for Rule 3b on posts even with detailed feedback. "
-              "Exclude non-endorsed quotations, genuine questions, literal jokes, profanity alone and civil disappointment.")
+              "Also answer yes if the author swears at the developers or the company themselves. "
+              "Exclude non-endorsed quotations, genuine questions, literal jokes, profanity about the game alone and civil disappointment.")
+
+# Swearing at the studio itself. Swearing about the game, a boss or bad luck doesn't match.
+ABUSE = re.compile(
+    r"(?i)(?<![\w\"'“‘*])f+u+c+k+\s+(?:(?:you|u|off)\b[\s,.!]*)?(?:all\s+)?(?:the\s+|you\s+)?"
+    r"(?:ggg|grinding gear(?: games)?|dev(?:eloper)?s)\b(?!\s*['’]s?\b)")
 
 
 # The short removal notice omits a case explicitly covered in the rules wiki.
@@ -1109,7 +1117,7 @@ async def verify(call, facts, plan, catalog, *, images=()):
 
 
 def with_policy(facts):
-    data=dict(facts,post_policy="Rule 3b_inflammatory: the author calling a mechanic or change a joke, even with profanity in the middle, OR mocking whether anyone tested it is inflammatory. One instance alone warrants removal, regardless of the rest. Exclude quotation without endorsement, plain disappointment or a genuine question.")
+    data=dict(facts,post_policy="Rule 3b_inflammatory: the author calling a mechanic or change a joke, even with profanity in the middle, OR mocking whether anyone tested it, OR swearing at the developers or company themselves is inflammatory. One instance alone warrants removal, regardless of the rest. Exclude quotation without endorsement, plain disappointment or a genuine question.")
     if facts["community"]==FIRST_GAME:
         data["community_scope"]=(
             "This is the first game subreddit. Rule 4 excludes standalone sequel gameplay, "
@@ -1412,6 +1420,11 @@ async def enrich(p,runtime,store,get_setups=tuple,*,retry=False,rechecking_autho
                 p.advice=dict(action="remove",rule="9",why=(
                     "The title asks for follows without saying what happens in the clip. "
                     "That breaks the title requirement regardless of the video."))
+                return
+            if (runtime.setup_id in (FIRST_GAME, SECOND_GAME) and not fresh.approved
+                    and (abuse:=ABUSE.search(f"{fresh.title}\n{raw.get('body') or ''}"))):
+                p.advice=dict(action="review",recommendation="remove",rule="3b",variant="inflammatory",
+                    quote=abuse[0],why="It swears at GGG directly. They can post the complaint again without the abuse.")
                 return
             # AutoMod hides the breakdown when a post hits the report limit.
             # A cached label can route the review, never establish a violation.

@@ -237,3 +237,9 @@ def test_a_waiting_card_settles_while_its_post_is_still_in_the_report_queue(monk
 
     assert asyncio.run(run(2)) == 1
     assert asyncio.run(run(.5)) == asyncio.run(run(2, handled=True)) == asyncio.run(run(2, reopened=1.0)) == 0
+
+
+def test_a_post_held_for_flaming_never_goes_up_by_itself():
+    held = post(advice=dict(action="review", recommendation="approve", rule=None, agreed=True,
+                            triggers=["AutoModerator · [Blocklist] Possible flaming"]))
+    assert automatic.action(held, automatic.WAIT_S * 9) is None

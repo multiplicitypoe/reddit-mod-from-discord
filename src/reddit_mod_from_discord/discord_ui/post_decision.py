@@ -45,6 +45,8 @@ Keep a question that needs more:
 
 Feedback. Criticism of the game stays, even harsh or badly argued. Insults and contempt aimed at people or
 the company don't, such as calling it a horrible company, and neither does bait written to annoy players.
+Swearing about the game, their luck or themselves is fine. Swearing aimed at the developers or the company by name is
+abuse. Remove it under 3b even when the complaint behind it is fair, and one line of it in the title is enough.
 
 Accounts. Rule 1d is for a post about the author's own game account: a ban, mute, trade restriction, lock, login,
 refund or support ticket that only the developers can sort out. It stays 1d when they also criticize the company or ask

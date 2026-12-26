@@ -26,7 +26,7 @@ _failed: set[str] = set()  # these get a card, so that somebody checks them
 # A moderator gets the first look at these, whatever the review says.
 CHECK = re.compile(r"(?i)\b(?:evasion|clickbait|title|moderation feedback|referral|accusation|flaming)\b")
 # Nobody but a moderator decides these, however long they wait.
-MODS_ONLY = re.compile(r"(?i)\b(?:evasion|moderation feedback|referral)\b")
+MODS_ONLY = re.compile(r"(?i)\b(?:evasion|moderation feedback|referral|flaming)\b")
 WAIT_S = 3600  # how long moderators have before a card settles itself
 SERVERS = re.compile(r"(?i)\b(?:servers?|realms?|gateways?|log ?in|queues?|disconnect\w*|outage|ddos)\b")
 CHEATS = re.compile(r"(?i)\b(?:cheats?|hacks?|macros?|bots?|rmt|real money|discord\.gg|patreon|giveaway|carry|carries)\b")
