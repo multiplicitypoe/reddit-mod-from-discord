@@ -1529,6 +1529,9 @@ async def enrich(p,runtime,store,get_setups=tuple,*,retry=False,rechecking_autho
                     and re.search(r"(?i)\bruthless\b",f"{facts['title']} {facts['body']} {facts['flair']}")):
                 # Too few people play the mode to send its questions to the thread. Let the direct read tell it from the gem.
                 result.pop("recommendation",None)
+            if result and result["action"]=="remove" and result.get("rule") in ("1d","4"):
+                # The surest removals only set the action. Automatic handling goes by the recommendation.
+                result=dict(result,recommendation="remove")
             if (runtime.setup_id in (FIRST_GAME, SECOND_GAME) and p.held_by and result
                     and needs_second_read(result,facts,disputed=disputed(p))):
                 try:

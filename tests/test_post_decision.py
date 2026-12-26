@@ -280,3 +280,21 @@ def test_a_held_post_can_go_up_after_both_reads_approve_it(monkeypatch, click, a
     assert p.advice["agreed"] is agreed
     assert automatic.action(p) == ("approve" if agreed else None)
     assert automatic.action(p, automatic.WAIT_S) == "approve"
+
+
+def test_a_certain_account_removal_reaches_the_automatic_step(monkeypatch):
+    from reddit_mod_from_discord.discord_ui import automatic, post_advice as a
+    from test_automatic import post
+    monkeypatch.setenv("DISCUSSION_EVIDENCE_SETUPS", a.SECOND_GAME)
+    monkeypatch.setenv("MAIL_ADVICE_KEY", "sample")
+    p = post(title="My account is locked", snippet="Support won't answer.", created_utc=time.time(), advice=None)
+    reddit = Obj(review_state=AsyncMock(return_value=dict(body=p.snippet, is_self=True, removed_by_category="automod_filtered")),
+                 review_item=lambda _: p)
+    for name, value in dict(outage_advice=None, reserve_review=True, repeated_rule=None, reply_context=[],
+                            current_rules=dict(removal_reasons=[dict(rule="1d", title="Path of Exile account issues")], public={}),
+                            assess=dict(action="remove", rule="1d", why="Their own account."),
+                            decide=d.parse(plan(rule="1d", why="Their own account."), a.SECOND_GAME)).items():
+        monkeypatch.setattr(a, name, AsyncMock(return_value=value))
+    monkeypatch.setattr(a, "with_original_media", AsyncMock(side_effect=lambda raw, setups: raw))
+    asyncio.run(a.enrich(p, Obj(setup_id=a.SECOND_GAME, reddit=reddit), Obj()))
+    assert automatic.action(p) == "1d"

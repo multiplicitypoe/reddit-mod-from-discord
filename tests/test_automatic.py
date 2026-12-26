@@ -215,3 +215,25 @@ def test_a_reported_post_about_the_other_game_goes_after_an_hour(state, done):
 ])
 def test_waiting_doesnt_remove_the_rest(changes):
     assert automatic.action(sequel(**changes), 90000) is None
+
+
+def test_a_waiting_card_settles_while_its_post_is_still_in_the_report_queue(monkeypatch):
+    import time
+
+    import discord
+    from reddit_mod_from_discord.bot import RedditModBot
+
+    async def run(hours, handled=False, reopened=None):
+        runtime, _ = setup()
+        runtime.setup_id = "pathofexile"
+        runtime.reddit.review_state.return_value = {}
+        sent = int((time.time() - hours * 3600) * 1000 - discord.utils.DISCORD_EPOCH) << 22
+        bot = object.__new__(RedditModBot)
+        bot.store = SimpleNamespace(
+            get_alert_message=AsyncMock(return_value=(1, sent, handled)), claim_notice=AsyncMock(return_value=True),
+            get_view=AsyncMock(return_value=SimpleNamespace(payload=dict(sequel().to_dict(), reopened_at=reopened))))
+        await bot._settle_waiting(SimpleNamespace(owner_id=7), runtime, "t3_bow")
+        return runtime.reddit.send_removal_message.await_count
+
+    assert asyncio.run(run(2)) == 1
+    assert asyncio.run(run(.5)) == asyncio.run(run(2, handled=True)) == asyncio.run(run(2, reopened=1.0)) == 0

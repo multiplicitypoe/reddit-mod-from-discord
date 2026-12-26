@@ -852,6 +852,8 @@ class RedditModBot(discord.Client):
                 if not should_alert:
                     # Update existing alert message in-place if present.
                     await self._update_existing_alert(guild, runtime, report)
+                    if not requested:
+                        await self._settle_waiting(guild, runtime, report.fullname)
                     continue
 
                 if runtime.settings.modlog_fetch_limit > 0 and not runtime.modlog_disabled:
@@ -940,6 +942,15 @@ class RedditModBot(discord.Client):
             await self._refresh_unhandled_alerts(guild, runtime, skip_fullnames=seen_fullnames)
             await self._recheck_recently_handled(guild, runtime)
             return posted
+
+    async def _settle_waiting(self, guild: discord.Guild, runtime: SetupRuntime, fullname: str) -> None:
+        """A post that's still in Reddit's queue skips the refresh below, so its card settles here."""
+        channel_id, message_id, handled = await self.store.get_alert_message(fullname, runtime.setup_id)
+        record = await self.store.get_view(message_id) if message_id and not handled else None
+        if record and not record.payload.get("reopened_at"):
+            payload = ReportViewPayload.from_dict(record.payload)
+            waited = time.time() - discord.utils.snowflake_time(message_id).timestamp()
+            await automatic.handle(payload, runtime, self.store, actor=guild.owner_id, has_card=True, waited=waited)
 
     async def _update_existing_alert(
         self,
