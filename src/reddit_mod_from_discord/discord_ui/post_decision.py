@@ -16,7 +16,7 @@ from .post_rules import clean
 log = logging.getLogger(__name__)
 MIN_CONFIDENCE = 85
 # Rules with a removal notice that the words and pictures of a post can settle.
-SUGGESTED = ("1", "3a", "3b", "4", "5", "8", "8a", "9", "10", "11", "12")
+SUGGESTED = ("1", "1d", "3a", "3b", "4", "5", "8", "8a", "9", "10", "11", "12")
 
 PROMPT = """You review one post for the moderators of r/%s and say which click they should make: remove, with
 the rule, or approve. Path of Exile 1 belongs in r/pathofexile and Path of Exile 2 in r/PathOfExile2. Path of Exile 2 has left early access, so
@@ -45,6 +45,11 @@ Keep a question that needs more:
 
 Feedback. Criticism of the game stays, even harsh or badly argued. Insults and contempt aimed at people or
 the company don't, such as calling it a horrible company, and neither does bait written to annoy players.
+
+Accounts. Rule 1d is for a post about the author's own game account: a ban, mute, trade restriction, lock, login,
+refund or support ticket that only the developers can sort out. It stays 1d when they also criticize the company or ask
+if it happened to others. How bans or support work in general, a ban wave, an outage, or a ban from somewhere else,
+such as a stream or a subreddit, isn't 1d.
 
 Accusations. Rule 2a is for calling out a specific player, creator or seller for something bad, such as cheating or
 scamming. It needs screenshots or video showing them do it. Complaints about the developers, a type of player or a
@@ -120,7 +125,7 @@ def needs_second_read(first, facts, *, disputed=False):
     """Held posts that can be handled without a moderator, if a second read says the same."""
     if first.get("recommendation") == "approve":
         return not (first.get("rule") or facts["reports"] or disputed)
-    return first.get("recommendation") == "remove" and first.get("rule") == "4"
+    return first.get("recommendation") == "remove" and first.get("rule") in ("1d", "4")
 
 
 def same_click(first, second):
@@ -163,6 +168,8 @@ def settle(answer, first, facts, *, held, score=0):
     reported = {k for k in facts["report_rules"].values() if k != "5"}
     if any("Short question" in label or "Network issues" in label for label in facts.get("triggers", ())):
         reported.add("8a")
+    if rule == "1d" and first_rule == "1d":
+        return dict(answer, agreed=True)
     if facts.get("repeat_of"):
         reported.add(facts["repeat_of"])
     if rule in reported or re.match(r"\d+", rule)[0] in reported or rule == first_rule:

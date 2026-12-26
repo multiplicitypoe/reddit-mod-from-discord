@@ -469,6 +469,19 @@ async def check_decision(session,facts,plan,questions):
     return checks
 
 
+async def settled_by(thread, reply):
+    """How sure we are that this reply answers everything they asked."""
+    async with aiohttp.ClientSession(headers={"Authorization":"Bearer "+os.environ["MAIL_ADVICE_KEY"]},
+                                     timeout=aiohttp.ClientTimeout(total=20)) as session:
+        message="\n\n".join(m["text"] for m in thread["messages"])
+        checks=await check_decision(session,dict(subject=thread.get("subject"),message=message),dict(reply=reply),dict(
+            settled="A filter held the member's post, and it's up now. Does the reply settle everything they asked the moderators? "
+                    "It answers why the post was down and any request to look at it, approve it or put it back. Describing the post, "
+                    "saying it breaks no rules, or being annoyed asks for nothing more. Say no if they also ask how to avoid this next "
+                    "time, what to change, about another post, comment or a ban, or complain about a moderator's decision."))
+    return checks["settled"]
+
+
 def process_match(checks):
     return (checks.get("process_only",0)>=.90
             and max(checks.get(k,1) for k in ("new_issue","superseded","explained"))<=.10)

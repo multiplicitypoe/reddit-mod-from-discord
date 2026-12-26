@@ -138,6 +138,7 @@ def test_leaves_a_post_that_somebody_decided_meanwhile():
     dict(num_reports=1, user_reports=["This is spam"], advice=FINE),
     dict(removed_by_category=None, action_log=[], advice=FINE),
     dict(advice=dict(ADVICE, rule="4", variant=None)),
+    dict(advice=dict(ADVICE, rule="4", variant=None, agreed=True)),
     dict(advice=dict(ADVICE, rule="1d", variant=None)),
     dict(advice=dict(ADVICE, rule="3b", variant=None, agreed=True)),
 ])
@@ -147,11 +148,12 @@ def test_everything_else_gets_a_card(changes):
 
 @pytest.mark.parametrize("advice", [
     dict(ADVICE, rule="4", variant=None, agreed=True),
+    dict(ADVICE, rule="1d", variant=None, agreed=True),
     dict(ADVICE, rule="1d", variant=None, triggers=["AutoModerator · [Blocklist] Text (Ban/Account issues)"]),
 ])
 def test_removes_a_post_when_two_signs_agree(advice):
     runtime, store = setup()
-    assert asyncio.run(automatic.handle(post(snippet="Not about bows at all.", advice=advice), runtime, store, actor=7))
+    assert asyncio.run(automatic.handle(post(snippet="Not about bows at all.", advice=advice, setup_id="pathofexile"), runtime, store, actor=7))
     assert "question" not in runtime.reddit.send_removal_message.await_args.kwargs["message_body"].casefold()
 
 
@@ -169,7 +171,8 @@ def test_a_confident_approval_overrules_a_filter_after_an_hour(category):
 
 
 @pytest.mark.parametrize("changes", [
-    dict(advice=dict(CLICKBAIT, agreed=False)),
+    dict(title="Fix the EU servers", advice=CLICKBAIT),
+    dict(snippet="My cheats find every bow.", advice=CLICKBAIT),
     dict(advice=CLICKBAIT, removed_by_category="reddit", action_log=["2026-12-24 07:09 UTC - u/reddit: removelink [modlog] (Ban Evasion)"]),
     dict(advice=CLICKBAIT, num_reports=1),
     dict(advice=dict(FINE, triggers=["AutoModerator · [User] Possible ban evasion"])),
@@ -178,3 +181,37 @@ def test_a_confident_approval_overrules_a_filter_after_an_hour(category):
 ])
 def test_waiting_never_settles_the_rest(changes):
     assert automatic.action(post(**(dict(title="My bow has a name now") | changes)), 90000) is None
+
+
+def test_an_hour_is_enough_for_an_approval_that_the_second_read_doubted():
+    bow = post(title="A bow with two good mods", advice=dict(FINE, agreed=False))
+    assert automatic.action(bow, 3000) is None
+    assert automatic.action(bow, 3700) == "approve"
+
+
+SEQUEL = dict(ADVICE, rule="4", variant=None, redirect=True, why="Uncut gems are from PoE 2.")
+
+
+def sequel(**changes):
+    return post(**(dict(setup_id="pathofexile", subreddit="pathofexile", removed=False, removed_by_category=None, num_reports=3,
+                        user_reports=["wrong game"], num_comments=6, score=0, advice=SEQUEL) | changes))
+
+
+@pytest.mark.parametrize("state,done", [({}, True), (dict(approved=True), False), (dict(score=300), False), (dict(removed=True), False)])
+def test_a_reported_post_about_the_other_game_goes_after_an_hour(state, done):
+    runtime, store = setup()
+    runtime.setup_id = "pathofexile"
+    runtime.reddit.review_state.return_value = state
+    assert not asyncio.run(automatic.handle(sequel(), runtime, store, actor=7, has_card=True, waited=3000))
+    assert asyncio.run(automatic.handle(sequel(), runtime, store, actor=7, has_card=True, waited=3700)) is done
+    assert runtime.reddit.send_removal_message.await_count == done
+
+
+@pytest.mark.parametrize("changes", [
+    dict(setup_id="pathofexile2"), dict(approved=True), dict(score=2050), dict(num_comments=152), dict(locked=True),
+    dict(mod_reports=["a moderator: look at this"]), dict(reports_ignored=True),
+    dict(advice=dict(SEQUEL, recommendation=None)),
+    dict(advice=dict(SEQUEL, redirect=False, why="The picture isn't from any game.")),
+])
+def test_waiting_doesnt_remove_the_rest(changes):
+    assert automatic.action(sequel(**changes), 90000) is None

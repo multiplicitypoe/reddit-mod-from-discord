@@ -46,3 +46,7 @@ PYTHONPATH=src python -m pytest -q tests/test_mail*.py tests/test_applications.p
 ```
 
 Run the full Python suite with `PYTHONPATH=src python -m pytest -q tests`. Use synthetic cases only. Keep private conversations, screenshots, logs and deployment configuration out of commits and pull requests.
+
+## Replies that go out without a press
+
+When a filter held a post and it's up now, the bot sends the fixed "Your post is up now!" reply itself and closes the conversation. It only does this for a first message, after checking on Reddit that the post is up and theirs, and when a separate check is at least 90% sure the reply answers everything they asked. Questions about avoiding the filter, another post or a moderator's decision stay on the card. Every other reply needs a moderator.

@@ -1,7 +1,8 @@
 """Handles held posts with one clear answer, so that nobody has to press a button for them.
 
 These are the suggestions that moderators agreed with nearly every time: basic questions, fine posts that a filter held,
-more posts about the same outage, posts for the other game and account problems. Everything else gets a card.
+more posts about the same outage, posts for the other game and problems with the author's own account. Everything else
+gets a card, and an hour later the card of a fine post or a post for the other game settles itself.
 """
 from __future__ import annotations
 
@@ -26,38 +27,63 @@ _failed: set[str] = set()  # these get a card, so that somebody checks them
 CHECK = re.compile(r"(?i)\b(?:evasion|clickbait|title|moderation feedback|referral|accusation|flaming)\b")
 # Nobody but a moderator decides these, however long they wait.
 MODS_ONLY = re.compile(r"(?i)\b(?:evasion|moderation feedback|referral)\b")
-WAIT_S = 3600  # how long a card waits before a confident approval overrules AutoModerator or Reddit's filters
+WAIT_S = 3600  # how long moderators have before a card settles itself
 SERVERS = re.compile(r"(?i)\b(?:servers?|realms?|gateways?|log ?in|queues?|disconnect\w*|outage|ddos)\b")
+CHEATS = re.compile(r"(?i)\b(?:cheats?|hacks?|macros?|bots?|rmt|real money|discord\.gg|patreon|giveaway|carry|carries)\b")
+SEQUEL = re.compile(r"(?i)\b(?:path of exile|poe) ?(?:2|ii)\b|\bsequel\b")
 SELLING = re.compile(r"(?i)\b(?:mods?|cheats?|hacks?|macros?|bots?|scripts?|rmt|real money|discord\.gg|patreon|giveaway|carry|carries)\b")
+
+
+def wrong_game(p, waited):
+    """A post about the sequel in the first game's community. These are usually up with a few reports, not held."""
+    advice = p.advice or {}
+    return (waited >= WAIT_S and p.setup_id == FIRST_GAME and advice.get("recommendation") == "remove"
+            and advice.get("rule") == "4" and bool(advice.get("redirect") or SEQUEL.search(advice.get("why") or ""))
+            and not p.mod_reports and not p.reports_ignored and quiet(p.score, p.num_comments))
+
+
+def quiet(score, comments):
+    """Nobody would miss it. Moderators keep the popular ones."""
+    return (score or 0) <= 10 and (comments or 0) <= 30
 
 
 def action(p, waited: float = 0) -> str | None:
     """"approve", the rule to remove it under, or None when it needs a card. Its card has been up for `waited` seconds."""
     advice = p.advice or {}
     text = f"{p.title or ''} {p.snippet or ''}"
-    if (p.kind != "submission" or p.setup_id not in (FIRST_GAME, SECOND_GAME) or not p.held_by or hold_warning(p)
-            or p.approved or p.handled or p.locked or disputed(p) or reasons(p) or p.num_reports > 0
-            or (p.num_comments or 0) > MAX_COMMENTS or (p.score or 0) > 5 or advice.get("manual_notice")):
+    if (p.kind != "submission" or p.setup_id not in (FIRST_GAME, SECOND_GAME) or hold_warning(p)
+            or p.approved or p.handled or p.locked or disputed(p) or advice.get("manual_notice")):
+        return None
+    if wrong_game(p, waited):
+        return "4"
+    if (not p.held_by or reasons(p) or p.num_reports > 0
+            or (p.num_comments or 0) > MAX_COMMENTS or (p.score or 0) > 5):
         return None
     rule, variant, triggers = advice.get("rule"), advice.get("variant"), " ".join(advice.get("triggers", ()))
     if advice.get("recommendation") == "approve":
-        check = MODS_ONLY if waited >= WAIT_S else CHECK
-        clear = advice.get("agreed") and not (check.search(triggers) or SERVERS.search(text) or SELLING.search(text))
-        return "approve" if clear else None
+        if waited >= WAIT_S:
+            # In a post, "mod" is nearly always a modifier on an item.
+            unclear = MODS_ONLY.search(triggers) or SERVERS.search(p.title or "") or CHEATS.search(text)
+        else:
+            unclear = not advice.get("agreed") or CHECK.search(triggers) or SERVERS.search(text) or SELLING.search(text)
+        return None if unclear else "approve"
     if advice.get("recommendation") != "remove":
         return None
     if rule == "8a" and variant == "short_help" and p.setup_id == SECOND_GAME:
         return rule if len(text) <= MAX_CHARS or "Network issues" in triggers else None
     if rule == "7" and variant == "outage" and advice.get("topic"):
         return rule
-    if rule == "4" and advice.get("agreed") or rule == "1d" and "Account issues" in triggers:
+    if rule == "4" and p.setup_id == FIRST_GAME and advice.get("agreed"):
+        return rule
+    if rule == "1d" and (advice.get("agreed") or "Account issues" in triggers):
         return rule
     return None
 
 
 async def still_held(p, runtime) -> bool:
     try:
-        return (await runtime.reddit.review_state(p.fullname)).get("removed_by_category") == p.removed_by_category
+        state = await runtime.reddit.review_state(p.fullname)
+        return state.get("removed_by_category") == p.removed_by_category and not state.get("approved")
     except Exception:
         return False
 
@@ -79,6 +105,11 @@ async def handle(p, runtime, store, *, actor, has_card=False, waited: float = 0)
                 await store.mark_handled(p.fullname, runtime.setup_id)
             log.info("Approved held post %s%s", p.fullname, " after nobody answered its card" if waited >= WAIT_S else "")
             return True
+        if not p.held_by:
+            state = await runtime.reddit.review_state(p.fullname)
+            if (state.get("removed") or state.get("removed_by_category") or state.get("approved") or state.get("locked")
+                    or not quiet(state.get("score"), state.get("num_comments"))):
+                return False
         rules = await runtime.reddit.fetch_removal_reasons(p.subreddit, kind=p.kind)
         rule = matching_reason(rules, p.kind, what, p.advice)
         if rule is None:
@@ -103,5 +134,5 @@ async def handle(p, runtime, store, *, actor, has_card=False, waited: float = 0)
         acting_discord_user.reset(token)
     if not has_card:
         await store.mark_handled(p.fullname, runtime.setup_id)
-    log.info("Moved %s to the Questions Thread" if what == "8a" else "Removed held post %s under Rule " + what, p.fullname)
+    log.info("Moved %s to the Questions Thread" if what == "8a" else "Removed %s under Rule " + what, p.fullname)
     return True

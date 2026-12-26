@@ -14,8 +14,8 @@ import discord
 from .. import mail_metrics
 from ..acting import acting_discord_user
 from . import mail_topics as topics, mail_sources, mail_history
-from .mail_plan import same_versions, Plan, eligible_item, plain_thanks, plan_for, moderator_application
-from .mail_advice import recommend, question_plan, question_link
+from .mail_plan import same_versions, Plan, eligible_item, plain_thanks, plan_for, up_now, moderator_application
+from .mail_advice import recommend, question_plan, question_link, settled_by
 from .mail_tools import TEMPLATES, quick_replies, repeat_card, repeat_key
 from .mail import PRIVATE_SIGNAL, saved_text, Reply, add_history, conversation_pages, full_thread, plain, resolve
 
@@ -400,6 +400,7 @@ class MailCards:
         self.note_changes = {}
         self.offset = {}
         self.copy_checks = {}
+        self.asked = set()  # conversations where we already checked whether "your post is up" answers everything
 
     def view(self, *, reply=True, draft=False, plan=None, tag=None, page=None, count=0, register=False, unban=False):
         view = discord.ui.View(timeout=None)
@@ -957,6 +958,7 @@ class MailCards:
         for row in await self.about(runtime,names):
             try:
                 await self.refresh(runtime,guild,row["cid"],row)
+                await self.send_up_now(runtime,guild,row["cid"])
             except Exception as exc:
                 logger.warning("Modmail %s not refreshed (%s)",row["cid"],type(exc).__name__)
 
@@ -1305,7 +1307,10 @@ class MailCards:
                             continue
                         if (not sent and not row["answered"] and thread["canReply"] and not row["duplicate_of"]):
                             await self.refresh(runtime,guild,cid,row,approved=None)
+                            await self.send_up_now(runtime,guild,cid)
                             continue
+                    elif not sent and not row["answered"]:
+                        await self.send_up_now(runtime,guild,cid)
                     if not thread.get("archived") and (not sent or row["answered"]):
                         continue
                     if row["answered"]:
@@ -1392,7 +1397,39 @@ class MailCards:
                     closing=incoming["thread"]
         if closing:
             await self.answered(runtime,guild,cid,event,"Closed",thread=dict(closing,archived=True))
+        else:
+            await self.send_up_now(runtime,guild,cid)
         return True
+
+    async def send_up_now(self,runtime,guild,cid):
+        """Send the suggested reply without a press when all it has to say is that their post is up."""
+        row=await self.bot.store.mail_card(runtime.setup_id,cid)
+        if not row or row["answered"] or row["duplicate_of"] or not row["revision"] or "redd.it/" not in (row["suggestion"] or ""):
+            return
+        key=(cid,row["event"],row["suggestion"])
+        if key in self.asked:
+            return
+        token=acting_discord_user.set(guild.owner_id)
+        try:
+            thread=await runtime.reddit.open_mail(cid)
+            post=up_now(thread,row["suggestion"])
+            if not post or thread.get("lastMemberId")!=row["event"]:
+                return
+            state=await runtime.reddit.review_state(post)
+            if (state.get("removed") or state.get("removed_by_category") or state.get("locked")
+                    or (state.get("author") or "").casefold()!=thread["member"].casefold()):
+                return
+            if len(self.asked)>=500:
+                self.asked.clear()
+            self.asked.add(key)
+            if await settled_by(thread,row["suggestion"])<.9:
+                return
+            problem=await self.apply_decision(runtime,guild,cid,row,"explain",row["suggestion"])
+            logger.info("Told someone their post is up (%s)%s",cid,": "+problem if problem else "")
+        except Exception as exc:
+            logger.warning("Could not tell someone their post is up (%s, %s)",cid,type(exc).__name__)
+        finally:
+            acting_discord_user.reset(token)
 
     async def close_thanks(self,runtime,guild,cid,event,thread):
         """Archive a conversation that ended with a plain thank you, so nobody has to press Close."""

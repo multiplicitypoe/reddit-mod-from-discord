@@ -46,6 +46,14 @@ def test_a_removal_needs_a_second_sign():
     assert "recommendation" not in d.settle(low, None, facts(["low effort"], {"low effort": "5"}), held=False)
 
 
+def test_two_reads_can_settle_an_account_problem():
+    answer = d.parse(plan(rule="1d", why="They can't log in."), "pathofexile2")
+    lead = dict(action="review", rule="1d", why="Their own account is locked.")
+    assert d.settle(answer, lead, facts(), held=True)["agreed"]
+    assert "recommendation" not in d.settle(answer, dict(lead, rule=None), facts(), held=True)
+    assert d.needs_second_read(dict(lead, recommendation="remove"), facts())
+
+
 def test_a_held_post_with_reports_needs_a_moderator():
     answer = d.parse(plan(click="approve", rule="none", why="A screenshot of a statue."), "pathofexile2")
     lead = dict(action="review", rule=None, why="Check the media.")
@@ -270,4 +278,5 @@ def test_a_held_post_can_go_up_after_both_reads_approve_it(monkeypatch, click, a
     monkeypatch.setattr(a, "with_original_media", AsyncMock(side_effect=lambda raw, setups: raw))
     asyncio.run(a.enrich(p, Obj(setup_id=a.SECOND_GAME, reddit=reddit), Obj()))
     assert p.advice["agreed"] is agreed
-    assert automatic.action(p, automatic.WAIT_S) == ("approve" if agreed else None)
+    assert automatic.action(p) == ("approve" if agreed else None)
+    assert automatic.action(p, automatic.WAIT_S) == "approve"

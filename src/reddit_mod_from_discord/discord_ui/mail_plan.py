@@ -408,6 +408,22 @@ def unban_ack(thread):
     return bool(re.match(r"(?i)^(?:(?:okay|ok|awesome|great|hey)[!,. ]+)?(?:thank(?:s| you)|cheers|(?:i )?appreciate (?:it|that))\b",text))
 
 
+# The fixed replies for a post that a filter held and that's up now. Nothing else goes out without a moderator.
+UP_NOW=re.compile(r"(?s)(?:Hey! )?(?:Sorry [^\n]{5,200}? )?(?:Your (?:newer )?post is up now!(?: It only got held for a quick check, sorry about that\.)?"
+                  r"|It’s approved and back up now!) https://redd\.it/([a-z0-9]{1,16})")
+
+
+def up_now(thread, reply):
+    """The post a first message asked about, when the reply only has to say that it's up."""
+    messages=thread.get("messages") or []
+    if (not messages or any(m["mod"] for m in messages) or thread.get("before") or not thread.get("canReply")
+            or thread.get("archived") or thread.get("appealInfo") or thread.get("accountRules")
+            or restricted(thread) or moderator_application(thread)):
+        return None
+    match=UP_NOW.fullmatch((reply or "").strip())
+    return "t3_"+match[1] if match else None
+
+
 THANKS=re.compile(r"(?i)\b(?:thanks?|thank you|thx|thnx|ty|tysm|tyvm|tyty|cheers|appreciate(?:d| it| that| you| the)|much appreciated|gracias|obrigad[oa]|danke|merci)\b")
 OPEN_ISSUE=re.compile(
     r"(?i)[?？]|https?://|\b(?:but|except|however|why|what|when|how|could|would|can|unable|again|another|also|request|"
