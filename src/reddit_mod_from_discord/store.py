@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -50,6 +51,56 @@ class ViewRecord:
     created_at: float
 
 
+class _Cursor(sqlite3.Cursor):
+    """Reads every row up front, so no read stays open between awaits."""
+
+    _rows: list = []
+
+    def execute(self, sql, params=()):
+        super().execute(sql, params)
+        self._rows = super().fetchall() if self.description else []
+        return self
+
+    def fetchone(self):
+        return self._rows.pop(0) if self._rows else None
+
+    def fetchmany(self, size=1):
+        rows, self._rows = self._rows[:size], self._rows[size:]
+        return rows
+
+    def fetchall(self):
+        rows, self._rows = self._rows, []
+        return rows
+
+
+class _Connection(sqlite3.Connection):
+    """The connection every task shares.
+
+    Report previews write through a second connection. A write here fails as
+    locked if a read is still open from before that write, and sqlite3 leaves
+    the failed transaction open, so every later write fails too.
+    """
+
+    def cursor(self, factory=_Cursor):
+        return super().cursor(factory)
+
+    def execute(self, *args):
+        return self._run(self.cursor().execute, *args)
+
+    def executemany(self, *args):
+        return self._run(self.cursor().executemany, *args)
+
+    def _run(self, run, *args):
+        try:
+            return run(*args)
+        except sqlite3.OperationalError as e:
+            # A transaction that already wrote something holds the lock, so one
+            # that was refused it has nothing to lose
+            if self.in_transaction and "locked" in str(e):
+                self.rollback()
+            raise
+
+
 class BotStore:
     def __init__(self, db_path: str) -> None:
         self.db_path = db_path
@@ -57,7 +108,7 @@ class BotStore:
 
     async def connect(self) -> None:
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
-        self._conn = await aiosqlite.connect(self.db_path, timeout=12)
+        self._conn = await aiosqlite.connect(self.db_path, timeout=12, factory=_Connection)
         self._conn.row_factory = aiosqlite.Row
         await self._conn.execute_fetchall("PRAGMA journal_mode=WAL")
         from .report_preview import SCHEMA
