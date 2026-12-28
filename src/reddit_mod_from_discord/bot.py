@@ -119,6 +119,7 @@ class SetupRuntime:
     topic_window: int = -1
     review_cursor: int = 0
     mail_check: float = 0
+    checked_at: float = field(default_factory=time.monotonic)
     pending_advice: dict = field(default_factory=dict)
 
 
@@ -134,6 +135,7 @@ def refresh_batch(
 
 
 DEVVIT_RELAY_RETRY_DELAYS_S = (0, 15, 30, 60)
+CHECKS_LATE_S = 600
 _WEBHOOK_ID = re.compile(r"/webhooks/(\d+)/")
 
 
@@ -187,6 +189,8 @@ class RedditModBot(discord.Client):
                 continue
             runtime.poll_task = asyncio.create_task(self._poll_loop(guild, runtime))
             runtime.warm_task = asyncio.create_task(self._warm_removal_reasons_loop(runtime))
+        if os.getenv("ALERT_DM_USER_ID"):
+            _spawn(self._watch_checks(int(os.environ["ALERT_DM_USER_ID"])), "report check watch")
 
     async def on_interaction(self, interaction: discord.Interaction) -> None:
         try:
@@ -789,6 +793,37 @@ class RedditModBot(discord.Client):
                 logger.exception("Poll cycle failed for guild %s", guild.id)
             await asyncio.sleep(runtime.settings.poll_interval_minutes * 60)
 
+    async def _watch_checks(self, recipient: int) -> None:
+        stopped: set[str] = set()
+        while not self.is_closed():
+            await asyncio.sleep(60)
+            try:
+                await self._report_stopped_checks(recipient, stopped)
+            except Exception as exc:
+                logger.warning("Could not DM about report checks (%s)", type(exc).__name__)
+
+    async def _report_stopped_checks(self, recipient: int, stopped: set[str]) -> None:
+        """DM once when a setup goes ten minutes past its next check, and once when it recovers."""
+        now = time.monotonic()
+        late = {key for key, r in self._runtimes.items() if r.poll_task
+                and now - r.checked_at > r.settings.poll_interval_minutes * 60 + CHECKS_LATE_S}
+
+        def names(keys: set[str]) -> str:
+            return " and ".join(sorted(f"r/{self._runtimes[key].settings.reddit_subreddit}" for key in keys))
+
+        if new := late - stopped:
+            minutes = int(max(now - self._runtimes[key].checked_at for key in new) // 60)
+            await self._dm(recipient, f"Report checks for {names(new)} have been failing for {minutes} minutes, "
+                                      "so no new cards are being posted.")
+            stopped |= new
+        if back := stopped - late:
+            await self._dm(recipient, f"Report checks for {names(back)} are working again.")
+            stopped -= back
+
+    async def _dm(self, user_id: int, text: str) -> None:
+        user = self.get_user(user_id) or await self.fetch_user(user_id)
+        await user.send(text, suppress_embeds=True)
+
     async def _check_topics(self, guild: discord.Guild, runtime: SetupRuntime) -> None:
         try:
             await check_topics(runtime, guild, self.store)
@@ -941,6 +976,7 @@ class RedditModBot(discord.Client):
             # Also refresh known unhandled alerts to catch external changes.
             await self._refresh_unhandled_alerts(guild, runtime, skip_fullnames=seen_fullnames)
             await self._recheck_recently_handled(guild, runtime)
+            runtime.checked_at = time.monotonic()
             return posted
 
     async def _settle_waiting(self, guild: discord.Guild, runtime: SetupRuntime, fullname: str) -> None:

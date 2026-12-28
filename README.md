@@ -51,6 +51,7 @@ All of these are optional and go in `.env`.
 - `MAX_ITEM_AGE_HOURS`: ignore items older than this. Default 72.
 - `MODLOG_FETCH_LIMIT` and `MODLOG_MAX_AGE_DAYS`: how much mod log history to keep for the message. Defaults 100 and 30.
 - `DISCORD_SILENT_NOTIFICATIONS`: post without notifying the channel.
+- `ALERT_DM_USER_ID`: a Discord user ID to DM when a subreddit's report checks have failed for about ten minutes, and again when they recover. Off by default.
 - `DB_PATH` and `VIEW_STORE_TTL_HOURS`: where the SQLite database lives and how long message state is kept. Defaults `data/reddit_mod_from_discord.sqlite3` and 168.
 
 ## Getting a Reddit refresh token
@@ -86,7 +87,7 @@ Reddit is closing its public Data API. The Devvit app in [devvit/](devvit/README
 
 One bot can serve several subreddits, in one Discord server or several. Copy `multi_server_config.json.example` to `multi_server_config.json` and set `MULTI_SERVER_CONFIG_PATH=multi_server_config.json` in `.env`. `make run-docker` mounts the file automatically.
 
-Each top-level key is a setup name, and its values override the `.env` defaults for that setup. Give every setup a `discord_guild_id`, unless the setup name is the guild id itself. Two setups can share a guild to cover two subreddits in one server. Only the Discord token, `DB_PATH`, `VIEW_STORE_TTL_HOURS`, the demo options and `DEBUG_LOGS` can't be overridden. If a setup is missing a required value after merging, the bot won't start and logs which setups are incomplete.
+Each top-level key is a setup name, and its values override the `.env` defaults for that setup. Give every setup a `discord_guild_id`, unless the setup name is the guild id itself. Two setups can share a guild to cover two subreddits in one server. Only the Discord token, `DB_PATH`, `VIEW_STORE_TTL_HOURS`, `ALERT_DM_USER_ID`, the demo options and `DEBUG_LOGS` can't be overridden. If a setup is missing a required value after merging, the bot won't start and logs which setups are incomplete.
 
 ```json
 {
