@@ -72,7 +72,11 @@ def test_replaces_the_suggestion(monkeypatch):
         monkeypatch.setattr(last_look, name, AsyncMock(return_value=value))
     runtime = Obj(setup_id="pathofexile2", reddit=Obj(review_state=AsyncMock(return_value={})))
     p = post()
-    assert asyncio.run(last_look.enrich(p, runtime, None))
+    store = Obj(archive=AsyncMock())
+    assert asyncio.run(last_look.enrich(p, runtime, store))
+    kind, key, record = store.archive.await_args.args
+    assert kind == "look" and key.startswith("pathofexile2/t3_bow/") and record["look"] == "agreed"
+    assert [reader["rule"] for reader in record["readers"].values()] == ["3b", "3b"]
     assert p.advice["rule"] == "3b" and p.advice["last_look"] == "agreed" and p.advice["checked_media"] and "manual_notice" not in p.advice
 
 

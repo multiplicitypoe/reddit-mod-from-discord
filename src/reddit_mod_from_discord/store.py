@@ -634,6 +634,11 @@ class BotStore:
             handled,
         )
 
+    async def archive(self, kind: str, key: str, data: dict[str, Any]) -> None:
+        conn = self._require_conn()
+        await conn.execute("INSERT OR REPLACE INTO card_archive VALUES (?, ?, ?, ?)", (kind, key, int(time.time()), json.dumps(data)))
+        await conn.commit()
+
     async def mark_handled(self, fullname: str, setup_id: str) -> None:
         conn = self._require_conn()
         await conn.execute(

@@ -10,6 +10,7 @@ import asyncio
 import json
 import logging
 import os
+import time
 
 import aiohttp
 
@@ -86,7 +87,14 @@ async def enrich(p, runtime, store, get_setups=tuple):
     except Exception as exc:
         log.info("Last look unavailable for %s (%s)", p.fullname, type(exc).__name__)
         return False
-    result = combine(*(None if isinstance(plan, BaseException) else plan for plan in plans), p.subreddit.casefold())
+    plans = [None if isinstance(plan, BaseException) else plan for plan in plans]
+    result = combine(*plans, p.subreddit.casefold())
+    try:  # to see later which reader mods agree with, and what each one costs
+        await store.archive("look", f"{p.setup_id}/{p.fullname}/{int(time.time())}", dict(
+            quick=[(p.advice or {}).get(k) for k in ("recommendation", "rule")], look=(result or {}).get("last_look"),
+            readers={model: plan for (model, _), plan in zip(READERS, plans)}))
+    except Exception:
+        log.warning("Could not record the last look at %s", p.fullname)
     if not result:
         return False
     rule = result.get("rule")
@@ -129,4 +137,4 @@ async def judge(key, community, raw, rules, *, reports=(), comments=(), triggers
     choice = reply["choices"][0]
     if choice["finish_reason"] != "stop" or choice["message"].get("refusal"):
         return None
-    return json.loads(choice["message"]["content"])
+    return dict(json.loads(choice["message"]["content"]), usage=reply.get("usage"))
