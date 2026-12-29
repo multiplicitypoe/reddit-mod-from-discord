@@ -2,9 +2,10 @@
 
 These are the suggestions that moderators agreed with nearly every time: basic questions, fine posts that a filter held,
 more posts about the same outage, posts for the other game, problems with the author's own account, tools and AI posts
-without the explanation Rule 11 asks for, popular posts that people reported for no good reason and posts that tell
-someone in the community to fuck off. Everything else gets a card, and an hour later the card of a fine post or a post
-for the other game settles itself. Before a card goes out, last_look.py reads the post again and can approve it.
+without the explanation Rule 11 asks for, popular posts that people reported for no good reason, fine posts that were
+approved before and got reported again, and posts that tell someone in the community to fuck off. Everything else gets a
+card, and an hour later the card of a fine post or a post for the other game settles itself. Before a card
+goes out, last_look.py reads the post again and can approve it.
 """
 from __future__ import annotations
 
@@ -64,11 +65,19 @@ def quiet(score, comments, most=30):
 
 
 def action(p, waited: float = 0) -> str | None:
-    """"approve", the rule to remove it under, or None when it needs a card. Its card has been up for `waited` seconds."""
+    """"approve", the rule to remove it under, or None when it needs a card. Its card has been up for `waited` seconds.
+
+    New reports can bring back a post that was approved before. The approval stands unless a moderator changes it.
+    """
+    what = _action(p, waited)
+    return what if what == "approve" or not p.approved else None
+
+
+def _action(p, waited):
     advice = p.advice or {}
     text = f"{p.title or ''} {p.snippet or ''}"
     if (p.kind != "submission" or p.setup_id not in (FIRST_GAME, SECOND_GAME) or hold_warning(p)
-            or p.approved or p.handled or p.locked or disputed(p) or advice.get("manual_notice")):
+            or (p.approved and not p.num_reports) or p.handled or p.locked or disputed(p) or advice.get("manual_notice")):
         return None
     if advice.get("last_look"):  # it only suggests removals
         unclear = (MODS_ONLY.search(" ".join(advice.get("triggers", ()))) or SERVERS.search(p.title or "") or p.mod_reports
@@ -110,9 +119,11 @@ def action(p, waited: float = 0) -> str | None:
 
 
 async def still_held(p, runtime) -> bool:
+    """Nobody decided it in the meantime. For a post that was approved before, that means the new reports are still there."""
     try:
         state = await runtime.reddit.review_state(p.fullname)
-        return state.get("removed_by_category") == p.removed_by_category and not state.get("approved")
+        settled = not state.get("num_reports") if p.approved else state.get("approved")
+        return state.get("removed_by_category") == p.removed_by_category and not settled
     except Exception:
         return False
 

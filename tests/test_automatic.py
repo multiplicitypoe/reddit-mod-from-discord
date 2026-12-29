@@ -299,3 +299,27 @@ def test_a_last_look_approves_but_never_removes():
                     dict(seen, triggers=["reddit · Ban Evasion"])):
         assert automatic.action(post(**hidden, advice=changes)) is None
     assert automatic.action(post(**dict(hidden, mod_reports=["Look at this"]), advice=seen)) is None
+
+
+AGAIN = dict(LIKED, approved=True, score=40, advice=dict(FINE, last_look="agreed"))
+
+
+def test_new_reports_do_not_reopen_an_approved_post_that_is_still_fine():
+    assert automatic.action(post(**AGAIN)) == "approve"
+    assert automatic.action(post(**dict(LIKED, approved=True))) == "approve"
+    for changes in (dict(num_reports=0), dict(mod_reports=["Look at this"]), dict(advice=dict(FINE, last_look="split"))):
+        assert automatic.action(post(**dict(AGAIN, **changes))) is None
+
+
+def test_the_bot_never_removes_what_was_approved():
+    rude = dict(action="review", recommendation="remove", rule="3b", variant="inflammatory", cursing=True, why="Rude.")
+    assert automatic.action(post(advice=rude)) == "3b"
+    assert automatic.action(post(advice=rude, approved=True, num_reports=2)) is None
+
+
+@pytest.mark.parametrize("reports,cleared", [(3, True), (0, False)])
+def test_clears_the_new_reports_unless_somebody_already_did(reports, cleared):
+    runtime, store = setup()
+    runtime.reddit.review_state.return_value = dict(removed_by_category=None, approved=True, num_reports=reports)
+    assert asyncio.run(automatic.handle(post(**AGAIN), runtime, store, actor=7)) is cleared
+    assert runtime.reddit.approve_item.await_count == cleared
