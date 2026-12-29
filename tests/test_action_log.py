@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 sys.path.insert(0, os.path.dirname(__file__))
 
 from reddit_mod_from_discord.acting import pressed  # noqa: E402
+from reddit_mod_from_discord.bot import log_press  # noqa: E402
 from reddit_mod_from_discord.devvit_client import DevvitApiError  # noqa: E402
 from reddit_mod_from_discord.discord_ui import automatic  # noqa: E402
 from reddit_mod_from_discord.store import BotStore  # noqa: E402
@@ -89,3 +90,18 @@ def test_logging_never_stops_an_action():
         await service.approve_item("t3_bow")
         return True
     assert run(act, {})[0] is True
+
+
+def test_every_press_is_kept_even_when_nothing_changes_on_reddit(tmp_path):
+    async def act():
+        store = BotStore(str(tmp_path / "bot.sqlite3"))
+        await store.connect()
+        runtime = Obj(settings=Obj(reddit_mod_accounts={42: "Erin_Example"}))
+        await log_press(Obj(store=store, _get_runtimes_for_guild=lambda _: [runtime]), Obj(**vars(PRESS), channel_id=9, guild_id=1))
+        async with store._require_conn().execute("SELECT * FROM actions") as cursor:
+            row = dict(await cursor.fetchone())
+        await store.close()
+        return row
+    row = asyncio.run(act())
+    assert (row["op"], row["target"], row["actor"], row["outcome"]) == ("press", "5", "u/Erin_Example", "ok")
+    assert json.loads(row["why"])["button"] == "report:remove" and json.loads(row["why"])["channel"] == 9
