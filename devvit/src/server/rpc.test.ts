@@ -218,9 +218,21 @@ test('recent posts leave out anything removed or from another community', async 
   const {rpc, posts, reddit} = fakes()
   const p = posts.t3_p1!
   reddit.getNewPosts = () => ({get: async () => [
-    {...p, id: 't3_up', removed: false, spam: false}, {...p, id: 't3_gone', removed: true},
+    {...p, id: 't3_up', removed: false, spam: false, flair: {text: 'Tool'}}, {...p, id: 't3_gone', removed: true},
     {...p, id: 't3_held', removedByCategory: 'automod_filtered'}, {...p, id: 't3_far', subredditName: 'elsewhere'},
   ]})
-  const {items} = await rpc('recentPosts') as {items: {id: string}[]}
-  assert.deepEqual(items.map(x => x.id), ['t3_up'])
+  const {items} = await rpc('recentPosts') as {items: {id: string, flair: string}[]}
+  assert.deepEqual(items.map(x => [x.id, x.flair]), [['t3_up', 'Tool']])
+})
+
+test("an author's comments come only from their own post", async () => {
+  const {rpc, comments, reddit} = fakes()
+  const c = comments.t1_c1!
+  reddit.getCommentsByUser = args => {
+    assert.equal(args.username, 'Carol_Example')
+    return {get: async () => [{...c, body: 'I drew every bow by hand.'}, {...c, body: 'gone', removed: true},
+      {...c, body: 'elsewhere', postId: 't3_far'}]}
+  }
+  assert.deepEqual(await rpc('authorComments', {id: 't3_p1'}), {items: ['I drew every bow by hand.']})
+  await assert.rejects(rpc('authorComments', {id: 't3_other'}), (e: RpcError) => e.status === 403)
 })

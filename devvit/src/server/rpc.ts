@@ -255,7 +255,14 @@ export async function handleRpc(body: unknown, reddit: RedditLike, subreddit: st
       return {items: posts.filter(p => p.subredditName.toLowerCase() === subreddit.toLowerCase() && !p.removed && !p.spam &&
         !p.removedByCategory && p.authorName && p.authorName !== '[deleted]').map(p => ({
         id: p.id, title: p.title.slice(0, 300), body: (p.body ?? '').slice(0, 300),
-        created: p.createdAt.getTime() / 1000, comments: p.numberOfComments}))}
+        created: p.createdAt.getTime() / 1000, comments: p.numberOfComments, flair: p.flair?.text ?? ''}))}
+    }
+    case 'authorComments': {
+      // What the author added to their own post, such as how they made something.
+      const post = await thing(a.id)
+      if (!isPost(post) || !post.authorName || post.authorName === '[deleted]' || !reddit.getCommentsByUser) return {items: []}
+      const recent = await reddit.getCommentsByUser({username: post.authorName, sort: 'new', limit: 100, pageSize: 100}).get(100)
+      return {items: recent.filter(c => c.postId === post.id && !c.removed && !c.spam).map(c => c.body.slice(0, 2500)).slice(-10)}
     }
     case 'participation': {
       // Count local activity only. A bounded sample cannot prove inactivity or promotion.
