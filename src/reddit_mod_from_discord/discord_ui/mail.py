@@ -12,7 +12,7 @@ from typing import Any
 import discord
 from discord import app_commands
 
-from reddit_mod_from_discord.acting import acting_discord_user
+from reddit_mod_from_discord.acting import acting_discord_user, pressed
 from reddit_mod_from_discord.discord_ui.held import _ACTION
 
 DENIED = "You need the configured mod channel, a mod role and a linked Reddit account with mail permission."
@@ -282,6 +282,7 @@ async def dispatch(bot, interaction, sub: str, owner: int, *, appeals=False, con
     if not runtime:
         await interaction.followup.send(DENIED, **PRIVATE)
         return
+    pressed(interaction, "reply" if reply is not None else None)
     token = acting_discord_user.set(owner)
     try:
         if reply is not None:

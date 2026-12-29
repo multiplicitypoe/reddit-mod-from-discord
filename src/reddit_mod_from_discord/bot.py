@@ -5,6 +5,8 @@ import logging
 import os
 import re
 from datetime import datetime, timezone
+from functools import partial
+from logging.handlers import TimedRotatingFileHandler
 import time
 from pathlib import Path
 from dataclasses import dataclass, field
@@ -17,6 +19,7 @@ from dotenv import load_dotenv
 from reddit_mod_from_discord.config import ResolvedSettings, Settings, load_settings, resolve_settings
 from reddit_mod_from_discord import report_preview
 from reddit_mod_from_discord.devvit_alerts import parse_alert
+from reddit_mod_from_discord.acting import cause, pressed
 from reddit_mod_from_discord.discord_ui import automatic, dispute, last_look, post_advice, tool_posts
 from reddit_mod_from_discord.discord_ui.card_edits import EDITS
 from reddit_mod_from_discord.discord_ui.topics import check_topics
@@ -141,6 +144,19 @@ CHECKS_LATE_S = 600
 _WEBHOOK_ID = re.compile(r"/webhooks/(\d+)/")
 
 
+async def log_press(bot, interaction: discord.Interaction) -> None:
+    """Every press, form and command, also the ones that change nothing on Reddit."""
+    try:
+        pressed(interaction)
+        why = dict(cause.get() or {}, channel=interaction.channel_id)
+        names = {r.settings.reddit_mod_accounts.get(interaction.user.id) for r in bot._get_runtimes_for_guild(interaction.guild_id or 0)}
+        entry = await bot.store.log_action(setup="discord", op="press", target=str(why["card"] or interaction.channel_id),
+                                           moderator=next(iter(names - {None}), None), why=why, sent={})
+        await bot.store.finish_action(entry, "ok")
+    except Exception as exc:
+        logger.warning("Could not log a button press (%s)", type(exc).__name__)
+
+
 class RedditModBot(discord.Client):
     def __init__(self, settings: Settings) -> None:
         intents = discord.Intents.default()
@@ -200,6 +216,7 @@ class RedditModBot(discord.Client):
             Path(self.settings.db_path).with_name("last-press").touch()
         except (AttributeError, OSError):
             pass
+        await log_press(self, interaction)
         card = expired_menu(interaction)
         if not card:
             return
@@ -1504,6 +1521,9 @@ class RedditModBot(discord.Client):
     ) -> SetupRuntime:
         settings = self._get_resolved_settings(setup_id, overrides)
         reddit = DemoRedditService() if self.settings.demo_mode else self._reddit_for(settings)
+        if isinstance(reddit, DevvitRedditService):
+            reddit.log_action = partial(self.store.log_action, setup=setup_id)
+            reddit.finish_action = self.store.finish_action
         allowed_role_ids = set(settings.discord_allowed_role_ids or ())
         return SetupRuntime(
             setup_id=setup_id,
@@ -1585,10 +1605,23 @@ class RedditModBot(discord.Client):
             raise RuntimeError("Missing required settings for setup(s): " + missing_ids)
 
 
+def keep_logs(folder: Path, days: int = 60) -> None:
+    """A copy of the log that outlives restarts and updates. The container's own log is gone after each one."""
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        saved = TimedRotatingFileHandler(folder / "relay.log", when="midnight", utc=True, backupCount=days, encoding="utf-8")
+    except OSError:
+        logger.warning("Could not open the saved log", exc_info=True)
+        return
+    saved.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    logging.getLogger().addHandler(saved)
+
+
 def main() -> None:
     load_dotenv()
     settings = load_settings()
     logging.basicConfig(level=logging.DEBUG if settings.debug_logs else logging.INFO)
+    keep_logs(Path(settings.db_path).with_name("logs"))
     install_discord_reconnect_log_compaction()
     bot = RedditModBot(settings)
     bot.run(settings.discord_token)

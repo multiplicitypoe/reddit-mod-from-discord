@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 import discord
 
 from .. import mail_metrics
-from ..acting import acting_discord_user, unprompted
+from ..acting import acting_discord_user, by_moderator, cause, pressed
 from . import mail_format, mail_topics as topics, mail_sources, mail_history
 from .mail_plan import same_versions, Plan, eligible_item, plain_thanks, plan_for, up_now, moderator_application
 from .mail_advice import recommend, question_plan, question_link, settled_by
@@ -691,6 +691,7 @@ class MailCards:
                         self,owner,root,op,tag,draft,recipient(interaction.message),cfg.reddit_subreddit,
                         thread_note=thread_note))
                     return
+                pressed(interaction,op)
                 token = acting_discord_user.set(owner)
                 try:
                     async with mail_metrics.measure(self.bot.store,op,usage,card=root):
@@ -1036,7 +1037,11 @@ class MailCards:
             if (incoming and incoming.get("first_delivery") and thread.get("id") == cid
                     and moderator_application(thread)):
                 from .applications import annotate
-                thread = await annotate(runtime, self.bot.store, thread, event, created)
+                alone=cause.set(dict(by="bot",rule="application note"))
+                try:
+                    thread = await annotate(runtime, self.bot.store, thread, event, created)
+                finally:
+                    cause.reset(alone)
         finally:
             acting_discord_user.reset(token)
         if thread["id"] != cid or thread["revision"].split("/")[2] != event or not thread["messages"]:
@@ -1422,13 +1427,14 @@ class MailCards:
             if len(self.asked)>=500:
                 self.asked.clear()
             self.asked.add(key)
-            if await settled_by(thread,row["suggestion"])<.9:
+            sure=await settled_by(thread,row["suggestion"])
+            if sure<.9:
                 return
-            alone=unprompted.set(True)
+            alone=cause.set(dict(by="bot",rule="post is up reply",sure=sure,post=post,state=state,asked=thread["messages"][0]["text"][:500]))
             try:
                 problem=await self.apply_decision(runtime,guild,cid,row,"explain",row["suggestion"])
             finally:
-                unprompted.reset(alone)
+                cause.reset(alone)
             logger.info("Told someone their post is up (%s)%s",cid,": "+problem if problem else "")
         except Exception as exc:
             logger.warning("Could not tell someone their post is up (%s, %s)",cid,type(exc).__name__)
@@ -1441,6 +1447,7 @@ class MailCards:
                 or thread.get("archived")):
             return False
         token=acting_discord_user.set(acting_discord_user.get() or guild.owner_id)
+        alone=cause.set(dict(by="bot",rule="ended with thanks",asked=thread["messages"][-1]["text"][:200]))
         try:
             result=await runtime.reddit.resolve_mail(cid,thread["revision"],close=True,body=None,post=None)
             if result.get("closed"):
@@ -1450,6 +1457,7 @@ class MailCards:
             logger.warning("Could not close a finished modmail (%s)",type(exc).__name__)
             return False
         finally:
+            cause.reset(alone)
             acting_discord_user.reset(token)
 
     async def answered(self, runtime, guild, cid, previous_event, label="Replied", *, thread=None, body=None):
@@ -1514,8 +1522,8 @@ class MailCards:
             if isinstance(channel,discord.TextChannel) and await self.bot.store.mail_topic(runtime.setup_id,cid):
                 actor=None
                 if body:
-                    actor=(mail_format.AUTOMATIC if unprompted.get()
-                           else runtime.settings.reddit_mod_accounts.get(acting_discord_user.get()))
+                    actor=(runtime.settings.reddit_mod_accounts.get(acting_discord_user.get()) if by_moderator()
+                           else mail_format.AUTOMATIC)
                 await topics.render(self.bot.store,runtime.setup_id,cid,channel,thread,data,
                                     view,actor=actor,outcome=label,body=body,mirror=topics.mirroring(self.bot),community=runtime.settings.reddit_subreddit)
             else:

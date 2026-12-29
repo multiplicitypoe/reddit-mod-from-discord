@@ -22,7 +22,7 @@ from typing import Any
 import aiohttp
 
 from reddit_mod_from_discord import mail_metrics
-from reddit_mod_from_discord.acting import acting_discord_user
+from reddit_mod_from_discord.acting import acting_discord_user, by_moderator, cause
 from reddit_mod_from_discord.models import ReportedItem, ThingKind
 from reddit_mod_from_discord.reddit_client import (
     RedditService,
@@ -45,6 +45,7 @@ REQUEST_TIMEOUT_S = 35  # Devvit server calls are cut off at 30s.
 RETRYABLE_OPS = {"mailOpen", "topicCheck", "whoami", "reports", "state", "commentExtras", "wiki", "rules", "modlog", "recentPosts", "authorComments", "approve", "remove", "lock", "ignoreReports"}
 RETRY_DELAY_S = 1.0
 # Calls that act on Reddit. Setups with reddit_mod_accounts send the acting mod with these.
+MAIL_WRITES = {"mailReply", "mailResolve", "mailUnban", "mailNote", "mailFollowup", "mailReopen"}
 ACTING_OPS = {"approve", "remove", "lock", "ignoreReports", "reply", "ban", "modmail", "feedbackRequest"}
 
 
@@ -70,6 +71,8 @@ class DevvitRedditService:
         self._token = settings.devvit_external_token
         # Removal messages go through the Data API while it lasts (see config.devvit_removal_messages).
         self._fallback = fallback
+        self.log_action: Any = None  # keeps a record of every change made on Reddit
+        self.finish_action: Any = None
         self._session: aiohttp.ClientSession | None = None
         self._app_username: str | None = None
         self._removal_reasons_cache: dict[tuple[str, str], tuple[float, RemovalReasonSet]] = {}
@@ -85,6 +88,46 @@ class DevvitRedditService:
         return name
 
     async def _call(self, op: str, **args: Any) -> dict[str, Any]:
+        if op not in ACTING_OPS | MAIL_WRITES or self.log_action is None:
+            return await self._attempt(op, **args)
+        return await self._logged(op, args, self._attempt(op, **args))
+
+    async def _logged(self, op: str, args: dict[str, Any], call: Any) -> Any:
+        entry = await self._log_start(op, args) if self.log_action else None
+        try:
+            result = await call
+        except BaseException as exc:
+            await self._log_end(entry, f"{type(exc).__name__}: {exc}"[:300])
+            raise
+        # A reply's body or a conversation doesn't belong in the outcome, only what happened.
+        done = {k: v for k, v in (result if isinstance(result, dict) else {}).items() if isinstance(v, bool) or k in ("id", "permalink", "conversationId")}
+        await self._log_end(entry, json.dumps(done) if done else "ok")
+        return result
+
+    async def _log_start(self, op: str, args: dict[str, Any]) -> int | None:
+        """Written before the call, so that a crash halfway still leaves a trace. A failure here never stops the action."""
+        try:
+            why = dict(cause.get() or dict(by="bot", rule="not recorded"))
+            user = acting_discord_user.get()
+            sent = {k: v for k, v in args.items() if k not in ("subreddit", "id", "revision", "event") and v is not None}
+            if op in MAIL_WRITES and by_moderator():  # their own words to a member stay on Reddit
+                sent = {k: f"{len(v)} characters" if isinstance(v, str) and k in ("body", "note", "threadNote") else v
+                        for k, v in sent.items()}
+            return await self.log_action(
+                op=op, target=args.get("id") or args.get("username") or args.get("recipient"),
+                moderator=self.settings.reddit_mod_accounts.get(user) if by_moderator() else None, why=why, sent=sent)
+        except Exception:
+            logger.warning("Could not log %s before it ran", op, exc_info=True)
+            return None
+
+    async def _log_end(self, entry: int | None, outcome: str) -> None:
+        try:
+            if entry is not None:
+                await self.finish_action(entry, outcome)
+        except Exception:
+            logger.warning("Could not log how an action ended", exc_info=True)
+
+    async def _attempt(self, op: str, **args: Any) -> dict[str, Any]:
         if op in {"mailList", "mailOpen", "mailReply", "mailResolve", "mailUnban","mailNote","mailFollowup","mailReopen"} or (op in ACTING_OPS and self.settings.reddit_mod_accounts):
             args["actingMod"] = self._acting_mod()
         # A busy read may be the only way to verify an earlier write. Give
@@ -98,7 +141,7 @@ class DevvitRedditService:
                 return result
             except (DevvitApiError, aiohttp.ClientError, TimeoutError) as exc:
                 mail_metrics.event(op, attempt=attempt, error=exc)
-                if op in {"mailReply","mailResolve","mailUnban","mailNote","mailFollowup","mailReopen"}:
+                if op in MAIL_WRITES:
                     raise  # Only _deliver_checked may retry a write, after reading the same turn.
                 limited = isinstance(exc, DevvitApiError) and exc.status == 429
                 if attempt == attempts or (not limited and (op not in RETRYABLE_OPS or
@@ -495,7 +538,8 @@ class DevvitRedditService:
         public_as_subreddit: bool,
     ) -> None:
         if self._fallback is not None and not self.settings.devvit_removal_messages:
-            await self._fallback.send_removal_message(fullname, message_body, message_title, mod_note, public_as_subreddit)
+            await self._logged("remove", dict(id=fullname, body=message_body, modNote=mod_note), self._fallback.send_removal_message(
+                fullname, message_body, message_title, mod_note, public_as_subreddit))
             return
         # Without the Data API the message is a distinguished reply from the app's account,
         # stickied on posts.

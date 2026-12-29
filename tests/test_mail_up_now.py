@@ -9,7 +9,7 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from reddit_mod_from_discord.acting import acting_discord_user  # noqa: E402
+from reddit_mod_from_discord.acting import acting_discord_user, pressed as press_button  # noqa: E402
 from reddit_mod_from_discord.discord_ui import mail_cards, mail_format  # noqa: E402
 from reddit_mod_from_discord.discord_ui.mail_plan import UP_NOW  # noqa: E402
 from reddit_mod_from_discord.discord_ui.mail_recent import plan  # noqa: E402
@@ -84,6 +84,7 @@ def test_only_a_moderator_who_pressed_gets_credit(monkeypatch, pressed):
 
     async def press():
         acting_discord_user.set(7)
+        press_button(Obj(user=Obj(id=7), data=dict(custom_id="explain"), message=None))
         await apply()
     asyncio.run(press() if pressed else cards.send_up_now(runtime, guild, "mail"))
     speaker = mail_format.speaker(dict(mod=True, moderator=render.await_args.kwargs["actor"]))

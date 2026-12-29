@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import re
 
-from reddit_mod_from_discord.acting import acting_discord_user
+from reddit_mod_from_discord.acting import acting_discord_user, cause
 from reddit_mod_from_discord.removal_reasons import render_removal_message
 
 from . import post_media
@@ -124,6 +124,8 @@ async def handle(p, runtime, store, *, actor, has_card=False, waited: float = 0)
         return False
     # The app only acts for a moderator, so this counts as the server owner's, like the other automatic actions.
     token = acting_discord_user.set(actor)
+    alone = cause.set(dict(by="bot", rule=what, waited=round(waited), had_card=has_card, title=p.title, held_by=p.held_by,
+                           score=p.score, reports=p.num_reports, advice=p.advice))
     claimed = False
     try:
         if what == "approve":
@@ -160,6 +162,7 @@ async def handle(p, runtime, store, *, actor, has_card=False, waited: float = 0)
             await store.release_notice(p.setup_id, p.fullname)  # so that the card's button can send it
         return False
     finally:
+        cause.reset(alone)
         acting_discord_user.reset(token)
     if not has_card:
         await store.mark_handled(p.fullname, runtime.setup_id)

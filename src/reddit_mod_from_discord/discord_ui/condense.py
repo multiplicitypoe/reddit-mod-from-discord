@@ -18,7 +18,7 @@ import discord
 from discord import app_commands
 
 from .topic_review import alert_posts, open_posts, preview, Focus
-from reddit_mod_from_discord.acting import acting_discord_user
+from reddit_mod_from_discord.acting import acting_discord_user, pressed
 from reddit_mod_from_discord.discord_ui.report_view import _spawn
 from reddit_mod_from_discord.permissions import is_allowed_moderator
 
@@ -95,6 +95,7 @@ async def _private_preview(bot, interaction, setup_id, *, alert=False):
     message = await interaction.edit_original_response(
         content=f"Preparing today's r/{sub} feedback preview. Nothing will be published or removed.")
     acting_discord_user.set(uid)
+    pressed(interaction)
     _spawn(_private_result(bot, runtime, uid, message), "private feedback preview")
 
 
@@ -151,6 +152,7 @@ def condense_command(bot: RedditModBot) -> app_commands.Command:
             await interaction.response.send_message("I can't reply in this channel. Use this in one I can see.", ephemeral=True)
             return
         acting_discord_user.set(interaction.user.id)
+        pressed(interaction)
         await interaction.response.send_message(
             f"{'Drafting' if for_real else 'Dry run: drafting'} the r/{runtime.settings.reddit_subreddit} "
             "feedback megathread from today's posts. I'll reply here when it's ready to read."
@@ -225,6 +227,7 @@ class PublishDraftButton(
             await interaction.response.send_message("Allowed mod role required.", ephemeral=True)
             return
         acting_discord_user.set(interaction.user.id)
+        pressed(interaction)
         await interaction.response.edit_message(view=None)
         _spawn(_run(runtime, interaction.message, interaction.user, "publish", self), "feedback publish")
 

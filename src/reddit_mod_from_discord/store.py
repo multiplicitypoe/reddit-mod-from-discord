@@ -105,6 +105,10 @@ class BotStore:
     def __init__(self, db_path: str) -> None:
         self.db_path = db_path
         self._conn: aiosqlite.Connection | None = None
+        try:  # written by the deploy script, so an action can be traced to the code that took it
+            self.version: str | None = Path(db_path).with_name("version").read_text().strip() or None
+        except OSError:
+            self.version = None
 
     async def connect(self) -> None:
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
@@ -245,6 +249,11 @@ class BotStore:
             CREATE TABLE IF NOT EXISTS note_events (
                 message INTEGER PRIMARY KEY, created REAL NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS actions (
+                id INTEGER PRIMARY KEY, at REAL NOT NULL, setup TEXT NOT NULL, op TEXT NOT NULL, target TEXT,
+                actor TEXT NOT NULL, why TEXT NOT NULL, sent TEXT NOT NULL, outcome TEXT NOT NULL, version TEXT
+            );
+            CREATE INDEX IF NOT EXISTS actions_target ON actions(target);
             CREATE TABLE IF NOT EXISTS mail_action_counts (
                 day TEXT NOT NULL, action TEXT NOT NULL, edit TEXT NOT NULL, duration TEXT NOT NULL,
                 path TEXT NOT NULL, result TEXT NOT NULL, total INTEGER NOT NULL,
@@ -633,6 +642,24 @@ class BotStore:
             int(message_id) if message_id is not None else None,
             handled,
         )
+
+    async def log_action(self, *, setup: str, op: str, target: str | None, moderator: str | None,
+                         why: dict[str, Any], sent: dict[str, Any]) -> int:
+        """Every change made on Reddit: who or what set it off, and why. `actor` is 'bot' unless a moderator pressed something."""
+        conn = self._require_conn()
+        person = why.get("by") == "moderator"
+        async with conn.execute(
+            "INSERT INTO actions(at, setup, op, target, actor, why, sent, outcome, version) VALUES (?, ?, ?, ?, ?, ?, ?, 'started', ?)",
+            (time.time(), setup, op, target, "u/" + moderator if person and moderator else "moderator" if person else "bot",
+             json.dumps(why, default=str), json.dumps(sent, default=str), self.version)) as cursor:
+            entry = cursor.lastrowid
+        await conn.commit()
+        return entry
+
+    async def finish_action(self, entry: int, outcome: str) -> None:
+        conn = self._require_conn()
+        await conn.execute("UPDATE actions SET outcome = ? WHERE id = ?", (outcome, entry))
+        await conn.commit()
 
     async def archive(self, kind: str, key: str, data: dict[str, Any]) -> None:
         conn = self._require_conn()
