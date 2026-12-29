@@ -1,7 +1,8 @@
 """Handles held posts with one clear answer, so that nobody has to press a button for them.
 
 These are the suggestions that moderators agreed with nearly every time: basic questions, fine posts that a filter held,
-more posts about the same outage, posts for the other game, problems with the author's own account and posts that tell
+more posts about the same outage, posts for the other game, problems with the author's own account, tools and AI posts
+without the explanation Rule 11 asks for, popular posts that people reported for no good reason and posts that tell
 someone in the community to fuck off. Everything else gets a card, and an hour later the card of a fine post or a post
 for the other game settles itself.
 """
@@ -15,6 +16,7 @@ from reddit_mod_from_discord.removal_reasons import render_removal_message
 
 from . import post_media
 from .post_advice import FIRST_GAME, SECOND_GAME
+from .post_decision import POPULAR
 from .queue_guidance import disputed, hold_warning, matching_reason, reasons
 from .report_view import notice_reason
 
@@ -43,9 +45,22 @@ def wrong_game(p, waited):
             and not p.mod_reports and not p.reports_ignored and quiet(p.score, p.num_comments))
 
 
-def quiet(score, comments):
+def popular(p):
+    """Reports on a post that readers like and that breaks no rule. Approving it clears them."""
+    return (not p.held_by and not p.removed and p.num_reports > 0 and not p.mod_reports and not p.reports_ignored
+            and (p.score or 0) >= POPULAR and (p.advice or {}).get("recommendation") == "approve")
+
+
+def unexplained(p):
+    """A tool or AI post that Rule 11 removes. Held ones often have the reports and comments that got them held."""
+    advice = p.advice or {}
+    return (advice.get("recommendation") == "remove" and advice.get("rule") == "11" and not p.mod_reports
+            and not p.reports_ignored and bool(p.held_by or advice.get("tool_check")) and quiet(p.score, p.num_comments, 60))
+
+
+def quiet(score, comments, most=30):
     """Nobody would miss it. Moderators keep the popular ones."""
-    return (score or 0) <= 10 and (comments or 0) <= 30
+    return (score or 0) <= 10 and (comments or 0) <= most
 
 
 def action(p, waited: float = 0) -> str | None:
@@ -55,10 +70,16 @@ def action(p, waited: float = 0) -> str | None:
     if (p.kind != "submission" or p.setup_id not in (FIRST_GAME, SECOND_GAME) or hold_warning(p)
             or p.approved or p.handled or p.locked or disputed(p) or advice.get("manual_notice")):
         return None
+    if advice.get("blunt"):
+        return None  # the reads disagreed on its tone, so a moderator approves it
     if advice.get("cursing") and advice.get("recommendation") == "remove":
         return "3b"  # reports, votes and replies don't change this one
     if wrong_game(p, waited):
         return "4"
+    if popular(p):
+        return "approve"
+    if unexplained(p):
+        return "11"
     if (not p.held_by or reasons(p) or p.num_reports > 0
             or (p.num_comments or 0) > MAX_COMMENTS or (p.score or 0) > 5):
         return None
@@ -106,12 +127,12 @@ async def handle(p, runtime, store, *, actor, has_card=False, waited: float = 0)
             await runtime.reddit.approve_item(p.fullname)
             if not has_card:
                 await store.mark_handled(p.fullname, runtime.setup_id)
-            log.info("Approved held post %s%s", p.fullname, " after nobody answered its card" if waited >= WAIT_S else "")
+            log.info("Approved %s%s", p.fullname, " after nobody answered its card" if waited >= WAIT_S else "")
             return True
         if not p.held_by:
             state = await runtime.reddit.review_state(p.fullname)
             if (state.get("removed") or state.get("removed_by_category") or state.get("approved") or state.get("locked")
-                    or (what != "3b" and not quiet(state.get("score"), state.get("num_comments")))):
+                    or (what != "3b" and not quiet(state.get("score"), state.get("num_comments"), 60 if what == "11" else 30))):
                 return False
         rules = await runtime.reddit.fetch_removal_reasons(p.subreddit, kind=p.kind)
         rule = matching_reason(rules, p.kind, what, p.advice)

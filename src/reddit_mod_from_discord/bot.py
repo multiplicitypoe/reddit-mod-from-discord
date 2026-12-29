@@ -17,7 +17,7 @@ from dotenv import load_dotenv
 from reddit_mod_from_discord.config import ResolvedSettings, Settings, load_settings, resolve_settings
 from reddit_mod_from_discord import report_preview
 from reddit_mod_from_discord.devvit_alerts import parse_alert
-from reddit_mod_from_discord.discord_ui import automatic, dispute, post_advice
+from reddit_mod_from_discord.discord_ui import automatic, dispute, post_advice, tool_posts
 from reddit_mod_from_discord.discord_ui.card_edits import EDITS
 from reddit_mod_from_discord.discord_ui.topics import check_topics
 from reddit_mod_from_discord.discord_ui.held import held_command
@@ -121,6 +121,8 @@ class SetupRuntime:
     mail_check: float = 0
     checked_at: float = field(default_factory=time.monotonic)
     pending_advice: dict = field(default_factory=dict)
+    tool_check: float = 0
+    seen_tools: set[str] = field(default_factory=set)
 
 
 def refresh_batch(
@@ -783,6 +785,9 @@ class RedditModBot(discord.Client):
                 if runtime.settings.feedback_requests and isinstance(runtime.reddit, DevvitRedditService):
                     await self._check_topics(guild, runtime)
                 if (not self.settings.demo_mode and isinstance(runtime.reddit, DevvitRedditService)
+                        and time.monotonic() >= runtime.tool_check):
+                    await self._check_tools(guild, runtime)
+                if (not self.settings.demo_mode and isinstance(runtime.reddit, DevvitRedditService)
                         and runtime.settings.discord_mail_channel_id and time.monotonic() >= runtime.mail_check):
                     runtime.mail_check = time.monotonic() + 600
                     try:
@@ -829,6 +834,13 @@ class RedditModBot(discord.Client):
             await check_topics(runtime, guild, self.store)
         except Exception:
             logger.exception("Could not check feedback suggestions for %s", runtime.setup_id)
+
+    async def _check_tools(self, guild: discord.Guild, runtime: SetupRuntime) -> None:
+        runtime.tool_check = time.monotonic() + 600
+        try:
+            await tool_posts.check(runtime, self.store, runtime.seen_tools, actor=guild.owner_id)
+        except Exception:
+            logger.exception("Could not check tool posts for %s", runtime.setup_id)
 
     async def _poll_once(self, guild: discord.Guild, runtime: SetupRuntime, *, scheduled: bool = False, requested: str | None = None) -> int:
         async with runtime.poll_lock:

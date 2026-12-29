@@ -258,3 +258,31 @@ def test_cursing_at_someone_is_removed_however_popular(changes, removed):
     rude = post(**changes, advice=dict(action="review", recommendation="remove", rule="3b", variant="inflammatory", cursing=True, why="Rude."))
     assert asyncio.run(automatic.handle(rude, runtime, store, actor=7)) is removed
     assert runtime.reddit.send_removal_message.await_count == removed
+
+
+LIKED = dict(removed_by_category=None, removed=False, action_log=[], num_reports=3, user_reports=["This is spam x3"], score=1800, num_comments=200,
+             title="My bow has a name now", advice=dict(FINE, agreed=None))
+
+
+def test_clears_reports_on_a_popular_post_that_breaks_no_rule():
+    assert automatic.action(post(**LIKED)) == "approve"
+    for changes in (dict(score=60), dict(mod_reports=["Look at this"]), dict(user_reports=["Rule 6: misinformation x3"]),
+                    dict(advice=dict(ADVICE, rule="3b"))):
+        assert automatic.action(post(**dict(LIKED, **changes))) is None
+
+
+def test_removes_held_tools_without_an_explanation():
+    tool = dict(ADVICE, rule="11", variant=None)
+    assert automatic.action(post(advice=tool)) == "11"
+    assert automatic.action(post(advice=tool, num_reports=5, user_reports=["AI-generated x5"], num_comments=37, score=0)) == "11"
+    assert automatic.action(post(advice=tool, score=90)) is None
+    assert automatic.action(post(advice=tool, num_comments=300)) is None
+    assert automatic.action(post(advice=dict(tool, recommendation=None))) is None
+    # Reports alone don't settle it while the post is up.
+    assert automatic.action(post(advice=tool, removed_by_category=None, removed=False, num_reports=3)) is None
+
+
+def test_a_moderator_approves_harsh_criticism():
+    blunt = dict(FINE, agreed=None, blunt=True)
+    assert automatic.action(post(title="My bow has a name now", advice=blunt), 7200) is None
+    assert automatic.action(post(**dict(LIKED, advice=blunt))) is None
