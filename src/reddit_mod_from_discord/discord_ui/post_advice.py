@@ -68,13 +68,12 @@ joke or actual game fan fiction. Explain what makes it relevant or incidental. D
 quoted dialogue is an attack. 3b covers direct insults and calls for someone to be hurt, including developers. These take priority over inflammatory criticism.
 Under 3b, direct dishonesty means """ + CRITERIA["dishonesty"] + """
 Quote the author's actual label with its target. Even if an image is unseen, assess
-explicit name-calling in the text. Do not infer what the image shows. Use 3b_inflammatory for the author's
-own inflammatory ridicule of game design or testing. Apply this to POSTS. Check the title
+explicit name-calling in the text. Do not infer what the image shows. Use 3b_inflammatory for
+contempt or bait aimed at people: the developers, the company, other players or the moderators. Check the title
 and body individually. One instance suffices, even in otherwise useful, detailed feedback.
-Dismissing a change as a joke (even "what a joke of a change") or sneering that nobody even tested it qualifies on its
-own. A rhetorical jab framed as a question still counts. Distinguish sincere questions
-about testing, attributed speech the author isn't endorsing, actual jokes, disappointment,
-a negative comparison and ordinary swearing about the game. Those alone aren't violations.
+Rude words about the game are always criticism, never 3b: "stupid network code", "this piece of crap", "what a joke
+of a change", "this boss is bullshit". So is saying the developers didn't test something, can't fix it or did a bad job.
+Attributed speech the author isn't endorsing, jokes and swearing at themselves aren't violations either.
 Swearing aimed at the developers or the company, not at the game or themselves, is a direct insult under 3b.
 A fair complaint behind it doesn't excuse it.
 Rule 1d applies when """ + CRITERIA["account"] + """
@@ -115,10 +114,11 @@ CHECKS = {
 GAME_CHECK="Game reference: waystones for maps, the Trial of the Sekhemas, uncut skill gems and the Mad Wolf of Ogham identify the sequel. Both games have maps, tiers, bosses and the Witch. Does the POST ITSELF exclusively concern Path of Exile 2 gameplay in the first game's community? Independently identify the game from the author's exact words, including any named boss or location. No for comparisons, shared topics, uncertainty, or claims only found in reports or replies. When a verified original is included, read its title and body together with the local post. Its community gives context but cannot by itself prove a violation."
 
 
-TONE_CHECK = ("Does the author personally ridicule a design choice as a joke or mock whether anyone tested it, "
+TONE_CHECK = ("Does the author insult, mock or swear at people: the developers, the company, other players or the moderators, "
               "in the title OR body? Either alone is enough for Rule 3b on posts even with detailed feedback. "
-              "Also answer yes if the author swears at the developers or the company themselves. "
-              "Exclude non-endorsed quotations, genuine questions, literal jokes, profanity about the game alone and civil disappointment.")
+              "Answer no if the rude words are about the game, its code, design, balance, bosses or performance, however harsh, "
+              "or if the author says the developers didn't test something, can't fix it or did a bad job. "
+              "Exclude non-endorsed quotations, genuine questions, jokes and swearing about themselves.")
 
 
 # The short removal notice omits a case explicitly covered in the rules wiki.
@@ -383,8 +383,8 @@ def choose(facts, plan, answers):
         # Two distinct reads agree about the author's tone and the quoted words
         # are present. Don't display a speculative rationale from the first pass.
         sure=not caution and scores["relevant"]>=.85 and scores.get("covered",1)>=.80
-        why=("I’d remove this for the wording. They can repost the same feedback without the jab."
-             if sure else caution or "Check whether the author is mocking the work or quoting someone else.")
+        why=("It insults people, not just the game. They can repost the same feedback without that."
+             if sure else caution or "Check whether the author is insulting someone or quoting them.")
         return dict(action="remove" if sure else "review",rule="3b",variant="inflammatory",
                     why=why,quote=plan["quote"][:140])
     if plan["rule"]=="3b_inflammatory":
@@ -399,7 +399,7 @@ def choose(facts, plan, answers):
         return dict(action="review",rule=None,why="I couldn’t see the flair. Check it against the post.")
     if scores.get("inflammatory",0)>=.85 and plan["action"]=="approve":
         return dict(action="review",rule="3b",variant="inflammatory",
-                    why="The feedback may be useful. Check whether the author mocks the work or how it was tested.")
+                    why="The feedback may be useful. Check whether the author insults someone. Rude words about the game are fine.")
     decision=plan["action"]
     sequel = scores.get("sequel",0)
     if sequel>=.65 and decision=="approve":
@@ -1089,6 +1089,37 @@ async def account_sign(key, facts, answer, first):
     return dict(first or {}, action="review", rule="1d", doubt=True)
 
 
+AT_PEOPLE = (
+    "Does the author, in their own words, insult, swear at or threaten a person, a group of players, the moderators, the "
+    "developers or the company? Yes for 'you dumb fucks', 'horrible company', 'fuck whoever designed him', calling the "
+    "developers cowards or liars, or calling another member's posts garbage. No if the rude words are about the game, its "
+    "code, graphics, design, bosses or performance, such as 'stupid network code', 'piece of crap', 'laughable' or 'an insult "
+    "to programming', however harsh. No for saying the developers can't fix something, didn't test it, did a bad job, treat "
+    "players badly or want money. No for a complaint about what a kind of player or creator does, without naming anyone, "
+    "or for insults aimed at themselves or at people somewhere else, such as on Facebook.")
+SLUR = re.compile(r"(?i)\b(?:retard\w*|fag(?:s|got\w*)?|trann(?:y|ies)|troons?|nigg\w*|spics?|chinks?)\b")
+
+
+async def about_people(key, facts, result):
+    """Rude words about the game aren't a reason to remove a post. The first read often takes them for one."""
+    if (not result or result.get("rule") != "3b" or result.get("variant") == "accusation"
+            or "remove" not in (result.get("action"), result.get("recommendation"))
+            or SLUR.search(f"{facts['title']} {facts['body']}")):
+        return result
+    async with aiohttp.ClientSession(headers={"Authorization": "Bearer " + key},
+                                     timeout=aiohttp.ClientTimeout(total=8)) as session:
+        async def call(method, **payload):
+            return await request(session, method, dict(model=MODEL, **payload))
+        try:
+            scores = await check_decision_from_post(call, {k: facts[k] for k in ("title", "body")}, {"people": AT_PEOPLE})
+        except Exception:
+            return result
+    if not scores or scores["people"] >= .5:
+        return result
+    return dict(action="review", recommendation="approve", rule=None, direct=True, blunt=True,
+                why="It’s harsh, but it doesn’t insult anyone here. I’d keep it as criticism.")
+
+
 async def scope_review(call, facts, plan, fallback):
     """Check individual account disputes independently of the report labels."""
     if (not any(plan["quote"] in facts[k] for k in ("title","body"))
@@ -1133,7 +1164,7 @@ async def verify(call, facts, plan, catalog, *, images=()):
 
 
 def with_policy(facts):
-    data=dict(facts,post_policy="Rule 3b_inflammatory: the author calling a mechanic or change a joke, even with profanity in the middle, OR mocking whether anyone tested it, OR swearing at the developers or company themselves is inflammatory. One instance alone warrants removal, regardless of the rest. Exclude quotation without endorsement, plain disappointment or a genuine question.")
+    data=dict(facts,post_policy="Rule 3b_inflammatory: insulting, mocking or swearing at people, including the developers or company themselves, is inflammatory. One instance alone warrants removal, regardless of the rest. Rude words about the game, its code, a mechanic or a change are criticism and stay, and so does saying the developers didn't test something or did a bad job. Exclude quotation without endorsement and genuine questions.")
     if facts["community"]==FIRST_GAME:
         data["community_scope"]=(
             "This is the first game subreddit. Rule 4 excludes standalone sequel gameplay, "
@@ -1581,6 +1612,8 @@ async def enrich(p,runtime,store,get_setups=tuple,*,retry=False,rechecking_autho
                     result=settle(answer,await account_sign(key,facts,answer,result),facts,held=bool(p.held_by),score=int(raw.get("score") or 0))
                 except Exception as exc:
                     log.info("Direct answer unavailable (%s)",type(exc).__name__)
+            if runtime.setup_id in (FIRST_GAME, SECOND_GAME):
+                result=await about_people(key,facts,result)
             if (result and result.get("rule")=="1d" and not result.get("recommendation") and not result.get("doubt") and p.held_by
                     and any("Account issues" in t for t in facts.get("triggers",[]))):
                 # AutoModerator's account filter already said the same.

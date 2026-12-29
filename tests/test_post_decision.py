@@ -351,3 +351,15 @@ def test_a_post_that_curses_at_someone_comes_down(monkeypatch, title, body, answ
     asyncio.run(a.enrich(p, Obj(setup_id=a.SECOND_GAME, reddit=reddit), Obj()))
     assert bool(request.await_count) is asked
     assert automatic.action(p) == ("3b" if (answer or 0) > .5 and target == "community" else "approve")
+
+
+@pytest.mark.parametrize("score,text,expected", [
+    (.1, "What stupid network code!", "approve"), (.9, "What stupid developers!", "remove"), (.1, "This boss is retarded.", "remove")])
+def test_rude_words_about_the_game_arent_a_removal(monkeypatch, score, text, expected):
+    from unittest.mock import AsyncMock
+
+    from reddit_mod_from_discord.discord_ui import post_advice
+    monkeypatch.setattr(post_advice, "check_decision_from_post", AsyncMock(return_value=dict(people=score)))
+    first = dict(action="remove", recommendation="remove", rule="3b", variant="inflammatory", why="Rude.")
+    result = asyncio.run(post_advice.about_people("key", dict(title="Lag", body=text), first))
+    assert result["recommendation"] == expected

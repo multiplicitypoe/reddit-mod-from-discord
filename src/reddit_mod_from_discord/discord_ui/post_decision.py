@@ -45,6 +45,9 @@ Keep a question that needs more:
 
 Feedback. Criticism of the game stays, even harsh or badly argued. Insults and contempt aimed at people or
 the company don't, such as calling it a horrible company, and neither does bait written to annoy players.
+Rude words about the game are criticism, not abuse: calling its code stupid, a boss bullshit, a
+change a joke or the whole game a piece of crap, or saying the developers didn't test it or did a bad job. Criticizing
+what a kind of player or creator does, without naming anyone, is an opinion.
 Swearing about the game, their luck or themselves is fine. Swearing aimed at the developers or the company by name is
 abuse. Remove it under 3b even when the complaint behind it is fair, and one line of it in the title is enough.
 
