@@ -12,8 +12,8 @@ from datetime import datetime, timezone
 import discord
 
 from .. import mail_metrics
-from ..acting import acting_discord_user
-from . import mail_topics as topics, mail_sources, mail_history
+from ..acting import acting_discord_user, unprompted
+from . import mail_format, mail_topics as topics, mail_sources, mail_history
 from .mail_plan import same_versions, Plan, eligible_item, plain_thanks, plan_for, up_now, moderator_application
 from .mail_advice import recommend, question_plan, question_link, settled_by
 from .mail_tools import TEMPLATES, quick_replies, repeat_card, repeat_key
@@ -1424,7 +1424,11 @@ class MailCards:
             self.asked.add(key)
             if await settled_by(thread,row["suggestion"])<.9:
                 return
-            problem=await self.apply_decision(runtime,guild,cid,row,"explain",row["suggestion"])
+            alone=unprompted.set(True)
+            try:
+                problem=await self.apply_decision(runtime,guild,cid,row,"explain",row["suggestion"])
+            finally:
+                unprompted.reset(alone)
             logger.info("Told someone their post is up (%s)%s",cid,": "+problem if problem else "")
         except Exception as exc:
             logger.warning("Could not tell someone their post is up (%s, %s)",cid,type(exc).__name__)
@@ -1508,7 +1512,10 @@ class MailCards:
             view=self.receipt_view(cid,revision,closed_event=previous_event if closed and not dict(old).get("duplicate_of") else None,
                                    follow=bool(thread.get("canFollowup")))
             if isinstance(channel,discord.TextChannel) and await self.bot.store.mail_topic(runtime.setup_id,cid):
-                actor=runtime.settings.reddit_mod_accounts.get(acting_discord_user.get()) if body else None
+                actor=None
+                if body:
+                    actor=(mail_format.AUTOMATIC if unprompted.get()
+                           else runtime.settings.reddit_mod_accounts.get(acting_discord_user.get()))
                 await topics.render(self.bot.store,runtime.setup_id,cid,channel,thread,data,
                                     view,actor=actor,outcome=label,body=body,mirror=topics.mirroring(self.bot),community=runtime.settings.reddit_subreddit)
             else:

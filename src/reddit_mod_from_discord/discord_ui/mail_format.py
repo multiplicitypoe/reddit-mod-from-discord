@@ -66,8 +66,13 @@ def display(text):
     return "".join(out).strip()
 
 
+AUTOMATIC="the bot"  # has a space, so it can't be a Reddit name
+
+
 def speaker(msg):
     who=msg.get("moderator")
+    if msg["mod"] and who==AUTOMATIC:
+        return "Mod bot · Automatic reply"
     if not msg["mod"]:
         return "Member"
     return "Mod · u/"+plain(who) if who else "Mod team"

@@ -353,7 +353,7 @@ async def recover_echo(room, panel, msg, part, bot_id):
         if prior.author.id!=bot_id:
             continue
         heading, _, text=prior.content.partition("\n>>> ")
-        if not heading.startswith(("**Mod ·","**Mod team")) or text!=part:
+        if not heading.startswith(("**Mod ·","**Mod team","**Mod bot")) or text!=part:
             return None
         if msg.get("date"):
             stamp=discord.utils.parse_time(msg["date"])

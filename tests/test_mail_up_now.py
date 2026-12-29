@@ -4,11 +4,13 @@ import sys
 from types import SimpleNamespace as Obj
 from unittest.mock import AsyncMock
 
+import discord
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from reddit_mod_from_discord.discord_ui import mail_cards  # noqa: E402
+from reddit_mod_from_discord.acting import acting_discord_user  # noqa: E402
+from reddit_mod_from_discord.discord_ui import mail_cards, mail_format  # noqa: E402
 from reddit_mod_from_discord.discord_ui.mail_plan import UP_NOW  # noqa: E402
 from reddit_mod_from_discord.discord_ui.mail_recent import plan  # noqa: E402
 
@@ -49,3 +51,40 @@ def test_tells_them_once_without_a_press(monkeypatch):
 ])
 def test_anything_else_waits_for_a_moderator(monkeypatch, changes):
     assert send(monkeypatch, **changes) == 0
+
+
+@pytest.mark.parametrize("pressed", [True, False])
+def test_only_a_moderator_who_pressed_gets_credit(monkeypatch, pressed):
+    """The archer's reply went out by itself, so it can't be signed with the server owner's name."""
+    class Inbox(discord.TextChannel):
+        def __init__(self):
+            pass
+
+        def get_partial_message(self, _):
+            return Obj()
+
+    thread = dict(id="mail", member="archer", canReply=True, archived=False, revision="s/1/e", lastMemberId="e", subject="My post",
+                  messages=[dict(mod=False, text="Why was my bow post held?")])
+    row = dict(answered=0, duplicate_of=None, revision="s/1/e", event="e", suggestion=REPLY, decision="close/x", card=5, closed=None)
+    store = Obj(mail_card=AsyncMock(return_value=row), mail_topic=AsyncMock(return_value=True), mark_mail_answered=AsyncMock())
+    cards = mail_cards.MailCards(Obj(store=store, user=Obj(id=1)))
+    render = AsyncMock()
+    monkeypatch.setattr(mail_cards.topics, "render", render)
+    monkeypatch.setattr(mail_cards, "private_inbox", AsyncMock(return_value=True))
+    monkeypatch.setattr(mail_cards, "receipt", lambda *a, **k: None)
+    monkeypatch.setattr(mail_cards, "settled_by", AsyncMock(return_value=.97))
+    monkeypatch.setattr(cards, "receipt_view", lambda *a, **k: None)
+    runtime = Obj(setup_id="example", settings=Obj(discord_mail_channel_id=3, reddit_subreddit="bows", reddit_mod_accounts={7: "fletcher"}),
+                  reddit=Obj(open_mail=AsyncMock(return_value=thread), review_state=AsyncMock(return_value=dict(author="archer"))))
+    guild = Obj(owner_id=7, id=2, get_channel=lambda _: Inbox())
+
+    async def apply(*_):
+        await cards.render_receipt(runtime, guild, "mail", "e", "Replied · Closed", thread, REPLY)
+    cards.apply_decision = apply
+
+    async def press():
+        acting_discord_user.set(7)
+        await apply()
+    asyncio.run(press() if pressed else cards.send_up_now(runtime, guild, "mail"))
+    speaker = mail_format.speaker(dict(mod=True, moderator=render.await_args.kwargs["actor"]))
+    assert speaker == ("Mod · u/fletcher" if pressed else "Mod bot · Automatic reply")
