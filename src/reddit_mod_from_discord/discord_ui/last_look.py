@@ -1,7 +1,8 @@
-"""A slower, better read of the posts that still need somebody after an hour.
+"""A slower, better read of the posts that the quick checks can't settle, before a card goes out.
 
 The quick checks leave a card without a suggestion whenever they disagree, which was most of the queue. This one sees
 everything at once: the post, its pictures, votes, reports and comments, and how the head moderator settled similar posts.
+A post that both readers approve never gets a card. If it can't be read in time, its open card gets another try each poll.
 """
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ import os
 
 import aiohttp
 
-from . import post_media
+from . import automatic, post_media
 from .mail_advice import request
 from .post_advice import FIRST_GAME, SECOND_GAME, eligible, reply_context, reserve_review, with_original_media
 from .post_decision import PROMPT, SUGGESTED, parse, video_title
@@ -20,13 +21,12 @@ from .post_rules import clean, current_rules, reports_for, triggers
 from .queue_guidance import matches_notice
 
 log = logging.getLogger(__name__)
-WAIT_S = 3600
 LOOKS_PER_DAY = 100
 READERS = (("gpt-6-luna", "medium"), ("gpt-6.2-sol", "low"))  # the second one words the suggestion
 
 GUIDE = PROMPT + """
 
-This post has waited an hour for a moderator. You're the last look before it's settled, so weigh everything:
+The quick checks couldn't settle this post. You're the last look before a moderator has to, so weigh everything:
 the words, the pictures, the votes, the reports and what readers wrote. Decide what the head moderator would do.
 - Votes matter. A post with 100 points or more stays unless it insults a person, spreads hate, or advertises cheats,
   currency or paid services. Reports on popular posts are mostly from people who dislike the topic.
@@ -50,9 +50,11 @@ SCHEMA = dict(
                     confidence=dict(type="integer", description="0 to 100")))
 
 
-def due(p, runtime, waited):
+def due(p, runtime):
     advice = p.advice or {}
-    return (waited >= WAIT_S and p.setup_id in (FIRST_GAME, SECOND_GAME) and bool(advice)
+    if automatic.action(p, automatic.WAIT_S) not in (None, "approve"):
+        return False  # its card removes it after an hour
+    return (p.setup_id in (FIRST_GAME, SECOND_GAME) and bool(advice)
             and (not p.approved or p.num_reports > 0)
             and not (advice.get("last_look") or advice.get("cursing") or advice.get("retry_at")) and eligible(p, runtime))
 
@@ -93,6 +95,9 @@ async def enrich(p, runtime, store, get_setups=tuple):
     # The flags keep the quick checks from replacing it on the next refresh.
     kept = {k: v for k, v in (p.advice or {}).items() if k.startswith("checked_") or k in (
         "creation_checked", "author_rechecked", "pricing_checked", "related_hold", "change")}
+    if (p.held_by and not p.num_reports and result.get("recommendation") == "approve"
+            and (p.advice or {}).get("recommendation") == "approve"):
+        kept["backed"] = True  # a quick check and the better reader say approve, so it still settles after an hour
     p.advice = dict(kept, **result, **(dict(triggers=labels) if labels else {}))
     log.info("Last look %s %s %s %s", p.fullname, result["last_look"], result.get("recommendation"), rule)
     return True

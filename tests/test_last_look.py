@@ -45,14 +45,15 @@ def test_nothing_changes_without_the_better_reader():
     assert last_look.combine(plan(), None, "pathofexile2") is None
 
 
-def test_waits_an_hour_and_looks_once(monkeypatch):
+def test_looks_once_and_leaves_what_settles_itself(monkeypatch):
     monkeypatch.setenv("MAIL_ADVICE_KEY", "not a key")
-    monkeypatch.setenv("DISCUSSION_EVIDENCE_SETUPS", "pathofexile2")
+    monkeypatch.setenv("DISCUSSION_EVIDENCE_SETUPS", "pathofexile,pathofexile2")
     runtime = Obj(setup_id="pathofexile2")
-    assert last_look.due(post(), runtime, 3700)
-    assert not last_look.due(post(), runtime, 600)
-    assert not last_look.due(post(approved=True, num_reports=0), runtime, 3700)
-    assert not last_look.due(post(advice=dict(last_look="agreed")), runtime, 3700)
+    assert last_look.due(post(), runtime)
+    assert not last_look.due(post(approved=True, num_reports=0), runtime)
+    assert not last_look.due(post(advice=dict(last_look="agreed")), runtime)
+    sequel = dict(action="review", recommendation="remove", rule="4", redirect=True, why="Path of Exile 2.")
+    assert not last_look.due(post(setup_id="pathofexile", advice=sequel), Obj(setup_id="pathofexile"))
 
 
 def test_keeps_the_old_suggestion_when_it_fails(monkeypatch):
@@ -73,3 +74,17 @@ def test_replaces_the_suggestion(monkeypatch):
     p = post()
     assert asyncio.run(last_look.enrich(p, runtime, None))
     assert p.advice["rule"] == "3b" and p.advice["last_look"] == "agreed" and p.advice["checked_media"] and "manual_notice" not in p.advice
+
+
+@pytest.mark.parametrize("quick,reports,backed", [("approve", 0, True), ("remove", 0, False), ("approve", 3, False)])
+def test_a_close_call_that_a_quick_check_backs_still_settles(monkeypatch, quick, reports, backed):
+    monkeypatch.setenv("MAIL_ADVICE_KEY", "not a key")
+    for name, value in dict(reserve_review=True, with_original_media={}, current_rules=dict(removal_reasons=[]), reply_context=[]).items():
+        monkeypatch.setattr(last_look, name, AsyncMock(return_value=value))
+    monkeypatch.setattr(last_look, "judge", AsyncMock(side_effect=[plan("unsure"), plan()]))
+    runtime = Obj(setup_id="pathofexile2", reddit=Obj(review_state=AsyncMock(return_value={})))
+    p = post(advice=dict(action="review", recommendation=quick, rule=None, why="A bow."), num_reports=reports, user_reports=[],
+             removed=True, removed_by_category="automod_filtered")
+    assert asyncio.run(last_look.enrich(p, runtime, None))
+    assert last_look.automatic.action(p, 60) is None
+    assert last_look.automatic.action(p, 3700) == ("approve" if backed else None)

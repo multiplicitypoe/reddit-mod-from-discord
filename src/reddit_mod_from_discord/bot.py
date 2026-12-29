@@ -942,6 +942,10 @@ class RedditModBot(discord.Client):
                     continue
                 if not requested and await automatic.handle(payload, runtime, self.store, actor=guild.owner_id):
                     continue
+                if (last_look.due(payload, runtime)
+                        and await last_look.enrich(payload, runtime, self.store, lambda: self._get_runtimes_for_guild(guild.id))
+                        and not requested and await automatic.handle(payload, runtime, self.store, actor=guild.owner_id)):
+                    continue
                 view = ReportView(
                     payload=payload,
                     store=self.store,
@@ -1332,9 +1336,8 @@ class RedditModBot(discord.Client):
                 return False
             changed = True
 
-        waited = time.time() - discord.utils.snowflake_time(message_id).timestamp()
         if (view_record and (new_report is not None or refreshed_state) and not resolved_action and not payload.handled
-                and last_look.due(payload, runtime, waited)
+                and last_look.due(payload, runtime)
                 and await last_look.enrich(payload, runtime, self.store, lambda: self._get_runtimes_for_guild(guild.id))):
             if await self.store.get_view(message_id) != view_record:
                 return False

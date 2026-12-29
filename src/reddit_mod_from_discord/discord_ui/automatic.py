@@ -4,7 +4,7 @@ These are the suggestions that moderators agreed with nearly every time: basic q
 more posts about the same outage, posts for the other game, problems with the author's own account, tools and AI posts
 without the explanation Rule 11 asks for, popular posts that people reported for no good reason and posts that tell
 someone in the community to fuck off. Everything else gets a card, and an hour later the card of a fine post or a post
-for the other game settles itself. Cards that are still open then get a last look (last_look.py), which can approve them.
+for the other game settles itself. Before a card goes out, last_look.py reads the post again and can approve it.
 """
 from __future__ import annotations
 
@@ -73,7 +73,8 @@ def action(p, waited: float = 0) -> str | None:
     if advice.get("last_look"):  # it only suggests removals
         unclear = (MODS_ONLY.search(" ".join(advice.get("triggers", ()))) or SERVERS.search(p.title or "") or p.mod_reports
                    or p.reports_ignored)
-        return "approve" if advice["last_look"] == "agreed" and advice.get("recommendation") == "approve" and not unclear else None
+        settled = advice["last_look"] == "agreed" or (advice.get("backed") and waited >= WAIT_S)
+        return "approve" if settled and advice.get("recommendation") == "approve" and not unclear else None
     if advice.get("blunt"):
         return None  # the reads disagreed on its tone, so a moderator approves it
     if advice.get("cursing") and advice.get("recommendation") == "remove":
