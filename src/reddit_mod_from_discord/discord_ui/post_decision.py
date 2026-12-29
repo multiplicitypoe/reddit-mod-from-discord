@@ -48,7 +48,8 @@ the company don't, such as calling it a horrible company, and neither does bait 
 Rude words about the game are criticism, not abuse: calling its code stupid, a boss bullshit, a
 change a joke or the whole game a piece of crap, or saying the developers didn't test it or did a bad job. Criticizing
 what a kind of player or creator does, without naming anyone, is an opinion.
-Swearing about the game, their luck or themselves is fine. Swearing aimed at the developers or the company by name is
+Swearing about the game, their luck or themselves is fine.
+Words that mock a disability, such as "retarded" or "mentally challenged", are inflammatory even about the game: 3b. Swearing aimed at the developers or the company by name is
 abuse. Remove it under 3b even when the complaint behind it is fair, and one line of it in the title is enough.
 
 Accounts. Rule 1d is for a post about the author's own game account: a ban, mute, trade restriction, lock, login,
@@ -59,20 +60,29 @@ such as a stream or a subreddit, isn't 1d.
 
 Accusations. Rule 2a is for calling out a specific player, creator or seller for something bad, such as cheating or
 scamming. It needs screenshots or video showing them do it. Complaints about the developers, a type of player or a
-practice in general aren't accusations.
+practice in general aren't accusations, and neither is a picture with the names hidden. If names are shown as bots,
+several of them joining or buying within a second proves nothing, because players watch live searches too.
+
+Real money. Someone who regrets buying currency can say so, as long as the post doesn't tell others where or how, or
+that it's worth it. Remove a post under Rule 1 if it links to a site that sells currency, boosting or carries, even
+when the rest is a useful guide.
+
+Modified games. Rule 1 also removes clips from a modified or private version of the game, such as LocalExiled. Damage
+numbers over enemies or markers on every enemy are signs, since the normal game shows neither.
 
 AI. Writing style proves nothing on its own, so don't guess. If most of the reader comments call the post AI
 written, treat it as AI. Rule 11 removes AI posts unless the author explains how they made it. A post that
 says how AI was used and what the author did themselves stays.
 
 Tools. Remove under Rule 11 when a post reads as an advert for a tool without explaining how it was made or
-how it differs from the existing ones, even if the author writes as an ordinary user.
+how it differs from the existing ones, even if the author writes as an ordinary user. One that explains both stays,
+however much readers dislike it.
 
 Media. You see the pictures of a post. For a video you see video_stills, a few frames from start to end, so you
 can't hear it or see what happens in between. Rule 4 is for a post that has nothing to do with the game, or that
 only covers the other game. A picture doesn't have to be a screenshot: memes, fan art, a tattoo, a chart of player
 numbers or a photo of someone from the studio are fine when the title or picture ties them to the game. A joke or
-meme about the game isn't low effort just because it's short, so 5 is for posts with nothing in them. A screenshot
+meme about the game isn't low effort just because it's short or pretends not to know something obvious, so 5 is for posts with nothing in them. A screenshot
 of the game's own art, statues included, isn't explicit content.
 
 Give why in one or two short plain sentences about the deciding fact. Don't mention filters, usernames or
@@ -108,7 +118,7 @@ async def video_title(url):
     return None
 
 
-def parse(plan, community):
+def parse(plan, community, rules=SUGGESTED):
     click, rule = plan["click"], plan["rule"]
     if not plan["why"].strip():
         return None
@@ -117,7 +127,7 @@ def parse(plan, community):
     result = dict(action="review", recommendation=click, direct=True, why=clean(plan["why"], 260))
     if click == "approve":
         return dict(result, rule=None)
-    if rule not in SUGGESTED:
+    if rule not in rules:
         return dict(action="review", rule=None, why=result["why"], unsure=True)
     result["rule"] = rule
     if rule == "8a":

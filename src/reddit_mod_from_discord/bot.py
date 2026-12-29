@@ -17,7 +17,7 @@ from dotenv import load_dotenv
 from reddit_mod_from_discord.config import ResolvedSettings, Settings, load_settings, resolve_settings
 from reddit_mod_from_discord import report_preview
 from reddit_mod_from_discord.devvit_alerts import parse_alert
-from reddit_mod_from_discord.discord_ui import automatic, dispute, post_advice, tool_posts
+from reddit_mod_from_discord.discord_ui import automatic, dispute, last_look, post_advice, tool_posts
 from reddit_mod_from_discord.discord_ui.card_edits import EDITS
 from reddit_mod_from_discord.discord_ui.topics import check_topics
 from reddit_mod_from_discord.discord_ui.held import held_command
@@ -1328,6 +1328,14 @@ class RedditModBot(discord.Client):
             changed = True
 
         elif await post_advice.sync_related(payload, self.store):
+            if await self.store.get_view(message_id) != view_record:
+                return False
+            changed = True
+
+        waited = time.time() - discord.utils.snowflake_time(message_id).timestamp()
+        if (view_record and (new_report is not None or refreshed_state) and not resolved_action and not payload.handled
+                and last_look.due(payload, runtime, waited)
+                and await last_look.enrich(payload, runtime, self.store, lambda: self._get_runtimes_for_guild(guild.id))):
             if await self.store.get_view(message_id) != view_record:
                 return False
             changed = True

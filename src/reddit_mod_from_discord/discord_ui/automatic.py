@@ -4,7 +4,7 @@ These are the suggestions that moderators agreed with nearly every time: basic q
 more posts about the same outage, posts for the other game, problems with the author's own account, tools and AI posts
 without the explanation Rule 11 asks for, popular posts that people reported for no good reason and posts that tell
 someone in the community to fuck off. Everything else gets a card, and an hour later the card of a fine post or a post
-for the other game settles itself.
+for the other game settles itself. Cards that are still open then get a last look (last_look.py), which can approve them.
 """
 from __future__ import annotations
 
@@ -70,6 +70,10 @@ def action(p, waited: float = 0) -> str | None:
     if (p.kind != "submission" or p.setup_id not in (FIRST_GAME, SECOND_GAME) or hold_warning(p)
             or p.approved or p.handled or p.locked or disputed(p) or advice.get("manual_notice")):
         return None
+    if advice.get("last_look"):  # it only suggests removals
+        unclear = (MODS_ONLY.search(" ".join(advice.get("triggers", ()))) or SERVERS.search(p.title or "") or p.mod_reports
+                   or p.reports_ignored)
+        return "approve" if advice["last_look"] == "agreed" and advice.get("recommendation") == "approve" and not unclear else None
     if advice.get("blunt"):
         return None  # the reads disagreed on its tone, so a moderator approves it
     if advice.get("cursing") and advice.get("recommendation") == "remove":
@@ -93,7 +97,7 @@ def action(p, waited: float = 0) -> str | None:
         return None if unclear else "approve"
     if advice.get("recommendation") != "remove":
         return None
-    if rule == "8a" and variant == "short_help" and p.setup_id == SECOND_GAME:
+    if rule == "8a" and variant == "short_help":
         return rule if len(text) <= MAX_CHARS or "Network issues" in triggers else None
     if rule == "7" and variant == "outage" and advice.get("topic"):
         return rule

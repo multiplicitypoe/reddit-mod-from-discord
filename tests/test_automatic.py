@@ -93,7 +93,6 @@ def test_a_failed_move_gets_a_card():
 
 
 @pytest.mark.parametrize("changes", [
-    dict(setup_id="pathofexile"),
     dict(removed_by_category=None, removed=False),
     dict(advice=dict(ADVICE, recommendation="approve", rule=None)),
     dict(advice=dict(ADVICE, variant="valuation")),
@@ -286,3 +285,17 @@ def test_a_moderator_approves_harsh_criticism():
     blunt = dict(FINE, agreed=None, blunt=True)
     assert automatic.action(post(title="My bow has a name now", advice=blunt), 7200) is None
     assert automatic.action(post(**dict(LIKED, advice=blunt))) is None
+
+
+def test_moves_questions_in_both_communities():
+    assert automatic.action(post(setup_id="pathofexile")) == "8a"
+
+
+def test_a_last_look_approves_but_never_removes():
+    seen = dict(FINE, last_look="agreed")
+    hidden = dict(title="I made a tool that names your bow", num_reports=5, user_reports=["AI-generated x5"], num_comments=73, score=0)
+    assert automatic.action(post(**hidden, advice=seen)) == "approve"
+    for changes in (dict(seen, last_look="split"), dict(ADVICE, last_look="agreed"), dict(ADVICE, rule="11", variant=None, last_look="agreed"),
+                    dict(seen, triggers=["reddit · Ban Evasion"])):
+        assert automatic.action(post(**hidden, advice=changes)) is None
+    assert automatic.action(post(**dict(hidden, mod_reports=["Look at this"]), advice=seen)) is None

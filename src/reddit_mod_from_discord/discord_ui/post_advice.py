@@ -1097,7 +1097,7 @@ AT_PEOPLE = (
     "to programming', however harsh. No for saying the developers can't fix something, didn't test it, did a bad job, treat "
     "players badly or want money. No for a complaint about what a kind of player or creator does, without naming anyone, "
     "or for insults aimed at themselves or at people somewhere else, such as on Facebook.")
-SLUR = re.compile(r"(?i)\b(?:retard\w*|fag(?:s|got\w*)?|trann(?:y|ies)|troons?|nigg\w*|spics?|chinks?)\b")
+SLUR = re.compile(r"(?i)\b(?:retard\w*|mentally (?:challenged|deficient|handicapped|disabled)|fag(?:s|got\w*)?|trann(?:y|ies)|troons?|nigg\w*|spics?|chinks?)\b")
 
 
 async def about_people(key, facts, result):
