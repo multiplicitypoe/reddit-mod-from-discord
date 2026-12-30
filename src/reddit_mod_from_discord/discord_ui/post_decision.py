@@ -36,6 +36,7 @@ Keep a question that needs more:
   detailed account of why a combination doesn't give the numbers it should,
 - how the game works or is designed more broadly, or its story and lore, even in one line,
 - an unusual question that experienced players would have to test or argue about,
+- whether other players have the same lag, ping, login or server problem right now, which nobody can look up,
 - a question about playing Ruthless, a Path of Exile 1 mode with too few players to be seen in the thread,
 - something only the developers could answer, such as when old cosmetics will work in the new game,
 - a joke or meme phrased as a question,
@@ -63,7 +64,8 @@ scamming. It needs screenshots or video showing them do it. Complaints about the
 practice in general aren't accusations, and neither is a picture with the names hidden. If names are shown as bots,
 several of them joining or buying within a second proves nothing, because players watch live searches too.
 
-Real money. Someone who regrets buying currency can say so, as long as the post doesn't tell others where or how, or
+Real money. Theories about what bots and currency sellers do to the economy stay, also provocative ones. Someone who
+regrets buying currency can say so, as long as the post doesn't tell others where or how, or
 that it's worth it. Remove a post under Rule 1 if it links to a site that sells currency, boosting or carries, even
 when the rest is a useful guide.
 
@@ -80,7 +82,8 @@ however much readers dislike it.
 
 Media. You see the pictures of a post. For a video you see video_stills, a few frames from start to end, so you
 can't hear it or see what happens in between. Rule 4 is for a post that has nothing to do with the game, or that
-only covers the other game. A picture doesn't have to be a screenshot: memes, fan art, a tattoo, a chart of player
+only covers the other game. Both games have items with the same names, such as Mageblood, so a name alone doesn't show
+which game it is. A picture doesn't have to be a screenshot: memes, fan art, a tattoo, a chart of player
 numbers or a photo of someone from the studio are fine when the title or picture ties them to the game. A joke or
 meme about the game isn't low effort just because it's short or pretends not to know something obvious, so 5 is for posts with nothing in them. A screenshot
 of the game's own art, statues included, isn't explicit content.

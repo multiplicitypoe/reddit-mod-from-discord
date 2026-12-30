@@ -1,0 +1,102 @@
+"""Puts a post back once its author has added what Rule 11 asks for.
+
+The notice says what is missing, and authors do edit it in, but nobody looks at a removed post again. This compares the
+text and the author's own comments with how they were at the removal. After a change, the tool check and both last look
+readers have to find nothing left to fix. It only touches removals made through this app, never one that a moderator made
+on Reddit or decided again since.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import os
+import re
+import time
+
+import aiohttp
+
+from reddit_mod_from_discord.acting import acting_discord_user, cause
+
+from . import last_look, tool_posts
+from .post_advice import FIRST_GAME, SECOND_GAME, clean, reserve_review
+from .post_decision import MIN_CONFIDENCE
+from .post_rules import current_rules
+
+log = logging.getLogger(__name__)
+WATCH_S = 5 * 86400
+EVERY_S = 600
+CHECKS_PER_DAY = 30
+APP = "pathofexile-modqueue"
+_looked: dict[str, float] = {}
+
+
+def digest(raw, comments):
+    return hashlib.sha256(json.dumps([raw.get("title"), raw.get("body") or "", sorted(comments)]).encode()).hexdigest()
+
+
+async def ours(store, setup, fullname):
+    """True while our removal is the last decision on it."""
+    actors = [m[1] for line in await store.list_modlog_entries(setup, fullname, limit=25)
+              if (m := re.search(r"- u/([^:]+): (?:remove|spam|approve)link\b", line))]
+    return not actors or actors[-1] == APP
+
+
+async def fixed(key, runtime, raw, comments):
+    """Three opinions, the cheap one first."""
+    async with aiohttp.ClientSession(headers={"Authorization": "Bearer " + key}, timeout=aiohttp.ClientTimeout(total=40)) as session:
+        if await tool_posts.lacks_comparison(session, raw["title"], raw.get("body") or "", comments):
+            return False
+    community = runtime.settings.reddit_subreddit
+    rules = await current_rules(runtime.reddit, community)
+    plans = await asyncio.gather(*(last_look.judge(
+        key, community, raw, rules["removal_reasons"], comments=["The author: " + c for c in comments], model=model, effort=effort)
+        for model, effort in last_look.READERS))
+    if not all(plans):
+        raise ValueError("a reader gave no answer")  # so the same text gets another try
+    return all(plan["click"] == "approve" for plan in plans) and plans[-1]["confidence"] >= MIN_CONFIDENCE
+
+
+async def check(runtime, store, *, actor):
+    key = os.getenv("MAIL_ADVICE_KEY")
+    if runtime.setup_id not in (FIRST_GAME, SECOND_GAME) or not key:
+        return
+    now, titles = time.time(), None
+    for fullname, notice in await store.explained_removals(runtime.setup_id, now - WATCH_S):
+        before = await store.archived("fix", fullname)
+        if before and now - _looked.get(fullname, 0) < EVERY_S:
+            continue
+        _looked[fullname] = now
+        try:
+            raw = await runtime.reddit.review_state(fullname)
+            if (raw.get("removed_by_category") != "moderator" or raw.get("author") in (None, "[deleted]")
+                    or not await ours(store, runtime.setup_id, fullname)):
+                continue
+            comments = [clean(text, 2500) for text in await runtime.reddit.author_comments(fullname)]
+            text = digest(raw, comments)
+            if before and before["text"] == text:
+                continue
+            if before and not await reserve_review(store, runtime.setup_id, "fix", CHECKS_PER_DAY):
+                return
+            done = bool(before) and await fixed(key, runtime, raw, comments)
+            await store.archive("fix", fullname, dict(text=text, fixed=done))
+            if not done:
+                continue
+            if titles is None:
+                titles = {row["title"].casefold() for row in await runtime.reddit.recent_posts()}
+            if raw["title"][:300].casefold() in titles:
+                continue  # they posted it again, so this copy stays down
+            who = acting_discord_user.set(actor)
+            alone = cause.set(dict(by="bot", rule="approve", how="its author added what Rule 11 asks for", title=raw["title"]))
+            try:
+                await runtime.reddit.approve_item(fullname)
+                if notice:
+                    await runtime.reddit.remove_item(notice, spam=False)
+            finally:
+                cause.reset(alone)
+                acting_discord_user.reset(who)
+            log.info("Put %s back after its author fixed it", fullname)
+        except Exception as exc:
+            log.warning("Could not check whether %s was fixed (%s)", fullname, type(exc).__name__)
+        await asyncio.sleep(1)

@@ -20,7 +20,7 @@ from reddit_mod_from_discord.config import ResolvedSettings, Settings, load_sett
 from reddit_mod_from_discord import report_preview
 from reddit_mod_from_discord.devvit_alerts import parse_alert
 from reddit_mod_from_discord.acting import cause, pressed
-from reddit_mod_from_discord.discord_ui import automatic, dispute, last_look, post_advice, tool_posts
+from reddit_mod_from_discord.discord_ui import automatic, dispute, fixed_posts, last_look, post_advice, tool_posts
 from reddit_mod_from_discord.discord_ui.card_edits import EDITS
 from reddit_mod_from_discord.discord_ui.topics import check_topics
 from reddit_mod_from_discord.discord_ui.held import held_command
@@ -804,6 +804,8 @@ class RedditModBot(discord.Client):
                 if (not self.settings.demo_mode and isinstance(runtime.reddit, DevvitRedditService)
                         and time.monotonic() >= runtime.tool_check):
                     await self._check_tools(guild, runtime)
+                if not self.settings.demo_mode and isinstance(runtime.reddit, DevvitRedditService):
+                    await self._check_fixed(guild, runtime)
                 if (not self.settings.demo_mode and isinstance(runtime.reddit, DevvitRedditService)
                         and runtime.settings.discord_mail_channel_id and time.monotonic() >= runtime.mail_check):
                     runtime.mail_check = time.monotonic() + 600
@@ -858,6 +860,12 @@ class RedditModBot(discord.Client):
             await tool_posts.check(runtime, self.store, runtime.seen_tools, actor=guild.owner_id)
         except Exception:
             logger.exception("Could not check tool posts for %s", runtime.setup_id)
+
+    async def _check_fixed(self, guild: discord.Guild, runtime: SetupRuntime) -> None:
+        try:
+            await fixed_posts.check(runtime, self.store, actor=guild.owner_id)
+        except Exception:
+            logger.exception("Could not check fixed posts for %s", runtime.setup_id)
 
     async def _poll_once(self, guild: discord.Guild, runtime: SetupRuntime, *, scheduled: bool = False, requested: str | None = None) -> int:
         async with runtime.poll_lock:

@@ -33,6 +33,9 @@ CHECK = re.compile(r"(?i)\b(?:evasion|clickbait|title|moderation feedback|referr
 MODS_ONLY = re.compile(r"(?i)\b(?:evasion|moderation feedback|referral|flaming)\b")
 WAIT_S = 3600  # how long moderators have before a card settles itself
 SERVERS = re.compile(r"(?i)\b(?:servers?|realms?|gateways?|log ?in|queues?|disconnect\w*|outage|ddos)\b")
+# Asking whether others have the same connection problem. Only the people playing now can answer, so it isn't a basic question.
+TROUBLE = re.compile(r"(?i)\b(?:lag(?:gy|ging)?|ping|latency|packet loss|rubber ?band\w*|servers?|sever|disconnect\w*)\b")
+ANYONE = re.compile(r"(?i)\b(?:any ?(?:one|body)|others?|(?:some|every)(?:one|body) else|just me|only (?:me|one))\b")
 CHEATS = re.compile(r"(?i)\b(?:cheats?|hacks?|macros?|bots?|rmt|real money|discord\.gg|patreon|giveaway|carry|carries)\b")
 SEQUEL = re.compile(r"(?i)\b(?:path of exile|poe) ?(?:2|ii)\b|\bsequel\b")
 SELLING = re.compile(r"(?i)\b(?:mods?|cheats?|hacks?|macros?|bots?|scripts?|rmt|real money|discord\.gg|patreon|giveaway|carry|carries)\b")
@@ -59,6 +62,11 @@ def unexplained(p):
             and not p.reports_ignored and bool(p.held_by or advice.get("tool_check")) and quiet(p.score, p.num_comments, 60))
 
 
+def shared_trouble(p):
+    text = f"{p.title or ''} {p.snippet or ''}"
+    return bool(TROUBLE.search(text) and ANYONE.search(text))
+
+
 def quiet(score, comments, most=30):
     """Nobody would miss it. Moderators keep the popular ones."""
     return (score or 0) <= 10 and (comments or 0) <= most
@@ -79,8 +87,10 @@ def _action(p, waited):
     if (p.kind != "submission" or p.setup_id not in (FIRST_GAME, SECOND_GAME) or hold_warning(p)
             or (p.approved and not p.num_reports) or p.handled or p.locked or disputed(p) or advice.get("manual_notice")):
         return None
+    if advice.get("recommendation") == "remove" and advice.get("rule") == "8a" and shared_trouble(p):
+        return None
     if advice.get("last_look"):
-        unclear = (MODS_ONLY.search(" ".join(advice.get("triggers", ()))) or SERVERS.search(p.title or "") or p.mod_reports
+        unclear = (MODS_ONLY.search(" ".join(advice.get("triggers", ()))) or (SERVERS.search(p.title or "") and not shared_trouble(p)) or p.mod_reports
                    or p.reports_ignored)
         settled = advice["last_look"] == "agreed" or (advice.get("backed") and waited >= WAIT_S)
         if not settled or unclear:

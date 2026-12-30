@@ -346,3 +346,18 @@ LOOKED = dict(ADVICE, last_look="agreed", direct=True)
 ])
 def test_two_careful_reads_settle_the_removals_that_need_no_moderator(changes, done):
     assert automatic.action(post(**dict(dict(advice=dict(LOOKED)), **changes))) == done
+
+
+@pytest.mark.parametrize("title,snippet,done", [
+    ("Server latency issues for anyone else", "It went from 30 to 90 today.", None),
+    ("Texas sever lag?", "Has anyone been having the same issue?", None),
+    ("How do I fix my ping?", "It is 200 on my bow build.", "8a"),
+])
+def test_asking_whether_others_lag_is_not_a_basic_question(title, snippet, done):
+    for advice in (ADVICE, dict(ADVICE, last_look="agreed")):
+        assert automatic.action(post(title=title, snippet=snippet, advice=dict(advice))) == done
+
+
+def test_a_shared_problem_goes_up_without_a_moderator():
+    assert automatic.action(post(title="Server latency issues for anyone else", advice=dict(FINE, last_look="agreed"))) == "approve"
+    assert automatic.action(post(title="The servers are down again", advice=dict(FINE, last_look="agreed"))) is None
