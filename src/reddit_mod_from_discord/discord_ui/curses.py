@@ -11,6 +11,9 @@ MAYBE = re.compile(
     r"(?i)\b(?:f+[u*@v]*c*k+|fk|fuc|screw)\s+(?!up\b)\S|\bget f\S*ed\b|\beat (?:a |my )?(?:shit|dick)\b"
     r"|\bgo to hell\b|\bpiss off\b|\b(?:kiss|suck|lick) my\b|\bf (?:you|u|ggg)\b")
 
+# What somebody else said, which an author mostly repeats as a joke or a complaint. A moderator reads those.
+QUOTED = re.compile(r"""(?<![\w])(?:"[^"\n]{1,80}"|\u201c[^\u201d\n]{1,80}\u201d|'[^'\n]{1,40}'|\u2018[^\u2019\n]{1,40}\u2019)(?!\w)""")
+
 SURE = .7
 
 QUESTION = (
@@ -44,7 +47,7 @@ TARGETS = dict(
 
 async def at_person(key, title, body):
     """Whether the post curses at someone real. Raises when the model can't answer."""
-    if not MAYBE.search(f"{title}\n{body}"):
+    if not MAYBE.search(QUOTED.sub(" ", f"{title}\n{body}")):
         return False
     async with aiohttp.ClientSession(headers={"Authorization": "Bearer " + key},
                                      timeout=aiohttp.ClientTimeout(total=10)) as session:

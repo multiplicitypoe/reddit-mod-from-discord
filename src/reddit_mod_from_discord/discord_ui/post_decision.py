@@ -56,7 +56,7 @@ Accounts. Rule 1d is for a post about the author's own game account: a ban, mute
 refund, order or support ticket that only the developers can sort out. That includes a supporter pack or merchandise
 that never arrived. It stays 1d when they also criticize the company or ask
 if it happened to others. How bans or support work in general, a ban wave, an outage, or a ban from somewhere else,
-such as a stream or a subreddit, isn't 1d.
+such as a stream or a subreddit, isn't 1d. Neither is wondering why the game censors a name.
 
 Accusations. Rule 2a is for calling out a specific player, creator or seller for something bad, such as cheating or
 scamming. It needs screenshots or video showing them do it. Complaints about the developers, a type of player or a

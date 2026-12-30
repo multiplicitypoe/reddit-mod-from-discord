@@ -5,6 +5,8 @@ import logging
 import os
 import re
 
+from reddit_mod_from_discord.acting import cause
+
 from . import post_decision
 from .automatic import SELLING, SERVERS
 from .mail_plan import Plan, moderator_application, restricted
@@ -71,7 +73,11 @@ async def answer(runtime, store, thread, *, live):
     if found["recommendation"] == "approve":
         text = f"{facts['title']} {facts['body']}"
         if live and not (SERVERS.search(text) or SELLING.search(text)) and await still(runtime, ref):
-            await runtime.reddit.approve_item(ref)
+            alone = cause.set(dict(by="bot", rule="approve", how="its author asked in modmail", title=facts["title"], advice=found))
+            try:
+                await runtime.reddit.approve_item(ref)
+            finally:
+                cause.reset(alone)
             log.info("Approved %s after its author asked", ref)
             return Plan(f"{HELD} It fits our rules, so I put it back up.", f"{SORRY} Your post is up now! {link}", close=True)
         return Plan(f"{HELD} {found['why']} [Approve it]({link}) first, then send this.", f"{SORRY} Your post is up now! {link}")
