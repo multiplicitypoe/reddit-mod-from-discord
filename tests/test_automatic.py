@@ -291,7 +291,7 @@ def test_moves_questions_in_both_communities():
     assert automatic.action(post(setup_id="pathofexile")) == "8a"
 
 
-def test_a_last_look_approves_but_never_removes():
+def test_a_last_look_approves_but_leaves_a_debated_post_to_a_moderator():
     seen = dict(FINE, last_look="agreed")
     hidden = dict(title="I made a tool that names your bow", num_reports=5, user_reports=["AI-generated x5"], num_comments=73, score=0)
     assert automatic.action(post(**hidden, advice=seen)) == "approve"
@@ -323,3 +323,26 @@ def test_clears_the_new_reports_unless_somebody_already_did(reports, cleared):
     runtime.reddit.review_state.return_value = dict(removed_by_category=None, approved=True, num_reports=reports)
     assert asyncio.run(automatic.handle(post(**AGAIN), runtime, store, actor=7)) is cleared
     assert runtime.reddit.approve_item.await_count == cleared
+
+
+LOOKED = dict(ADVICE, last_look="agreed", direct=True)
+
+
+@pytest.mark.parametrize("changes,done", [
+    (dict(advice=dict(LOOKED)), "8a"),
+    (dict(advice=dict(LOOKED, rule="1d", variant=None)), "1d"),
+    (dict(advice=dict(LOOKED, rule="11", variant=None)), "11"),
+    # The sequel's question in the first game's sub: up for hours, with a few reports and replies.
+    (dict(setup_id="pathofexile", removed=False, removed_by_category=None, num_reports=3, user_reports=["wrong game x1"], score=0, num_comments=14,
+          advice=dict(LOOKED, rule="4", variant=None, redirect=True)), "4"),
+    (dict(setup_id="pathofexile", removed=False, removed_by_category=None, num_reports=3, user_reports=["wrong game x1"], score=400, num_comments=90,
+          advice=dict(LOOKED, rule="4", variant=None, redirect=True)), None),
+    (dict(advice=dict(LOOKED, last_look="split")), None),
+    (dict(advice=dict(LOOKED, rule="3b", variant=None)), None),
+    (dict(advice=dict(LOOKED, rule="1", variant=None)), None),
+    (dict(advice=dict(LOOKED, triggers=["AutoModerator \u00b7 [Blocklist] Possible flaming"])), None),
+    (dict(mod_reports=["Look at this"]), None),
+    (dict(approved=True, num_reports=2), None),
+])
+def test_two_careful_reads_settle_the_removals_that_need_no_moderator(changes, done):
+    assert automatic.action(post(**dict(dict(advice=dict(LOOKED)), **changes))) == done

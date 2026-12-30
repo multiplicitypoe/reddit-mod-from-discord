@@ -5,7 +5,7 @@ more posts about the same outage, posts for the other game, problems with the au
 without the explanation Rule 11 asks for, popular posts that people reported for no good reason, fine posts that were
 approved before and got reported again, and posts that tell someone in the community to fuck off. Everything else gets a
 card, and an hour later the card of a fine post or a post for the other game settles itself. Before a card
-goes out, last_look.py reads the post again and can approve it.
+goes out, last_look.py reads the post again, which can approve it or give one of these removals its second sign.
 """
 from __future__ import annotations
 
@@ -79,11 +79,19 @@ def _action(p, waited):
     if (p.kind != "submission" or p.setup_id not in (FIRST_GAME, SECOND_GAME) or hold_warning(p)
             or (p.approved and not p.num_reports) or p.handled or p.locked or disputed(p) or advice.get("manual_notice")):
         return None
-    if advice.get("last_look"):  # it only suggests removals
+    if advice.get("last_look"):
         unclear = (MODS_ONLY.search(" ".join(advice.get("triggers", ()))) or SERVERS.search(p.title or "") or p.mod_reports
                    or p.reports_ignored)
         settled = advice["last_look"] == "agreed" or (advice.get("backed") and waited >= WAIT_S)
-        return "approve" if settled and advice.get("recommendation") == "approve" and not unclear else None
+        if not settled or unclear:
+            return None
+        if advice.get("recommendation") == "approve":
+            return "approve"
+        # Two careful reads count as the second sign these need, so they don't wait for a moderator first. For any other
+        # rule it only suggests the removal.
+        if advice.get("recommendation") != "remove" or advice.get("rule") not in ("1d", "4", "8a", "11"):
+            return None
+        advice, waited = dict(advice, agreed=True), WAIT_S
     if advice.get("blunt"):
         return None  # the reads disagreed on its tone, so a moderator approves it
     if advice.get("cursing") and advice.get("recommendation") == "remove":
