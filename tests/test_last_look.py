@@ -1,4 +1,5 @@
 import asyncio
+import json
 import sys
 import time
 from pathlib import Path
@@ -92,3 +93,21 @@ def test_a_close_call_that_a_quick_check_backs_still_settles(monkeypatch, quick,
     assert asyncio.run(last_look.enrich(p, runtime, None))
     assert last_look.automatic.action(p, 60) is None
     assert last_look.automatic.action(p, 3700) == ("approve" if backed else None)
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_votes_from_before_a_hold_are_left_out(monkeypatch, held):
+    sent = {}
+
+    async def request(session, path, body):
+        sent.update(json.loads(body["messages"][1]["content"][0]["text"]))
+        return dict(choices=[dict(finish_reason="stop", message=dict(content='{"why": "A bow."}'))])
+    monkeypatch.setattr(last_look, "request", request)
+    monkeypatch.setattr(last_look.post_media, "load", AsyncMock(return_value=([], False)))
+    raw = dict(title="My bow", body="It has a name.", is_self=True, score=274, num_comments=101, removed_by_category="automod_filtered" if held else None)
+    asyncio.run(last_look.judge("k", "PathOfExile2", raw, [], model="m", effort="low"))
+    assert ("points" in sent) is not held
+
+
+def test_the_guide_sets_no_number_of_votes():
+    assert "100 points" not in last_look.GUIDE

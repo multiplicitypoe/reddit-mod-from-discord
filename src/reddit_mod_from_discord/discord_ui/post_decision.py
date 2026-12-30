@@ -118,10 +118,20 @@ async def video_title(url):
     return None
 
 
+VOTES = re.compile(r"(?i)\b(?:\d[\d,.]*k?\+? ?(?:points?|upvotes?|karma)|threshold|popularity|popular post|post is popular|high score"
+                   r"|highly upvoted|many upvotes)\b")
+
+
+def without_votes(why):
+    """No rule is about votes, so a reason that mentions them would invent one."""
+    return " ".join(s for s in re.split(r"(?<=[.!?])\s+", why.strip()) if not VOTES.search(s))
+
+
 def parse(plan, community, rules=SUGGESTED):
     click, rule = plan["click"], plan["rule"]
     if not plan["why"].strip():
         return None
+    plan = dict(plan, why=without_votes(plan["why"]) or ("Nothing in it breaks a rule." if click == "approve" else "Check this one yourself."))
     if click == "unsure" or plan["confidence"] < MIN_CONFIDENCE:
         return dict(action="review", rule=None, why=clean(plan["why"], 260), unsure=True)
     result = dict(action="review", recommendation=click, direct=True, why=clean(plan["why"], 260))
@@ -149,7 +159,9 @@ def same_click(first, second):
 
 
 TEXT_ONLY = "Check the media before deciding. I could only read the text."
-POPULAR = 100  # points that make a reported post worth keeping when nothing breaks a rule
+# How liked a post that is up has to be before reports alone stop needing a moderator. Not a rule, and never shown to anyone:
+# a post that breaks a rule goes however many people like it.
+POPULAR = 100
 
 
 def settle(answer, first, facts, *, held, score=0):
@@ -172,7 +184,7 @@ def settle(answer, first, facts, *, held, score=0):
     liked = not held and score >= POPULAR and first_rule in (None, "5")
     if liked and answer["rule"] in (None, "5"):
         if answer["rule"] == "5":
-            why = f"It’s a light post, but readers like it ({score:,} points) and nothing else in it breaks a rule. I’d keep it."
+            why = "It’s a light post, but nothing in it breaks a rule. I’d keep it."
             return dict(action="review", recommendation="approve", rule=None, direct=True, why=why)
         return answer
     if answer["recommendation"] == "approve":

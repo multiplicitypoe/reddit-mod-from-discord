@@ -29,8 +29,10 @@ GUIDE = PROMPT + """
 
 The quick checks couldn't settle this post. You're the last look before a moderator has to, so weigh everything:
 the words, the pictures, the votes, the reports and what readers wrote. Decide what the head moderator would do.
-- Votes matter. A post with 100 points or more stays unless it insults a person, spreads hate, or advertises cheats,
-  currency or paid services. Reports on popular posts are mostly from people who dislike the topic.
+- The rules decide, whatever the votes. A liked post that breaks one, such as a post about the author's own account,
+  goes like any other. Votes only help with a close call on a post that's up and got reported, such as whether a light
+  post has enough in it. Many reports on liked posts come from people who dislike the topic. No rule mentions votes, so
+  never give points, votes or popularity as the reason.
 - A post at 0 points can still be fine. Being disliked, repetitive or wrong isn't a rule.
 - If readers call a picture or video AI and the author never says how they made it, that's Rule 11, even when the
   text is harmless.
@@ -114,10 +116,11 @@ async def enrich(p, runtime, store, get_setups=tuple):
 async def judge(key, community, raw, rules, *, reports=(), comments=(), triggers=(), model, effort):
     """What to do with the post, or None when it can't be read."""
     title, (images, stills) = await asyncio.gather(video_title(raw.get("url")), post_media.load(raw))
+    held = raw.get("removed") or raw.get("removed_by_category")  # votes from before a hold say nothing about the rules
     data = dict(title=raw.get("title"), body=clean(raw.get("body") or "", 9000), flair=raw.get("link_flair_text"),
                 link=raw.get("url") if not raw.get("is_self") else None, linked_video_title=title,
                 video_stills=len(images) if stills else 0, media_unseen=bool(not raw.get("is_self") and not images),
-                points=raw.get("score"), number_of_comments=raw.get("num_comments"), hidden_by=list(triggers),
+                **({} if held else dict(points=raw.get("score"), number_of_comments=raw.get("num_comments"))), hidden_by=list(triggers),
                 reports=list(reports), top_comments=[clean(c, 260) for c in comments][:10], removal_reasons=rules)
     async with aiohttp.ClientSession(headers={"Authorization": "Bearer " + key}, timeout=aiohttp.ClientTimeout(total=60)) as session:
         async def ask(images):

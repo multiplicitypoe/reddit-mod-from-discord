@@ -83,4 +83,4 @@ def test_a_busy_post_reported_as_misinformation_never_gets_a_blank_card():
     p = SimpleNamespace(kind="submission", handled=False, held_by=None, user_reports=["Misinformation or misleading content"], mod_reports=[],
                         score=870, num_comments=114, advice=None, author="toad", action_log=[], reports_ignored=False, created_utc=0)
     asyncio.run(post_advice.enrich(p, SimpleNamespace(setup_id="pathofexile2"), None))
-    assert "870 points" in p.advice["why"] and "recommendation" not in p.advice
+    assert "870" not in p.advice["why"] and "recommendation" not in p.advice

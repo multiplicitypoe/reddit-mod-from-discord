@@ -1437,8 +1437,8 @@ async def enrich(p,runtime,store,get_setups=tuple,*,retry=False,rechecking_autho
     if not eligible(p,runtime):
         if left_blank(p):
             p.advice=dict(action="review",rule=None,checked=True,why=(
-                f"Someone reported it as misinformation. It has {p.score or 0:,} points and {p.num_comments or 0:,} comments, "
-                "so I’d keep it up unless a claim in it is plainly false."))
+                "Someone reported it as misinformation, and readers are already discussing it. "
+                "I’d keep it up unless a claim in it is plainly false."))
         return
     key=os.getenv("MAIL_ADVICE_KEY")
     labels=triggers(p.action_log)

@@ -103,7 +103,7 @@ def test_a_report_settles_when_both_reads_find_nothing():
     assert d.settle(answer, dict(lead, rule="2a"), facts(["scam"]), held=False, score=1004)["rule"] == "2a"
     joke = d.parse(plan(rule="5", why="A quick joke."), "pathofexile2")
     kept = d.settle(joke, dict(lead, rule="5"), facts(["low effort"]), held=False, score=1092)
-    assert (kept["recommendation"], kept["rule"]) == ("approve", None) and "1,092 points" in kept["why"]
+    assert (kept["recommendation"], kept["rule"]) == ("approve", None) and "1,092" not in kept["why"]
     assert d.settle(joke, lead, facts(["low effort"]), held=False, score=20) is lead
     insult = d.parse(plan(rule="3b", why="It calls the studio liars."), "pathofexile2")
     rude = facts(["rude"], {"rude": "3b"})
@@ -363,3 +363,12 @@ def test_rude_words_about_the_game_arent_a_removal(monkeypatch, score, text, exp
     first = dict(action="remove", recommendation="remove", rule="3b", variant="inflammatory", why="Rude.")
     result = asyncio.run(post_advice.about_people("key", dict(title="Lag", body=text), first))
     assert result["recommendation"] == expected
+
+
+@pytest.mark.parametrize("why,shown", [
+    ("It’s about their own locked account. It doesn’t meet any exception for posts with 100 points or more.", "It’s about their own locked account."),
+    ("The post is popular, with 1,092 upvotes.", "Nothing in it breaks a rule."),
+    ("It points readers to a bow guide.", "It points readers to a bow guide."),
+])
+def test_a_reason_never_mentions_votes(why, shown):
+    assert d.parse(plan(click="approve", rule="none", why=why), "pathofexile2")["why"] == shown
