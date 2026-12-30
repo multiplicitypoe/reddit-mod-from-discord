@@ -1052,7 +1052,10 @@ class MailCards:
         if incoming is not None and "source" in incoming and thread.get("canReply") and not thread["messages"][-1]["mod"]:
             # They may be asking about a post they've fixed since we removed it.
             asked={ref for ref,_ in mail_sources.references(thread,cfg.reddit_subreddit)}|{x["id"] for x in thread.get("context",[])}
-            fixed=next(iter(await fixed_posts.check(runtime,self.bot.store,actor=owner,only=asked)),None) if asked else None
+            try:
+                fixed=next(iter(await fixed_posts.check(runtime,self.bot.store,actor=owner,only=asked)),None) if asked else None
+            except Exception as exc:
+                logger.warning("Could not check whether a post was fixed (%s)",type(exc).__name__)
             if fixed:
                 token=acting_discord_user.set(owner)
                 try:

@@ -131,3 +131,34 @@ def test_the_notice_says_that_an_edit_is_enough():
     p = Obj(kind="submission", subreddit="PathOfExile2", advice=None)
     assert "edit this post" in notice_reason(p, None, None, RemovalReason("11", "11) Tools", "Name similar bows.", True, False)).text
     assert "edit this post" not in notice_reason(p, None, None, RemovalReason("4", "4) Content", "Feature a bow.", True, False)).text
+
+
+@pytest.mark.parametrize("found,outcome", [({"t3_bow"}, "back up"), (set(), "asked the model"), (OSError(), "asked the model")])
+def test_modmail_about_a_fixed_post_starts_a_look(tmp_path, monkeypatch, found, outcome):
+    from datetime import datetime, timezone
+    from reddit_mod_from_discord.discord_ui import mail_cards
+    from reddit_mod_from_discord.discord_ui.mail_plan import Plan, up_now
+    thread = dict(id="abc", subject="My bow tool", member="archer", single=True, canReply=True, archived=False, revision="date/1/msg",
+                  lastMemberId="msg", context=[], accountRules=[],
+                  messages=[dict(mod=False, date="2026-12-30T12:00:00Z", text="I fixed it: https://www.reddit.com/r/example/comments/bow/tool/")])
+    check = AsyncMock(side_effect=found) if isinstance(found, Exception) else AsyncMock(return_value=found)
+    monkeypatch.setattr(mail_cards.fixed_posts, "check", check)
+    monkeypatch.setattr(mail_cards, "recommend", AsyncMock(return_value=Plan("asked the model")))
+    monkeypatch.setattr(mail_cards, "private_inbox", AsyncMock(return_value=True))
+    for name in ("gather", "background"):
+        monkeypatch.setattr(mail_cards.mail_sources, name, AsyncMock())
+
+    async def go():
+        store = BotStore(str(tmp_path / "inbox.db"))
+        await store.connect()
+        settings = Obj(reddit_subreddit="example", discord_mail_channel_id=55, reddit_mod_accounts={7: "ExampleMod"})
+        runtime = Obj(setup_id="example", settings=settings, allowed_role_ids={4}, reddit=Obj(open_mail=AsyncMock(side_effect=lambda *a, **k: dict(thread))))
+        guild = Obj(id=10, owner_id=7, fetch_member=AsyncMock(return_value=Obj(roles=[Obj(id=4)])))
+        cards = mail_cards.MailCards(Obj(store=store, user=Obj(id=2), _get_runtimes_for_guild=lambda _: [runtime]))
+        result = await cards.content(runtime, guild, Obj(id=55), "abc", "msg", datetime.now(timezone.utc), incoming={"source": 99})
+        await store.close()
+        return result
+    embed, _, _, draft, _ = asyncio.run(go())
+    assert check.await_args.kwargs["only"] == {"t3_bow"}
+    assert outcome in str(embed.to_dict())
+    assert (up_now(thread, draft) == "t3_bow") is (outcome == "back up")
