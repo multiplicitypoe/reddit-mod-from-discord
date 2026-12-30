@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {type Deps, onCommentReport, onPostReport, onIncomingMail} from './reports.ts'
+import {type Deps, onCommentReport, onPostReport, onPostUpdate, onIncomingMail} from './reports.ts'
 
 const HOOK = 'https://discord.com/api/webhooks/123456/token'
 
-function fakes(opts: {url?: string | undefined; botId?: string; responses?: Array<{status: number; retryAfterS?: number} | Error>; thresholds?: {post: number; comment: number}; current?: Map<string, number>} = {}) {
+function fakes(opts: {url?: string | undefined; botId?: string; removedBy?: string; responses?: Array<{status: number; retryAfterS?: number} | Error>; thresholds?: {post: number; comment: number}; current?: Map<string, number>} = {}) {
   const kv = new Map<string, number>()
   const sent: unknown[] = []
   const responses = [...(opts.responses ?? [])]
@@ -19,6 +19,7 @@ function fakes(opts: {url?: string | undefined; botId?: string; responses?: Arra
     webhookUrl: async () => ('url' in opts ? opts.url : HOOK),
     thresholds: async () => opts.thresholds ?? {post: 1, comment: 1},
     currentReports: async fullname => opts.current?.get(fullname) ?? null,
+    removedBy: async () => opts.removedBy,
     botUserId: async () => opts.botId,
     userName: async id => (id === 't2_u1' ? 'Carol_Example' : null),
     send: async (_url, body) => {
@@ -161,4 +162,21 @@ test('a post signal reaches reconciliation below the alert threshold, even witho
   assert.deepEqual(ids,['t3_p1'])
   assert.equal(status,'below-threshold')
   assert.equal(await onPostReport(post(),{...deps,indexPost:async()=>{throw Error()}}),'below-threshold')
+})
+
+test('an edit to a post that moderators removed wakes the relay without its text', async () => {
+  const f = fakes({botId: '123456789012345678', removedBy: 'moderator'})
+  const edit = {post: {id: 't3_bow', selftext: 'Unlike other bows, mine has a name.'}, previousBody: 'My bow.'}
+  assert.equal(await onPostUpdate(edit, 'examplesub', f.deps), 'sent')
+  assert.match(JSON.stringify(f.sent[0]), /rmfd:edit1 examplesub t3_bow/)
+  assert.doesNotMatch(JSON.stringify(f.sent[0]), /name/)
+  assert.equal(await onPostUpdate({...edit, previousBody: edit.post.selftext}, 'examplesub', f.deps), 'ignored-same')
+})
+
+test('edits to other posts are ignored', async () => {
+  for (const removedBy of [undefined, 'automod_filtered', 'reddit', 'author', 'deleted']) {
+    const f = fakes({botId: '123456789012345678', removedBy})
+    assert.equal(await onPostUpdate({post: {id: 'bow', selftext: 'b'}, previousBody: 'a'}, 'examplesub', f.deps), 'ignored-state')
+    assert.equal(f.sent.length, 0)
+  }
 })

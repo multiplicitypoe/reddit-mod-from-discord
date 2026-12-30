@@ -279,6 +279,9 @@ class RedditModBot(discord.Client):
                 if marker:
                     await self.mail_cards.relay(message, marker)
                     return
+                if edit := fixed_posts.EDIT_MARKER.fullmatch(embed.footer.text or ""):
+                    await self._post_edited(message, edit[1], edit[2])
+                    return
         alert = parse_alert(embed.footer.text for embed in message.embeds)
         if alert is None:
             return
@@ -860,6 +863,20 @@ class RedditModBot(discord.Client):
             await tool_posts.check(runtime, self.store, runtime.seen_tools, actor=guild.owner_id)
         except Exception:
             logger.exception("Could not check tool posts for %s", runtime.setup_id)
+
+    async def _post_edited(self, message: discord.Message, subreddit: str, fullname: str) -> None:
+        """The app saw an edit to a post that a moderator removed."""
+        try:
+            await self._delete_webhook_message(message)
+        except discord.HTTPException:
+            logger.warning("Could not delete the edit alert for %s", fullname)
+        for runtime in self._get_runtimes_for_guild(message.guild.id):
+            if (runtime.settings.reddit_subreddit or "").casefold() == subreddit.casefold():
+                try:
+                    await fixed_posts.check(runtime, self.store, actor=message.guild.owner_id, only={fullname}, edited=True)
+                except Exception:
+                    logger.exception("Could not check the edit to %s", fullname)
+                return
 
     async def _check_fixed(self, guild: discord.Guild, runtime: SetupRuntime) -> None:
         try:

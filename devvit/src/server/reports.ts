@@ -14,6 +14,8 @@ export type Deps = {
   thresholds(): Promise<{post: number; comment: number}>
   // Reddit's current report count for the item, the number the Discord bot checks.
   currentReports(fullname: string): Promise<number | null>
+  // Who took a post down, as Reddit puts it.
+  removedBy(fullname: string): Promise<string | undefined>
   botUserId(): Promise<string | undefined>
   userName(userId: string): Promise<string | null>
   send(url: string, body: unknown): Promise<{status: number; retryAfterS?: number}>
@@ -50,6 +52,13 @@ const realDeps: Deps = {
       return (await realReddit.getCommentById(fullname as `t1_${string}`)).numReports
     } catch {
       return null
+    }
+  },
+  async removedBy(fullname) {
+    try {
+      return (await realReddit.getPostById(fullname as `t3_${string}`)).removedByCategory
+    } catch {
+      return undefined
     }
   },
   botUserId: () => settings.get<string>('discordBotUserId'),
@@ -175,6 +184,39 @@ export async function onCommentReport(event: CommentEvent, deps: Deps = realDeps
   )
 }
 
+// Tells the relay that something happened, without any of the text. The relay deduplicates, including a timeout after a
+// successful send.
+async function wake(url: string, bot: string, title: string, marker: string[], deps: Deps) {
+  const body = {
+    content: '<@' + bot + '>', flags: 4096, allowed_mentions:{users:[bot]},
+    embeds:[{title,footer:{text:marker.join(' ')}}],
+  }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const response = await deps.send(url, body)
+      if (response.status >= 200 && response.status < 300) return true
+      if (response.status === 429 && (response.retryAfterS ?? 20) <= 10)
+        await deps.sleep(response.retryAfterS! * 1000)
+      else if (response.status < 500) break
+    } catch {
+      // try once more
+    }
+  }
+  return false
+}
+
+// An author who fixes a post that we removed shouldn't have to wait for somebody to look again. Edits to posts that are up,
+// held or deleted don't matter here.
+export async function onPostUpdate(event: {post?: {id: string; selftext?: string}; previousBody?: string}, sub: string, deps: Deps = realDeps) {
+  const id = event.post?.id && (event.post.id.startsWith('t3_') ? event.post.id : 't3_' + event.post.id)
+  if (!id || !/^t3_[a-z0-9]{1,16}$/.test(id)) return 'ignored-format'
+  if (event.previousBody !== undefined && event.previousBody === event.post!.selftext) return 'ignored-same'
+  if (await deps.removedBy(id) !== 'moderator') return 'ignored-state'
+  const [url, bot] = await Promise.all([deps.webhookUrl(), deps.botUserId()])
+  if (!url || !isDiscordWebhook(url) || !bot || !/^\d{15,25}$/.test(bot)) return 'no-route'
+  return await wake(url, bot, 'Edited post', ['rmfd:edit1', sub, id], deps) ? 'sent' : 'failed'
+}
+
 // A wakeup for the relay, never a copy of the mail. Only member messages
 // should make a new card. Internal notes and our own replies can't trigger it.
 type MailEvent = {
@@ -194,21 +236,7 @@ export async function onIncomingMail(event: MailEvent, sub: string, deps: Deps =
   const key = 'mail-event:' + id + ':' + msg
   if ((await deps.redis.incrBy(key,1)) !== 1) return 'duplicate'
   await deps.redis.expire(key, ALERT_TTL_S)
-  const body = {
-    content: '<@' + bot + '>', flags: 4096, allowed_mentions:{users:[bot]},
-    embeds:[{title:'Incoming modmail',footer:{text:['rmfd:mail1',sub,id,msg].join(' ')}}],
-  }
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const response = await deps.send(url, body)
-      if (response.status >= 200 && response.status < 300) return 'sent'
-      if (response.status === 429 && (response.retryAfterS ?? 20) <= 10)
-        await deps.sleep(response.retryAfterS! * 1000)
-      else if (response.status < 500) break
-    } catch {
-      // The relay also deduplicates, including a timeout after a successful send.
-    }
-  }
+  if (await wake(url, bot, 'Incoming modmail', ['rmfd:mail1',sub,id,msg], deps)) return 'sent'
   await deps.redis.del(key)
   return 'failed'
 }

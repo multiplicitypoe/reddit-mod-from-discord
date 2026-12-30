@@ -5,7 +5,7 @@ import {topicCheck} from './topics.ts'
 import {recordDiscussion, reviewQueue, type Event} from './discussion.ts'
 import type {IncomingMessage, ServerResponse} from 'node:http'
 import {context, createServer, getServerPort, reddit, redis, settings} from '@devvit/web/server'
-import {onCommentReport, onPostReport, onIncomingMail, reasonsKey, postSignals} from './reports.ts'
+import {onCommentReport, onPostReport, onPostUpdate, onIncomingMail, reasonsKey, postSignals} from './reports.ts'
 import {handleRpc, type RedditLike, RpcError} from './rpc.ts'
 
 async function readJson(req: IncomingMessage): Promise<unknown> {
@@ -61,6 +61,11 @@ const server = createServer(async (req, res) => {
           console.log('routine mail '+outcome)
         }
         return send(res, 200, {status:result})
+      }
+      case '/internal/triggers/on-post-update': {
+        const result = await onPostUpdate((await readJson(req)) as Parameters<typeof onPostUpdate>[0], context.subredditName!)
+        console.log(`post-update; result=${result}`)
+        return send(res, 200, {status: result})
       }
       case '/internal/triggers/on-post-report': {
         const result = await onPostReport((await readJson(req)) as Parameters<typeof onPostReport>[0])

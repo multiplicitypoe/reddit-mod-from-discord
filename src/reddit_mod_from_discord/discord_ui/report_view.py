@@ -1029,6 +1029,10 @@ def _truncate_select_label(text: str, max_len: int = 100) -> str:
 
 def notice_reason(p,reddit,reason_set,reason,*,suggested=False):
     """The removal reason with the text that fits this post."""
+    if p.kind=="submission" and reason.key=="11":
+        from dataclasses import replace
+        # Only here, since fixed_posts.py only watches the posts that were removed with this notice.
+        reason=replace(reason,text=reason.text.rstrip()+"\n\nOnce you’ve added that, edit this post and we’ll take another look.")
     if (suggested and p.kind=="submission" and p.subreddit.casefold()=="pathofexile"
             and reason.key=="4" and (p.advice or {}).get("redirect")):
         from dataclasses import replace

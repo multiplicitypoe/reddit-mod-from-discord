@@ -1,8 +1,10 @@
 """Puts a post back once its author has added what Rule 11 asks for.
 
 The notice says what is missing, and authors do edit it in, but nobody looks at a removed post again. This compares the
-text and the author's own comments with how they were at the removal. After a change, the tool check and both last look
-readers have to find nothing left to fix. It only touches removals made through this app, never one that a moderator made
+text and the author's own comments with how they were at the removal. Reddit tells the app about an edit, and modmail
+about the post also starts a check. The timer is only for what those miss, such as an explanation in a comment. Looking
+costs nothing. Only a change is read again, and then the tool check and both last look readers have to find nothing left
+to fix. It only touches removals made through this app, never one that a moderator made
 on Reddit or decided again since.
 """
 from __future__ import annotations
@@ -26,10 +28,16 @@ from .post_rules import current_rules
 
 log = logging.getLogger(__name__)
 WATCH_S = 5 * 86400
-EVERY_S = 600
+EVERY_S = ((3600, 600), (86400, 3600), (WATCH_S, 43200))  # for posts removed less than this long ago, how often to look
+EDIT_MARKER = re.compile(r"rmfd:edit1 (\w{2,32}) (t3_[a-z0-9]{1,16})")  # from the app, without the text
 CHECKS_PER_DAY = 30
 APP = "pathofexile-modqueue"
 _looked: dict[str, float] = {}
+_lock = asyncio.Lock()
+
+
+def wait(age):
+    return next((every for limit, every in EVERY_S if age < limit), EVERY_S[-1][1])
 
 
 def digest(raw, comments):
@@ -58,14 +66,24 @@ async def fixed(key, runtime, raw, comments):
     return all(plan["click"] == "approve" for plan in plans) and plans[-1]["confidence"] >= MIN_CONFIDENCE
 
 
-async def check(runtime, store, *, actor):
+async def check(runtime, store, *, actor, only=None, edited=False):
+    """Returns the posts it put back. With `only`, looks at those right away; `edited` means Reddit reported an edit."""
+    async with _lock:
+        return await _check(runtime, store, actor, only, edited)
+
+
+async def _check(runtime, store, actor, only, edited):
+    restored = set()
     key = os.getenv("MAIL_ADVICE_KEY")
     if runtime.setup_id not in (FIRST_GAME, SECOND_GAME) or not key:
-        return
+        return restored
     now, titles = time.time(), None
-    for fullname, notice in await store.explained_removals(runtime.setup_id, now - WATCH_S):
+    for fullname, notice, removed_at in await store.explained_removals(runtime.setup_id, now - WATCH_S):
         before = await store.archived("fix", fullname)
-        if before and now - _looked.get(fullname, 0) < EVERY_S:
+        if only is not None:
+            if fullname not in only:
+                continue
+        elif before and now - _looked.get(fullname, 0) < wait(now - removed_at):
             continue
         _looked[fullname] = now
         try:
@@ -77,9 +95,10 @@ async def check(runtime, store, *, actor):
             text = digest(raw, comments)
             if before and before["text"] == text:
                 continue
-            if before and not await reserve_review(store, runtime.setup_id, "fix", CHECKS_PER_DAY):
-                return
-            done = bool(before) and await fixed(key, runtime, raw, comments)
+            changed = bool(before) or edited
+            if changed and not await reserve_review(store, runtime.setup_id, "fix", CHECKS_PER_DAY):
+                return restored
+            done = changed and await fixed(key, runtime, raw, comments)
             await store.archive("fix", fullname, dict(text=text, fixed=done))
             if not done:
                 continue
@@ -96,7 +115,9 @@ async def check(runtime, store, *, actor):
             finally:
                 cause.reset(alone)
                 acting_discord_user.reset(who)
+            restored.add(fullname)
             log.info("Put %s back after its author fixed it", fullname)
         except Exception as exc:
             log.warning("Could not check whether %s was fixed (%s)", fullname, type(exc).__name__)
         await asyncio.sleep(1)
+    return restored

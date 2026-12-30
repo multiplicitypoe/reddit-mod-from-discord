@@ -662,17 +662,17 @@ class BotStore:
         await conn.execute("UPDATE actions SET outcome = ? WHERE id = ?", (outcome, entry))
         await conn.commit()
 
-    async def explained_removals(self, setup: str, since: float) -> list[tuple[str, str | None]]:
+    async def explained_removals(self, setup: str, since: float) -> list[tuple[str, str | None, float]]:
         """Posts removed under Rule 11 through this app, with the comment that told the author why."""
         cursor = await self._require_conn().execute("""
             SELECT target, (SELECT json_extract(r.outcome, '$.permalink') FROM actions r WHERE r.op = 'reply' AND r.target = a.target
-                            AND r.setup = a.setup AND r.at >= a.at AND json_valid(r.outcome) ORDER BY r.at LIMIT 1) link
+                            AND r.setup = a.setup AND r.at >= a.at AND json_valid(r.outcome) ORDER BY r.at LIMIT 1) link, max(at) removed
             FROM actions a WHERE op = 'remove' AND outcome = 'ok' AND setup = ? AND at > ? AND target LIKE 't3_%'
               AND (json_extract(why, '$.rule') = '11' OR json_extract(why, '$.button') LIKE '%notice-11') GROUP BY target""", (setup, since))
         found = []
-        for target, link in await cursor.fetchall():
+        for target, link, removed in await cursor.fetchall():
             comment = re.search(r"/comments/\w+/[^/]*/(\w+)", link or "")
-            found.append((target, "t1_" + comment[1] if comment else None))
+            found.append((target, "t1_" + comment[1] if comment else None, removed))
         return found
 
     async def archived(self, kind: str, key: str) -> dict[str, Any] | None:

@@ -13,7 +13,7 @@ import discord
 
 from .. import mail_metrics
 from ..acting import acting_discord_user, by_moderator, cause, pressed
-from . import mail_format, mail_topics as topics, mail_sources, mail_history
+from . import fixed_posts, mail_format, mail_topics as topics, mail_sources, mail_history
 from .mail_plan import same_versions, Plan, eligible_item, plain_thanks, plan_for, up_now, moderator_application
 from .mail_advice import recommend, question_plan, question_link, settled_by
 from .mail_tools import TEMPLATES, quick_replies, repeat_card, repeat_key
@@ -1048,6 +1048,17 @@ class MailCards:
             return None
         if incoming is not None:
             incoming["thread"]=thread
+        fixed=None
+        if incoming is not None and "source" in incoming and thread.get("canReply") and not thread["messages"][-1]["mod"]:
+            # They may be asking about a post they've fixed since we removed it.
+            asked={ref for ref,_ in mail_sources.references(thread,cfg.reddit_subreddit)}|{x["id"] for x in thread.get("context",[])}
+            fixed=next(iter(await fixed_posts.check(runtime,self.bot.store,actor=owner,only=asked)),None) if asked else None
+            if fixed:
+                token=acting_discord_user.set(owner)
+                try:
+                    thread=incoming["thread"]=await runtime.reddit.open_mail(cid)
+                finally:
+                    acting_discord_user.reset(token)
         if incoming is not None and "source" in incoming and not moderator_application(thread) and (digest:=repeat_key(thread)):
             previous=await self.bot.store.find_repeat(runtime.setup_id,cid,digest,incoming["source"])
             if previous:
@@ -1091,7 +1102,8 @@ class MailCards:
                 thread["community"]=cfg.reddit_subreddit
                 await mail_sources.gather(runtime,self.bot.store,thread,related)
                 await mail_sources.background(runtime,self.bot.store,thread,lambda:self.bot._get_runtimes_for_guild(guild.id))
-            plan = plan_for(thread,just_approved=approved) if approved else await recommend(runtime,self.bot.store,thread,live=True)
+            plan = Plan("They added what Rule 11 asks for, so I put it back up.",
+                        f"Hey! Your post is up now! https://redd.it/{fixed[3:]}",close=True) if fixed else plan_for(thread,just_approved=approved) if approved else await recommend(runtime,self.bot.store,thread,live=True)
         finally:
             acting_discord_user.reset(token)
         if (plan.draft or plan.post or plan.archive_first or thread.get("sources")) and thread["canReply"]:

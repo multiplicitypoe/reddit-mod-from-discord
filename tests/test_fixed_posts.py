@@ -90,4 +90,44 @@ def test_an_old_removal_is_left_alone(tmp_path):
         found = await store.explained_removals("pathofexile2", time.time() + 5), await store.explained_removals("pathofexile2", 0)
         await store.close()
         return found
-    assert asyncio.run(go()) == ([], [("t3_bow", None)])
+    late, found = asyncio.run(go())
+    assert late == [] and [row[:2] for row in found] == [("t3_bow", None)] and abs(found[0][2] - time.time()) < 60
+
+
+def test_looks_less_often_as_time_passes():
+    looks, age = 0, 0
+    while age < fixed_posts.WATCH_S:
+        looks += 1
+        age += fixed_posts.wait(age)
+    assert fixed_posts.wait(60) == 600 and looks < 45
+
+
+def test_an_edit_is_read_right_away_even_before_the_first_look(tmp_path, monkeypatch):
+    async def go():
+        store = BotStore(str(tmp_path / "bot.sqlite3"))
+        await store.connect()
+        entry = await store.log_action(setup="pathofexile2", op="remove", target="t3_bow", moderator=None, why=dict(rule="11"), sent={})
+        await store.finish_action(entry, "ok")
+        monkeypatch.setattr(store, "list_modlog_entries", AsyncMock(return_value=[]))
+        reddit = Obj(review_state=AsyncMock(return_value=dict(author="archer", title="My bow tool", body="New.", removed_by_category="moderator")),
+                     author_comments=AsyncMock(return_value=[]), recent_posts=AsyncMock(return_value=[]), approve_item=AsyncMock(), remove_item=AsyncMock())
+        runtime = Obj(setup_id="pathofexile2", reddit=reddit, settings=Obj(reddit_subreddit="PathOfExile2"))
+        other = await fixed_posts.check(runtime, store, actor=7, only={"t3_quiver"}, edited=True)
+        done = await fixed_posts.check(runtime, store, actor=7, only={"t3_bow"}, edited=True)
+        await store.close()
+        return other, done, reddit
+    monkeypatch.setenv("MAIL_ADVICE_KEY", "k")
+    monkeypatch.setattr(fixed_posts, "fixed", AsyncMock(return_value=True))
+    monkeypatch.setattr(fixed_posts, "reserve_review", AsyncMock(return_value=True))
+    monkeypatch.setattr(fixed_posts.asyncio, "sleep", AsyncMock())
+    other, done, reddit = asyncio.run(go())
+    assert (other, done) == (set(), {"t3_bow"})
+    reddit.approve_item.assert_awaited_once_with("t3_bow")
+
+
+def test_the_notice_says_that_an_edit_is_enough():
+    from reddit_mod_from_discord.discord_ui.report_view import notice_reason
+    from reddit_mod_from_discord.removal_reasons import RemovalReason
+    p = Obj(kind="submission", subreddit="PathOfExile2", advice=None)
+    assert "edit this post" in notice_reason(p, None, None, RemovalReason("11", "11) Tools", "Name similar bows.", True, False)).text
+    assert "edit this post" not in notice_reason(p, None, None, RemovalReason("4", "4) Content", "Feature a bow.", True, False)).text
