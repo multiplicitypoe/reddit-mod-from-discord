@@ -46,7 +46,7 @@ def visit(tmp_path, monkeypatch, *, edit="Unlike Bowhub, mine also strings the b
     return asyncio.run(go()), fixed
 
 
-@pytest.mark.parametrize("why", [dict(by="bot", rule="11"), dict(by="moderator", button="reasons:1:2:notice-11")])
+@pytest.mark.parametrize("why", [dict(by="bot", rule="14"), dict(by="bot", rule="11"), dict(by="moderator", button="reasons:1:2:notice-11")])
 def test_a_fixed_post_goes_back_up_without_its_notice(tmp_path, monkeypatch, why):
     reddit, _ = visit(tmp_path, monkeypatch, why=why)
     reddit.approve_item.assert_awaited_once_with("t3_bow")

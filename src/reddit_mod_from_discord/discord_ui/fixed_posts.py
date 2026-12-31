@@ -1,4 +1,4 @@
-"""Puts a post back once its author has added what Rule 11 asks for.
+"""Puts a post back once its author has added what Rule 11 asks for, or English for Rule 14.
 
 The notice says what is missing, and authors do edit it in, but nobody looks at a removed post again. This compares the
 text and the author's own comments with how they were at the removal. Reddit tells the app about an edit, and modmail
@@ -21,7 +21,7 @@ import aiohttp
 
 from reddit_mod_from_discord.acting import acting_discord_user, cause
 
-from . import last_look, tool_posts
+from . import english, last_look, tool_posts
 from .post_advice import FIRST_GAME, SECOND_GAME, clean, reserve_review
 from .post_decision import MIN_CONFIDENCE
 from .post_rules import current_rules
@@ -51,11 +51,25 @@ async def ours(store, setup, fullname):
     return not actors or actors[-1] == APP
 
 
-async def fixed(key, runtime, raw, comments):
+async def fixed(key, runtime, raw, comments, rule="11"):
     """Three opinions, the cheap one first."""
+    if rule == english.RULE:
+        answer = await english.readable(key, raw["title"], raw.get("body"), comments)
+        if not answer:
+            raise ValueError("the reader gave no answer")
+        if not answer[0]:
+            return False
+        plans = await read(key, runtime, raw, comments)
+        # Only the language kept it down, so it stays down only for something that both see. A question can be up.
+        return not all(plan["click"] == "remove" and plan["rule"] not in ("8a", "none") for plan in plans)
     async with aiohttp.ClientSession(headers={"Authorization": "Bearer " + key}, timeout=aiohttp.ClientTimeout(total=40)) as session:
         if await tool_posts.lacks_comparison(session, raw["title"], raw.get("body") or "", comments):
             return False
+    plans = await read(key, runtime, raw, comments)
+    return all(plan["click"] == "approve" for plan in plans) and plans[-1]["confidence"] >= MIN_CONFIDENCE
+
+
+async def read(key, runtime, raw, comments):
     community = runtime.settings.reddit_subreddit
     rules = await current_rules(runtime.reddit, community)
     plans = await asyncio.gather(*(last_look.judge(
@@ -63,7 +77,7 @@ async def fixed(key, runtime, raw, comments):
         for model, effort in last_look.READERS))
     if not all(plans):
         raise ValueError("a reader gave no answer")  # so the same text gets another try
-    return all(plan["click"] == "approve" for plan in plans) and plans[-1]["confidence"] >= MIN_CONFIDENCE
+    return plans
 
 
 async def check(runtime, store, *, actor, only=None, edited=False):
@@ -78,7 +92,7 @@ async def _check(runtime, store, actor, only, edited):
     if runtime.setup_id not in (FIRST_GAME, SECOND_GAME) or not key:
         return restored
     now, titles = time.time(), None
-    for fullname, notice, removed_at in await store.explained_removals(runtime.setup_id, now - WATCH_S):
+    for fullname, notice, removed_at, rule in await store.explained_removals(runtime.setup_id, now - WATCH_S):
         before = await store.archived("fix", fullname)
         if only is not None:
             if fullname not in only:
@@ -98,7 +112,7 @@ async def _check(runtime, store, actor, only, edited):
             changed = bool(before) or edited
             if changed and not await reserve_review(store, runtime.setup_id, "fix", CHECKS_PER_DAY):
                 return restored
-            done = changed and await fixed(key, runtime, raw, comments)
+            done = changed and await fixed(key, runtime, raw, comments, rule)
             await store.archive("fix", fullname, dict(text=text, fixed=done))
             if not done:
                 continue
@@ -107,7 +121,7 @@ async def _check(runtime, store, actor, only, edited):
             if raw["title"][:300].casefold() in titles:
                 continue  # they posted it again, so this copy stays down
             who = acting_discord_user.set(actor)
-            alone = cause.set(dict(by="bot", rule="approve", how="its author added what Rule 11 asks for", title=raw["title"]))
+            alone = cause.set(dict(by="bot", rule="approve", how=f"its author added what Rule {rule} asks for", title=raw["title"]))
             try:
                 await runtime.reddit.approve_item(fullname)
                 if notice:

@@ -6,6 +6,7 @@ import logging
 import re
 
 
+from .english import candidate
 from .held import pending_holds
 
 log = logging.getLogger(__name__)
@@ -109,7 +110,8 @@ def awaiting_retries(item, state, now):
             and state.get("removed_by_category") in _HELD
             and state.get("num_reports") == 0
             and not state.get("user_reports") and not state.get("mod_reports")
-            and state.get("num_comments") == 0 and (state.get("score") or 0) <= 1)
+            and state.get("num_comments") == 0 and (state.get("score") or 0) <= 1
+            and not candidate(state.get("title"), state.get("body")))  # the other app leaves these to us
 
 
 async def still_pending(api, payload):

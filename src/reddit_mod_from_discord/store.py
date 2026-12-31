@@ -662,17 +662,18 @@ class BotStore:
         await conn.execute("UPDATE actions SET outcome = ? WHERE id = ?", (outcome, entry))
         await conn.commit()
 
-    async def explained_removals(self, setup: str, since: float) -> list[tuple[str, str | None, float]]:
-        """Posts removed under Rule 11 through this app, with the comment that told the author why."""
+    async def explained_removals(self, setup: str, since: float) -> list[tuple[str, str | None, float, str]]:
+        """Posts removed under Rule 11 or 14 through this app, with the comment that told the author what to add."""
         cursor = await self._require_conn().execute("""
             SELECT target, (SELECT json_extract(r.outcome, '$.permalink') FROM actions r WHERE r.op = 'reply' AND r.target = a.target
-                            AND r.setup = a.setup AND r.at >= a.at AND json_valid(r.outcome) ORDER BY r.at LIMIT 1) link, max(at) removed
+                            AND r.setup = a.setup AND r.at >= a.at AND json_valid(r.outcome) ORDER BY r.at LIMIT 1) link, max(at) removed,
+                CASE json_extract(why, '$.rule') WHEN '14' THEN '14' ELSE '11' END rule
             FROM actions a WHERE op = 'remove' AND outcome = 'ok' AND setup = ? AND at > ? AND target LIKE 't3_%'
-              AND (json_extract(why, '$.rule') = '11' OR json_extract(why, '$.button') LIKE '%notice-11') GROUP BY target""", (setup, since))
+              AND (json_extract(why, '$.rule') IN ('11', '14') OR json_extract(why, '$.button') LIKE '%notice-11') GROUP BY target""", (setup, since))
         found = []
-        for target, link, removed in await cursor.fetchall():
+        for target, link, removed, rule in await cursor.fetchall():
             comment = re.search(r"/comments/\w+/[^/]*/(\w+)", link or "")
-            found.append((target, "t1_" + comment[1] if comment else None, removed))
+            found.append((target, "t1_" + comment[1] if comment else None, removed, rule))
         return found
 
     async def archived(self, kind: str, key: str) -> dict[str, Any] | None:

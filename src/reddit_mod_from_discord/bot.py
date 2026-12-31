@@ -20,7 +20,7 @@ from reddit_mod_from_discord.config import ResolvedSettings, Settings, load_sett
 from reddit_mod_from_discord import report_preview
 from reddit_mod_from_discord.devvit_alerts import parse_alert
 from reddit_mod_from_discord.acting import cause, pressed
-from reddit_mod_from_discord.discord_ui import automatic, dispute, fixed_posts, last_look, post_advice, tool_posts
+from reddit_mod_from_discord.discord_ui import automatic, dispute, english, fixed_posts, last_look, post_advice, tool_posts
 from reddit_mod_from_discord.discord_ui.card_edits import EDITS
 from reddit_mod_from_discord.discord_ui.topics import check_topics
 from reddit_mod_from_discord.discord_ui.held import held_command
@@ -976,6 +976,8 @@ class RedditModBot(discord.Client):
                         if hasattr(payload, key):
                             setattr(payload, key, value)
 
+                if not requested and await english.handle(payload, runtime, self.store, actor=guild.owner_id):
+                    continue
                 await dispute.enrich(payload, runtime, self.store)
                 await post_advice.enrich(payload, runtime, self.store, lambda: self._get_runtimes_for_guild(guild.id))
                 if (payload.kind == "submission" and payload.held_by and payload.review_reason
