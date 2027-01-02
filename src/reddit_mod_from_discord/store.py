@@ -904,6 +904,13 @@ class BotStore:
         ) as cursor:
             return [(row["fullname"], row["created_utc"], row["line"]) for row in await cursor.fetchall()]
 
+    async def actions_since(self, setup_id: str, kind: str, since: float) -> list[tuple[str, float, str]]:
+        async with self._require_conn().execute(
+            "SELECT fullname, created_utc, line FROM modlog_entries WHERE setup_id = ? AND created_utc >= ? AND substr(fullname, 1, 3) = ?",
+            (setup_id, since, kind),
+        ) as cursor:
+            return [tuple(row) for row in await cursor.fetchall()]
+
     async def list_modlog_entries(
         self,
         setup_id: str,

@@ -17,7 +17,7 @@ from discord import app_commands
 from dotenv import load_dotenv
 
 from reddit_mod_from_discord.config import ResolvedSettings, Settings, load_settings, resolve_settings
-from reddit_mod_from_discord import report_preview
+from reddit_mod_from_discord import report_preview, undecided
 from reddit_mod_from_discord.devvit_alerts import parse_alert
 from reddit_mod_from_discord.acting import cause, pressed
 from reddit_mod_from_discord.discord_ui import automatic, dispute, english, fixed_posts, last_look, post_advice, tool_posts
@@ -141,6 +141,7 @@ def refresh_batch(
 
 DEVVIT_RELAY_RETRY_DELAYS_S = (0, 15, 30, 60)
 CHECKS_LATE_S = 600
+UNDECIDED_EVERY_S = 300
 _WEBHOOK_ID = re.compile(r"/webhooks/(\d+)/")
 
 
@@ -822,12 +823,17 @@ class RedditModBot(discord.Client):
 
     async def _watch_checks(self, recipient: int) -> None:
         stopped: set[str] = set()
+        stuck: set[tuple[str, str]] = set()
+        looked = 0.0
         while not self.is_closed():
             await asyncio.sleep(60)
             try:
                 await self._report_stopped_checks(recipient, stopped)
+                if time.monotonic() - looked >= UNDECIDED_EVERY_S:
+                    looked = time.monotonic()
+                    await self._report_undecided(recipient, stuck, stopped)
             except Exception as exc:
-                logger.warning("Could not DM about report checks (%s)", type(exc).__name__)
+                logger.warning("Could not DM about a check (%s)", type(exc).__name__)
 
     async def _report_stopped_checks(self, recipient: int, stopped: set[str]) -> None:
         """DM once when a setup goes ten minutes past its next check, and once when it recovers."""
@@ -846,6 +852,27 @@ class RedditModBot(discord.Client):
         if back := stopped - late:
             await self._dm(recipient, f"Report checks for {names(back)} are working again.")
             stopped -= back
+
+    async def _report_undecided(self, recipient: int, stuck: set[tuple[str, str]], stopped: set[str]) -> None:
+        """DM once when held posts or comments stop getting decisions, and once when they get them again."""
+        now = time.time()
+        for key, runtime in self._runtimes.items():
+            if key in stopped:
+                continue  # without the mod log, everything looks undecided
+            for prefix, kind in undecided.KINDS.items():
+                known = (key, prefix) in stuck
+                entries = await self.store.actions_since(key, prefix, now - undecided.HISTORY_S)
+                # Weeks of a busy mod log take a moment, and buttons only have three seconds to answer.
+                found = await asyncio.to_thread(undecided.holds, entries)
+                problem = undecided.stuck(found, now, known)
+                where = f"Held {kind} on r/{runtime.settings.reddit_subreddit}"
+                if problem and not known:
+                    await self._dm(recipient, f"{where} have stopped getting decisions. {problem.hidden} of the last {problem.latest} "
+                                              f"are still hidden, the oldest since <t:{int(problem.since)}:f>.")
+                    stuck.add((key, prefix))
+                elif known and not problem:
+                    await self._dm(recipient, f"{where} are getting decisions again.")
+                    stuck.discard((key, prefix))
 
     async def _dm(self, user_id: int, text: str) -> None:
         user = self.get_user(user_id) or await self.fetch_user(user_id)

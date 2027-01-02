@@ -51,7 +51,7 @@ All of these are optional and go in `.env`.
 - `MAX_ITEM_AGE_HOURS`: ignore items older than this. Default 72.
 - `MODLOG_FETCH_LIMIT` and `MODLOG_MAX_AGE_DAYS`: how much mod log history to keep for the message. Defaults 100 and 30.
 - `DISCORD_SILENT_NOTIFICATIONS`: post without notifying the channel.
-- `ALERT_DM_USER_ID`: a Discord user ID to DM when a subreddit's report checks have failed for about ten minutes, and again when they recover. Off by default.
+- `ALERT_DM_USER_ID`: a Discord user ID to DM when a subreddit's report checks have failed for about ten minutes, or when posts or comments that filters hold stop getting decisions, and again when that recovers. Off by default.
 - `DB_PATH` and `VIEW_STORE_TTL_HOURS`: where the SQLite database lives and how long message state is kept. Defaults `data/reddit_mod_from_discord.sqlite3` and 168.
 
 ## Getting a Reddit refresh token
